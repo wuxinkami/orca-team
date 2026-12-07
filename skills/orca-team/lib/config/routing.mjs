@@ -173,6 +173,13 @@ export function readRoutingFile(filePath, layer, boundaryRoot) {
       { file: filePath, layer, field: "disabled_orchestrations" }
     );
   }
+  if (raw.fresh_worker_per_task !== undefined && typeof raw.fresh_worker_per_task !== "boolean") {
+    throw new OrcaTeamError(
+      "ERR_CONFIG_INVALID_SCHEMA",
+      `Field "fresh_worker_per_task" in "${filePath}" must be a boolean.`,
+      { file: filePath, layer, field: "fresh_worker_per_task" }
+    );
+  }
   return { file: filePath, layer, data: raw };
 }
 
@@ -339,6 +346,18 @@ export function loadEffectiveConfig({ homeDir = os.homedir(), workspaceRoot = nu
   const disabledOrchestrations = Array.from(
     new Set([...(gData.disabled_orchestrations || []), ...(pData.disabled_orchestrations || [])])
   );
+  const freshWorkerPerTask =
+    pData.fresh_worker_per_task !== undefined
+      ? Boolean(pData.fresh_worker_per_task)
+      : gData.fresh_worker_per_task !== undefined
+        ? Boolean(gData.fresh_worker_per_task)
+        : false;
+  const freshWorkerPerTaskSource =
+    pData.fresh_worker_per_task !== undefined
+      ? "workspace"
+      : gData.fresh_worker_per_task !== undefined
+        ? "global"
+        : "default";
 
   removeLegacyActivationDefaults(gData, "global");
   removeLegacyActivationDefaults(pData, "workspace");
@@ -427,6 +446,8 @@ export function loadEffectiveConfig({ homeDir = os.homedir(), workspaceRoot = nu
     active_orchestration: activeOrchestration,
     active_orchestration_source: activeOrchestrationSource,
     disabled_orchestrations: disabledOrchestrations,
+    fresh_worker_per_task: freshWorkerPerTask,
+    fresh_worker_per_task_source: freshWorkerPerTaskSource,
     roles: mergedRoles
   };
 }

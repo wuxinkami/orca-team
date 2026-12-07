@@ -5,6 +5,7 @@ import os from "node:os";
 import path from "node:path";
 import { execFileSync } from "node:child_process";
 import { parsePacket } from "../skills/orca-team/lib/protocol/packet.mjs";
+import { ENVELOPE_BANNER, extractInnerBody } from "../skills/orca-team/lib/protocol/envelope.mjs";
 
 const REPO_ROOT = path.resolve(import.meta.dirname, "..");
 const CLI_SCRIPT = path.join(REPO_ROOT, "skills", "orca-team", "scripts", "orca-team.mjs");
@@ -406,9 +407,11 @@ test("configured chat and CLI launches override host preferences; omitted and au
   assert.match(form.markdown_form, /跟随 Orca/);
 
   run(["secretary", "bind"]);
+  run(["roster", "kickoff-confirm", "--phase=all"]);
   const chat = run(["secretary", "open", "--role=backend"]).opened[0];
   const cli = run(["member", "spawn", "--role=frontend"]);
   const inherited = run(["member", "spawn", "--role=reviewer", "--candidate=codex"]);
+  run(["roster", "kickoff-confirm", "--schedule-json", JSON.stringify({ frontend: { candidate: "codex", agent: "codex", surface: "auto" } })]);
   const reset = run(["secretary", "open", "--role=frontend", "--surface=auto"]).opened[0];
   const launched = [chat, cli, inherited, reset];
   assert.deepEqual(launched.map(item => item.member.surface), ["chat", "terminal", "chat", "chat"]);
@@ -440,6 +443,7 @@ test("a round records its members and surfaces in the temporary home without cha
   const file = path.join(wsDir, ".agents", "orca-team", "routing.json");
   const routing = fs.readFileSync(file, "utf8");
   run(["secretary", "bind", "--title=准备轮"]);
+  run(["roster", "kickoff-confirm", "--phase=all"]);
   const before = run(["member", "spawn", "--role=backend", "--name=准备员"]);
   const next = run(["round", "start", "--pack=mattpocock", "--title=访谈轮"]);
   const { round_id: roundId } = next.round;
@@ -453,6 +457,7 @@ test("a round records its members and surfaces in the temporary home without cha
   assert.match(initial, /访谈轮/);
   assert.match(initial, /\| 身份 \| 模式 \| 显示名 \| Agent \| 模型 \| 思考等级 \| 载体 \| 会话 ID \| 地址 \| 状态 \|/);
 
+  run(["roster", "kickoff-confirm", "--pack=mattpocock", "--phase=design"]);
   const opened = run(["secretary", "open", "--role=grill"]);
   const member = opened.opened[0].member;
   assert.equal(opened.round_id, roundId);
@@ -464,6 +469,8 @@ test("a round records its members and surfaces in the temporary home without cha
   assert.deepEqual(row.split("|").slice(2, -1).map(cell => cell.trim()),
     ["mattpocock", opened.opened[0].seat.display_name, "codex", "gpt-6.2-astra", "high",
       "chat", member.orca_session_id, member.address, "active"]);
+  run(["roster", "kickoff-confirm", "--pack=mattpocock", "--phase=implementation",
+    "--schedule-json", JSON.stringify({ backend: { candidate: "codex", agent: "codex", surface: "terminal" } })]);
   const worker = run(["member", "spawn", "--role=backend", "--surface=cli"]);
   run(["member", "close", "--member", worker.member.member_id]);
   assert.ok(fs.readFileSync(log, "utf8").split("\n").some(line => line.includes(worker.member.address) && line.includes("retired")));
@@ -491,8 +498,9 @@ test("a PM dispatches a writer, the successor verifies native handoff mail, and 
     })
   );
 
-  // 2. Secretary self-binds with cross-verified ORCA_PANE_KEY
+  // 2. Secretary self-binds with cross-verified ORCA_PANE_KEY and confirms kickoff table
   const bindRes = runCli(["secretary", "bind", "--workspace", wsDir], secEnv);
+  runCli(["roster", "kickoff-confirm", "--workspace", wsDir, "--phase=all"], secEnv);
   assert.equal(bindRes.result.secretary.address, "term_sec_1");
 
   // 3. Spawn seat A (codex) & seat B (antigravity) under same role `backend`
@@ -888,6 +896,7 @@ test("one secretary command opens two standby PMs and reports the count when onl
   const fixture = createFixture(t);
   const { wsDir, secEnv, logPath, statePath } = fixture;
   runCli(["secretary", "bind", "--workspace", wsDir], secEnv);
+  runCli(["roster", "kickoff-confirm", "--workspace", wsDir, "--phase=all"], secEnv);
   const request = ["secretary", "open", "--workspace", wsDir, "--role", "pm", "--count", "2", "--candidate", "codex"];
   assert.equal(cliOutput([...request, "--task", "launch_both"], secEnv).trimEnd(), "2个PM开启成功");
   const seats = runCli(["status", "--workspace", wsDir], secEnv).result.seats;
@@ -919,6 +928,7 @@ test("secretary open launches a standby grill and forwards the user's original t
   const { wsDir, secEnv, binPath, logPath } = createFixture(t);
   runCli(["setup", "pack", "use", "mattpocock", "--workspace", wsDir], secEnv);
   runCli(["secretary", "bind", "--workspace", wsDir], secEnv);
+  runCli(["roster", "kickoff-confirm", "--workspace", wsDir, "--phase=design"], secEnv);
   const original = "  先确认原型的范围。\r\n\n第二行保留 \"A:B\" 和结尾空格。  \n";
   const result = runCli(["secretary", "open", "--workspace", wsDir, "--role", "grill", "--candidate", "codex",
     "--forward-text", original, "--json"], secEnv).result;
@@ -936,7 +946,8 @@ test("secretary open launches a standby grill and forwards the user's original t
   assert.equal(messages.length, 1);
   assert.equal(messages[0].id, item.receipt.messageId);
   assert.equal(messages[0].to, item.member.address);
-  assert.equal(messages[0].body, original);
+  assert.ok(messages[0].body.startsWith(ENVELOPE_BANNER));
+  assert.equal(extractInnerBody(messages[0].body), original);
   assert.equal(runCli(["status", "--workspace", wsDir], secEnv).result.active_claims.length, 0);
 });
 
@@ -944,6 +955,7 @@ test("roster finds the same merger seat by both names after a pack switch withou
   const { wsDir, secEnv } = createFixture(t);
   const run = args => runCli([...args, "--workspace", wsDir, "--json"], secEnv).result;
   run(["secretary", "bind"]);
+  run(["roster", "kickoff-confirm", "--phase=all"]);
   const seat = run(["member", "spawn", "--role", "merge"]).seat;
   run(["setup", "pack", "use", "mattpocock"]);
   for (const alias of ["merger", "merge"]) {
@@ -970,6 +982,7 @@ test("ordinary and sealed mail resolve a third pack's alias, and exact addresses
     { encoding: "utf8", stdio: "pipe", env: { ...childEnv, ...secEnv } })).result;
   const send = (target, ...options) => run(["mail", "quick-send", "--to", target, "--subject=Review", "--body=Read the brief", ...options]);
   run(["secretary", "bind", "--pack=editing"]);
+  run(["roster", "kickoff-confirm", "--pack=editing", "--phase=all"]);
   const { member } = run(["member", "spawn", "--role=backend"]);
   assert.equal(send("scribe").to, member.address);
   run(["round", "start", "--pack=default"]);
@@ -1001,6 +1014,7 @@ test("mattpocock CLI moves from lead-grill design work to single-PM implementati
   assert.equal(run(["setup", "pack", "use", "mattpocock"]).active_pack, "mattpocock");
   run(["setup", "set-role", "--scope", "workspace", "--role", "grill", "--candidate", "second", "--agent", "claude", "--apply"]);
   const { workspace_key: key } = run(["secretary", "bind"]);
+  run(["roster", "kickoff-confirm", "--phase=design"]);
   const task = "task_delivery";
   const interviews = ["secretary", "open", "--role", "grill", "--task", task, "--candidate", "codex", "--candidate", "second"];
   rejects(interviews, secEnv, "ERR_MISSING_LEAD");
@@ -1046,6 +1060,9 @@ test("mattpocock CLI moves from lead-grill design work to single-PM implementati
   assert.equal(designRelease.release_evidence.released_by, lead.member_id);
 
   const pmOpen = ["secretary", "open", "--role", "pm", "--task", task];
+  // Entering implementation phase in mattpocock must require explicit implementation confirmation!
+  rejects(pmOpen, secEnv, "ERR_KICKOFF_PHASE_CONFIRMATION_REQUIRED");
+  run(["roster", "kickoff-confirm", "--phase=implementation"]);
   const pm = run(pmOpen).opened[0].member;
   const launchesBefore = hostCalls(logPath).filter(args => args[0] === "agent" && args[1] === "launch").length;
   rejects(pmOpen, secEnv, "ERR_SINGLE_PM_ONLY");

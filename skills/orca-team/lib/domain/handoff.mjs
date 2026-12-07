@@ -35,9 +35,20 @@ import {
 import { parseStructuredReply } from "../protocol/receipt.mjs";
 import { readImmutablePacketSnapshot } from "../protocol/snapshots.mjs";
 import { readPacketDelivery } from "../protocol/delivery.mjs";
-import { normalizePackRole } from "../packs/registry.mjs";
+import { getPackActionSkillSpec, loadBuiltinPack, normalizePackRole } from "../packs/registry.mjs";
 import { normalizeSurface, validateLaunchPreferences } from "../orca/capabilities.mjs";
+import { resolveRecipientSkills, requiredSkillsForVerification, verifySkillEvidenceReceipt } from "../protocol/skills.mjs";
+import { composeMailEnvelope } from "../protocol/envelope.mjs";
+import { assertKickoffApprovedForLaunch, getPackKickoffConfirmation, reloadDiskEffectiveIfApplicable } from "./kickoff.mjs";
 import { ensureActiveRoundInRoster, saveRosterWithSessionLogs, withSessionLogWarning } from "./rounds.mjs";
+
+function isOldMemberRetired(ho) {
+  if (!ho) return false;
+  if (ho.old_surface === "chat") {
+    return Boolean(ho.retirement_evidence?.kind === "chat_logical_retired" && ho.retirement_evidence?.stop_msg_id);
+  }
+  return Boolean(ho.exit_evidence?.confirmed);
+}
 
 const REQUIRED_SECTIONS = [
   { key: "completed", headingPattern: /^#{1,3}\s*.*(已完成|\bcompleted\b)/im },
@@ -96,15 +107,33 @@ export function readHandoffState(runtimeDir, handoffId) {
   return readJsonIfExists(getHandoffStatePath(runtimeDir, handoffId), null);
 }
 
+function findHandoffByRequestId(runtimeDir, seatId, requestId) {
+  if (!requestId) return null;
+  const hoDir = path.join(runtimeDir, "handoffs");
+  if (!fs.existsSync(hoDir)) return null;
+  for (const name of fs.readdirSync(hoDir)) {
+    if (!name.endsWith(".state.json")) continue;
+    const doc = readJsonIfExists(path.join(hoDir, name), null);
+    if (doc && doc.seat_id === seatId && doc.request_id === requestId) {
+      return doc;
+    }
+  }
+  return null;
+}
+
 export function prepareHandoff({
   runtimeDir,
   caller,
   seatId,
   reason = "context_near_limit",
   sourcePacketIds = [],
+  requestId = null,
+  stopPacketId = null,
+  resumeActiveForRequest = false,
   homeDir = null, sessionDir = null,
   lockOptions = {}
 } = {}) {
+  if (stopPacketId) validateSafeId(stopPacketId, "stop_packet_id");
   const lock = acquireWorkspaceLock(runtimeDir, lockOptions);
   try {
     assertRuntimeConsistent(runtimeDir);
@@ -115,7 +144,23 @@ export function prepareHandoff({
     if (!seat) {
       throw new OrcaTeamError("ERR_SEAT_NOT_FOUND", `Seat "${seatId}" not found in roster.`, { seatId });
     }
+    if (requestId) {
+      const priorByReq = findHandoffByRequestId(runtimeDir, seatId, requestId);
+      if (priorByReq) {
+        if (seat.handoff_id === priorByReq.handoff_id) {
+          return { ...priorByReq, resumed_existing: true, already_completed: false };
+        }
+        // Historical/completed handoff with the same request_id: return its terminal state without freezing a later generation!
+        return { ...priorByReq, resumed_existing: true, already_completed: true };
+      }
+    }
     if (seat.handoff_id) {
+      if (!requestId && resumeActiveForRequest) {
+        const existingHo = readHandoffState(runtimeDir, seat.handoff_id);
+        if (existingHo && existingHo.old_member_id === seat.current_member_id && existingHo.stop_packet_id) {
+          return { ...existingHo, resumed_existing: true, already_completed: false };
+        }
+      }
       throw new OrcaTeamError(
         "ERR_HANDOFF_IN_PROGRESS",
         `Seat "${seatId}" already has active handoff "${seat.handoff_id}".`,
@@ -134,10 +179,10 @@ export function prepareHandoff({
         { seatId, memberId: oldMember.member_id, status: oldMember.status }
       );
     }
-    if (oldMember.surface !== "terminal") {
+    if (oldMember.surface !== "terminal" && oldMember.surface !== "chat") {
       throw new OrcaTeamError(
-        "ERR_NO_CHAT_CLOSE",
-        `Handoff close-and-replace applies only to managed Terminal seats (got surface="${oldMember.surface}").`
+        "ERR_UNSUPPORTED_SURFACE",
+        `Handoff applies only to managed terminal or chat seats (got surface="${oldMember.surface}").`
       );
     }
 
@@ -276,13 +321,15 @@ export function prepareHandoff({
     const handoffState = {
       schema_version: 1,
       handoff_id: handoffId,
+      request_id: requestId || null,
       workspace_key: roster.workspace_key,
       seat_id: seatId,
       task_id: seat.task_id || null,
       old_member_id: oldMember.member_id,
       old_gen: oldMember.gen,
+      old_surface: oldMember.surface || "terminal",
       old_address: oldMember.address,
-      old_terminal_handle: oldMember.terminal_handle || oldMember.address,
+      old_terminal_handle: oldMember.surface === "terminal" ? (oldMember.terminal_handle || oldMember.address) : null,
       old_mail_sender_address: oldMember.mail_sender_address || oldMember.address,
       old_orca_session_id: oldMember.orca_session_id || null,
       old_pty_id: oldMember.pty_id || null,
@@ -294,13 +341,14 @@ export function prepareHandoff({
       source_packet_ids: Array.from(activeSourcePacketIds),
       required_skills: Array.from(requiredSkills),
       inherited_orchestration: inheritedOrchestration,
-      stop_packet_id: null,
+      stop_packet_id: stopPacketId || null,
       stop_control_delivery_status: null,
       stop_control_msg_id: null,
       snapshot_path: null,
       snapshot_sha256: null,
       stop_msg_id: null,
       exit_evidence: null,
+      retirement_evidence: null,
       new_member_id: null,
       new_gen: null,
       verify_packet_id: null,
@@ -342,10 +390,11 @@ export function saveHandoffSnapshot({
     }
 
     const oldMem = roster?.members?.[ho.old_member_id] || null;
+    const oldSurface = ho.old_surface || oldMem?.surface || "terminal";
     const oldRecord = {
-      surface: "terminal",
+      surface: oldSurface,
       address: ho.old_address,
-      terminal_handle: ho.old_terminal_handle || ho.old_address,
+      terminal_handle: oldSurface === "terminal" ? (ho.old_terminal_handle || ho.old_address) : null,
       mail_sender_address: oldMem?.mail_sender_address || ho.old_mail_sender_address || ho.old_address,
       orca_session_id: oldMem?.orca_session_id || ho.old_orca_session_id || null,
       session_ref: oldMem?.session_ref || ho.old_session_ref || null
@@ -355,8 +404,16 @@ export function saveHandoffSnapshot({
     let effectiveBody = body;
     let effectiveMsgId = sourceMsgId;
     let rosterUpdated = false;
+    let parsedSourceFields = null;
 
-    if (!isOldMember) {
+    if (isOldMember) {
+      // Old-member direct save parses leading structured control headers too so skill_evidence & stop flags are verified identically!
+      const parsedDirect = parseStructuredReply(typeof body === "string" ? body : "", { strictDuplicates: false });
+      parsedSourceFields = parsedDirect.fields || {};
+      if (Object.keys(parsedSourceFields).length > 0 && parsedDirect.body) {
+        effectiveBody = parsedDirect.body;
+      }
+    } else {
       const sec = assertOnDutySecretary(roster, caller);
       // Secretary relaying on behalf of sandboxed old member MUST present verified inbound mail from old member!
       if (!verifiedSourceMessage || typeof verifiedSourceMessage !== "object") {
@@ -365,7 +422,7 @@ export function saveHandoffSnapshot({
           "Secretary cannot save a handoff snapshot without a verified inbound message from the old member (no emergency fabrication)."
         );
       }
-      if (liveOldInstance && oldMem) {
+      if (oldSurface === "terminal" && liveOldInstance && oldMem) {
         const pinRes = verifyAndPinMemberLiveInstance({ member: oldMem, liveInst: liveOldInstance, workspace });
         if (pinRes.pinned) {
           ho.old_orca_session_id = oldMem.orca_session_id;
@@ -393,6 +450,7 @@ export function saveHandoffSnapshot({
         throw new OrcaTeamError("ERR_EVIDENCE_MISMATCH", "sourceMsgId does not match verifiedSourceMessage.id.");
       }
       const parsedSource = parseStructuredReply(verifiedSourceMessage.body || "");
+      parsedSourceFields = parsedSource.fields;
       if (parsedSource.fields.handoff_id !== ho.handoff_id) {
         throw new OrcaTeamError(
           "ERR_HANDOFF_ID_MISMATCH",
@@ -407,6 +465,37 @@ export function saveHandoffSnapshot({
       }
       effectiveMsgId = verifiedSourceMessage.id;
       effectiveBody = parsedSource.body || "";
+    }
+
+    // Generic action-skill evidence verification (decoupled from immediate stop-write):
+    // Runs for BOTH secretary-relayed AND old-member-direct snapshot saves against the sealed stop packet's declared skill_entries.
+    // A reserved stop_packet_id whose snapshot was not yet sealed MUST NOT be treated as "no skill requirements".
+    if (ho.stop_packet_id && parsedSourceFields) {
+      const stopSnap = readImmutablePacketSnapshot(runtimeDir, ho.stop_packet_id);
+      if (!stopSnap) {
+        throw new OrcaTeamError(
+          "ERR_HANDOFF_STOP_NOT_SENT",
+          `Reserved stop control packet "${ho.stop_packet_id}" for handoff "${handoffId}" has not been sealed yet; finish sending the stop control packet before saving snapshot.`,
+          { handoffId, stopPacketId: ho.stop_packet_id }
+        );
+      }
+      const stopSkillEntries = stopSnap?.metadata?.skill_entries || [];
+      if (stopSkillEntries.length > 0) {
+        const stopConfirmed = parsedSourceFields.writes_frozen === "true" && parsedSourceFields.detached_writers_stopped === "true";
+        if (stopConfirmed && !ho.writes_stopped_at) {
+          const stoppedAt = new Date().toISOString();
+          ho.writes_stopped_msg_id = effectiveMsgId || null;
+          ho.writes_stopped_source = isOldMember ? "old_member_direct" : "old_member_mail";
+          ho.writes_stopped_at = stoppedAt;
+          ho.updated_at = stoppedAt;
+          atomicWriteJson(getHandoffStatePath(runtimeDir, handoffId), ho);
+        }
+        verifySkillEvidenceReceipt({
+          skillEntries: stopSkillEntries,
+          receiptFields: parsedSourceFields,
+          contextLabel: `Handoff snapshot reply "${effectiveMsgId || handoffId}"`
+        });
+      }
     }
 
     if (!effectiveBody || typeof effectiveBody !== "string" || !effectiveBody.trim()) {
@@ -469,10 +558,11 @@ function verifyStopReceiptMessage({ ho, stopMsgId, verifiedStopMessage, secretar
   if (verifiedStopMessage.id !== stopMsgId) {
     throw new OrcaTeamError("ERR_EVIDENCE_MISMATCH", "stopMsgId does not match verifiedStopMessage.id.");
   }
+  const oldSurface = ho.old_surface || "terminal";
   const oldRecord = {
-    surface: "terminal",
+    surface: oldSurface,
     address: ho.old_address,
-    terminal_handle: ho.old_terminal_handle || ho.old_address,
+    terminal_handle: oldSurface === "terminal" ? (ho.old_terminal_handle || ho.old_address) : null,
     mail_sender_address: ho.old_mail_sender_address || ho.old_address,
     orca_session_id: ho.old_orca_session_id || null
   };
@@ -550,9 +640,12 @@ export async function closeOldMember({
     );
   }
 
-  // Inspect live terminal OUTSIDE lock first so first-time host orcaSessionId can be verified & pinned by secretary!
+  // Inspect live terminal OUTSIDE lock first (for terminal old members only) so first-time host orcaSessionId can be pinned!
   const preHo = readHandoffState(runtimeDir, handoffId);
-  const preLiveInst = preHo ? await inspectTerminalInstance(orcaClient, preHo.old_terminal_handle || preHo.old_address, workspace) : null;
+  const preOldSurface = preHo?.old_surface || "terminal";
+  const preLiveInst = preHo && preOldSurface === "terminal"
+    ? await inspectTerminalInstance(orcaClient, preHo.old_terminal_handle || preHo.old_address, workspace)
+    : null;
 
   let ho;
   let pinLog;
@@ -568,8 +661,8 @@ export async function closeOldMember({
       secAddress = sec.address;
       ho = readHandoffState(runtimeDir, handoffId);
       if (!ho) throw new OrcaTeamError("ERR_HANDOFF_NOT_FOUND", `Handoff "${handoffId}" not found.`);
-      // Idempotent replay: if old member exit was ALREADY positively confirmed, NEVER regress stage back to closing_old!
-      if ((ho.stage === "closed_old" || ho.stage === "spawning_successor" || ho.stage === "verifying_new" || ho.stage === "completed") && ho.exit_evidence?.confirmed) {
+      // Idempotent replay: if old member retirement was ALREADY confirmed, NEVER regress stage back to closing_old!
+      if ((ho.stage === "closed_old" || ho.stage === "spawning_successor" || ho.stage === "verifying_new" || ho.stage === "completed") && isOldMemberRetired(ho)) {
         return ho;
       }
       if (ho.stage === "closing_old") {
@@ -594,11 +687,13 @@ export async function closeOldMember({
         );
       }
       if (ho.old_address === secAddress) {
-        throw new OrcaTeamError("ERR_CANNOT_CLOSE_SECRETARY", "Secretary cannot close its own terminal via handoff close-old.");
+        throw new OrcaTeamError("ERR_CANNOT_CLOSE_SECRETARY", "Secretary cannot close its own session via handoff close-old.");
       }
 
       const oldMem = roster.members?.[ho.old_member_id] || null;
-      if (preLiveInst && oldMem) {
+      const oldSurface = ho.old_surface || oldMem?.surface || "terminal";
+      ho.old_surface = oldSurface;
+      if (oldSurface === "terminal" && preLiveInst && oldMem) {
         const pinRes = verifyAndPinMemberLiveInstance({ member: oldMem, liveInst: preLiveInst, workspace });
         if (pinRes.pinned) {
           ho.old_orca_session_id = oldMem.orca_session_id;
@@ -609,6 +704,32 @@ export async function closeOldMember({
       }
 
       verifyStopReceiptMessage({ ho, stopMsgId: stopMsgId.trim(), verifiedStopMessage, secretaryRecord: sec });
+
+      if (oldSurface === "chat") {
+        const now = new Date().toISOString();
+        ho.stage = "closed_old";
+        ho.stop_msg_id = stopMsgId.trim();
+        ho.exit_evidence = null;
+        ho.retirement_evidence = {
+          kind: "chat_logical_retired",
+          stop_msg_id: stopMsgId.trim(),
+          chat_window_still_open: true,
+          confirmed_at: now
+        };
+        ho.updated_at = now;
+        if (oldMem) {
+          oldMem.status = "retired";
+          oldMem.retired_at = now;
+          oldMem.retirement_kind = "chat_logical_retired";
+          oldMem.chat_window_still_open = true;
+          oldMem.stop_msg_id = stopMsgId.trim();
+          oldMem.exit_evidence = null;
+        }
+        const closeLog = saveRosterWithSessionLogs({ runtimeDir, roster, homeDir, sessionDir, roundIds: [oldMem?.round_id] }, () => {
+          atomicWriteJson(getHandoffStatePath(runtimeDir, handoffId), ho);
+        });
+        return withSessionLogWarning(ho, pinLog, closeLog);
+      }
 
       prevStage = ho.stage;
       ho.stage = "closing_old";
@@ -748,9 +869,31 @@ export async function closeOldMember({
   }
 }
 
-function buildVerificationMail({ ho, roster, seat, member }) {
-  const skills = ho.required_skills || [];
+function loadPackSafe(packId) {
+  if (!packId) return null;
+  try {
+    return loadBuiltinPack(packId);
+  } catch {
+    return null;
+  }
+}
+
+function buildVerificationMail({ ho, roster, seat, member, pack = null, homeDir = null, workspaceRoot = null, env = process.env }) {
+  const inheritedSkills = ho.required_skills || [];
   const orch = ho.inherited_orchestration || roster.active_orchestration;
+  const verifyPack = pack || loadPackSafe(orch?.id) || loadPackSafe(seat.pack_id) || loadPackSafe(roster.active_orchestration?.id);
+  const actionSpec = verifyPack ? getPackActionSkillSpec(verifyPack, "handoff.verify") : null;
+  const skillRes = resolveRecipientSkills({
+    agent: member.agent,
+    recipientRole: member.role,
+    homeDir: homeDir || undefined,
+    workspaceRoot: workspaceRoot || roster.workspace_root || null,
+    env,
+    roleDefaults: inheritedSkills,
+    actionSpec,
+    mode: "inherit"
+  });
+  const skills = skillRes.effective_skills;
   const body = [
     `请只读核对交接快照 ${ho.snapshot_path}。收到新的业务写单前不得修改项目。`,
     "请经原生邮件回复本信，控制头须从第一行开始，并据实填写待办事项与下一步：",
@@ -767,14 +910,42 @@ function buildVerificationMail({ ho, roster, seat, member }) {
       "缺少必需技能时请回 phase: blocked，不要确认交接。");
   }
   if (ho.inline_snapshot) body.push("", fs.readFileSync(ho.snapshot_path, "utf8"));
-  return formatPacket({
-    kind: "handoff_verify", packet_id: ho.verify_packet_id, workspace_key: roster.workspace_key,
-    task_id: seat.task_id || undefined, seat_id: seat.seat_id, handoff_id: ho.handoff_id,
-    from_role: "secretary", from_member: roster.secretary.member_id, from_address: roster.secretary.address,
-    to_role: member.role, to_member: member.member_id, to_gen: member.gen, to_address: member.address,
-    orchestration_id: orch?.id, orchestration_source: orch?.source, orchestration_sha256: orch?.sha256,
-    active_skills_mode: skills.length ? "replace" : "inherit", active_skills: skills, body: body.join("\n")
+  const wrappedBody = composeMailEnvelope({
+    sender: {
+      role: "secretary",
+      display_name: "当值秘书",
+      member_id: roster.secretary.member_id,
+      address: roster.secretary.address
+    },
+    recipient: {
+      role: member.role,
+      display_name: seat.display_name || member.role,
+      member_id: member.member_id,
+      gen: member.gen,
+      address: member.address
+    },
+    workspaceRoot: workspaceRoot || roster.workspace_root || null,
+    pack: verifyPack,
+    taskId: seat.task_id || null,
+    kind: "handoff_verify",
+    skillEntries: skillRes.entries,
+    freshWorkerPerTask: Boolean(
+      getPackKickoffConfirmation(roster, verifyPack?.pack_id || seat.pack_id || roster.active_orchestration?.id || "default")?.fresh_worker_per_task
+    ),
+    replyToAddress: roster.secretary.address,
+    body: body.join("\n")
   });
+  return {
+    body: formatPacket({
+      kind: "handoff_verify", packet_id: ho.verify_packet_id, workspace_key: roster.workspace_key,
+      task_id: seat.task_id || undefined, seat_id: seat.seat_id, handoff_id: ho.handoff_id,
+      from_role: "secretary", from_member: roster.secretary.member_id, from_address: roster.secretary.address,
+      to_role: member.role, to_member: member.member_id, to_gen: member.gen, to_address: member.address,
+      orchestration_id: orch?.id, orchestration_source: orch?.source, orchestration_sha256: orch?.sha256,
+      active_skills_mode: skills.length ? "replace" : "inherit", active_skills: skills, body: wrappedBody
+    }),
+    skill_entries: skillRes.entries
+  };
 }
 
 async function deliverSuccessorVerification({ runtimeDir, caller, handoffId, orcaClient, lockOptions }) {
@@ -846,6 +1017,7 @@ export async function spawnSuccessor({
   handoffId,
   candidate,
   pack = null,
+  effective = null,
   promptBuilder = null,
   inlineSnapshot = false,
   retryLaunch = null,
@@ -859,11 +1031,12 @@ export async function spawnSuccessor({
   if (candidate.enabled === false) {
     throw new OrcaTeamError("ERR_CANDIDATE_DISABLED", `Candidate "${candidate.candidate_id}" is disabled.`);
   }
-  if (normalizeSurface(candidate.surface) === "chat") {
-    throw new OrcaTeamError("ERR_NO_CHAT_CLOSE", "Managed terminal handoff does not support an explicit chat successor.");
-  }
-  validateLaunchPreferences({ agent: candidate.agent, surface: "terminal",
-    model: candidate.model || undefined, effort: candidate.effort || undefined });
+  let requestedSurface = validateLaunchPreferences({
+    agent: candidate.agent,
+    surface: candidate.surface,
+    model: candidate.model || undefined,
+    effort: candidate.effort || undefined
+  }).surface;
 
   const previous = readHandoffState(runtimeDir, handoffId);
   if (["verify_mail_ready", "verify_mail_sending", "verify_mail_unknown"].includes(previous?.stage)) {
@@ -913,11 +1086,16 @@ export async function spawnSuccessor({
       if (digest !== ho.snapshot_sha256) {
         throw new OrcaTeamError("ERR_HANDOFF_SNAPSHOT_TAMPERED", "The handoff snapshot changed before the successor was launched.");
       }
-      if (!ho.stop_msg_id || !ho.exit_evidence?.confirmed) {
-        throw new OrcaTeamError("ERR_HANDOFF_EXIT_UNCONFIRMED", "Old member exit is not positively confirmed; cannot spawn successor.");
+      if (!ho.stop_msg_id || !isOldMemberRetired(ho)) {
+        throw new OrcaTeamError("ERR_HANDOFF_EXIT_UNCONFIRMED", "Old member retirement is not positively confirmed; cannot spawn successor.");
       }
 
       seat = roster.seats[ho.seat_id];
+      const authoritativePackId = seat.pack_id || pack?.pack_id || roster.active_orchestration?.id || "default";
+      const successorPack = (pack && pack.pack_id === authoritativePackId)
+        ? pack
+        : (loadPackSafe(authoritativePackId) || pack || { pack_id: authoritativePackId, roles: {}, manifest: {} });
+      successorRole = !seat.pack_id && successorPack?.manifest?.role_aliases ? normalizePackRole(successorPack, seat.role).role : seat.role;
       if (recoveredOp) {
         newMemberId = recoveredOp.new_member_id;
         newGen = recoveredOp.new_gen;
@@ -928,19 +1106,33 @@ export async function spawnSuccessor({
           throw new OrcaTeamError("ERR_HANDOFF_SUCCESSOR_ALREADY_SPAWNING",
             `Handoff "${handoffId}" is in stage "${ho.stage}". Do not launch another successor.`);
         }
+        const lockEffective = reloadDiskEffectiveIfApplicable({
+          effective,
+          homeDir,
+          workspaceRoot: workspace?.workspaceRoot || null,
+          packId: successorPack.pack_id
+        });
+        assertKickoffApprovedForLaunch({
+          roster,
+          pack: successorPack,
+          role: successorRole,
+          candidate,
+          requestedSurface,
+          effective: lockEffective
+        });
         newGen = seat.next_gen;
         newMemberId = `mem_${crypto.randomUUID()}`;
         verifyPacketId = `pkt_hv_${crypto.randomUUID()}`;
         opId = `op_ho_spawn_${crypto.randomBytes(4).toString("hex")}`;
       }
 
-      successorRole = !seat.pack_id && pack?.manifest?.role_aliases ? normalizePackRole(pack, seat.role).role : seat.role;
       const meta = { role: successorRole, seatId: seat.seat_id, memberId: newMemberId, gen: newGen,
         taskId: seat.task_id, displayName: seat.display_name, seatTier: seat.seat_role_tier,
-        packId: seat.pack_id || pack?.pack_id || roster.active_orchestration?.id || "default", isHandoff: true };
+        packId: seat.pack_id || successorPack.pack_id, isHandoff: true };
       launchPrompt = composeLaunchPrompt(meta, promptBuilder);
+      if (recoveredOp && candidate.surface === undefined) requestedSurface = recoveredOp.launch_params.surface;
       launchParams = {
-        agent: candidate.agent, surface: "terminal", model: candidate.model || null, effort: candidate.effort || null,
+        agent: candidate.agent, surface: requestedSurface || null, model: candidate.model || null, effort: candidate.effort || null,
         worktree: workspace.address.worktree, environment: workspace.address.environment || null,
         prompt_sha256: crypto.createHash("sha256").update(launchPrompt, "utf8").digest("hex")
       };
@@ -981,7 +1173,7 @@ export async function spawnSuccessor({
   try {
     const receipt = await orcaClient.launchAgent({
       agent: candidate.agent,
-      surface: "terminal",
+      surface: requestedSurface || undefined,
       model: candidate.model || undefined,
       effort: candidate.effort || undefined,
       worktree: workspace.address.worktree,
@@ -990,20 +1182,23 @@ export async function spawnSuccessor({
       retryLaunch: retryLaunch || undefined
     });
     verified = verifyLaunchReceipt({
-      requestedSurface: "terminal",
+      requestedSurface,
       hasPrompt: true,
       expectedWorktreeId: workspace.worktreeId || null,
       receipt
     });
     launchOperationId = verified.operationId || retryLaunch || null;
   } catch (err) {
-    if (err.code === "ERR_LAUNCH_PROMPT_FAILED" && err.details?.handle) {
+    if (err.code === "ERR_LAUNCH_PROMPT_FAILED" && (err.details?.handle || err.details?.sessionId)) {
       promptFailed = true;
       launchOperationId = err.details.operationId || retryLaunch || null;
+      const actualSurf = err.details.actualSurface || requestedSurface || (err.details.sessionId ? "chat" : "terminal");
       verified = {
-        kind: "terminal",
-        handle: err.details.handle,
-        address: err.details.handle,
+        kind: actualSurf === "chat" ? "structured" : "terminal",
+        surface: actualSurf,
+        handle: err.details.handle || null,
+        sessionId: err.details.sessionId || null,
+        address: actualSurf === "chat" ? `orca_session_id:${err.details.sessionId}` : err.details.handle,
         paneKey: err.details.paneKey || null,
         operationId: launchOperationId
       };
@@ -1038,17 +1233,21 @@ export async function spawnSuccessor({
     }
   }
 
-  const termInfo = await inspectTerminalInstance(orcaClient, verified.handle, workspace);
+  const surface = verified.surface || "terminal";
+  const termInfo = surface === "terminal" && verified.handle
+    ? await inspectTerminalInstance(orcaClient, verified.handle, workspace)
+    : null;
 
   let displaySynced = false;
   try {
     const renameRes = await orcaClient.renameMember({
-      surface: "terminal",
+      surface,
       handle: verified.handle,
+      sessionId: verified.sessionId,
       title: seat.display_name
     });
     displaySynced = verifyRenameReceipt({
-      surface: "terminal",
+      surface,
       handle: verified.handle,
       title: seat.display_name,
       receipt: renameRes
@@ -1065,7 +1264,12 @@ export async function spawnSuccessor({
 
     const sessionRef =
       termInfo?.sessionRef ||
-      computeSessionRef({ surface: "terminal", handle: verified.handle, paneKey: verified.paneKey || null });
+      computeSessionRef({
+        surface,
+        handle: verified.handle,
+        paneKey: verified.paneKey || null,
+        orcaSessionId: verified.sessionId || null
+      });
 
     const newMember = {
       member_id: newMemberId,
@@ -1080,16 +1284,27 @@ export async function spawnSuccessor({
       round_id: roster.members[liveHo.old_member_id]?.round_id || ensureActiveRoundInRoster(roster).round_id,
       pack_id: seat.pack_id || pack?.pack_id || roster.active_orchestration?.id || "default",
       started_at: new Date().toISOString(),
-      surface: "terminal",
+      requested_surface: requestedSurface || "auto",
+      surface,
       address: verified.address,
-      terminal_handle: verified.handle,
-      mail_sender_address: termInfo?.orcaSessionId ? `orca_session_id:${termInfo.orcaSessionId}` : verified.address,
+      terminal_handle: surface === "terminal" ? verified.handle : null,
+      mail_sender_address:
+        surface === "terminal" && termInfo?.orcaSessionId
+          ? `orca_session_id:${termInfo.orcaSessionId}`
+          : verified.address,
       pty_id: termInfo?.ptyId || null,
       incarnation_id: termInfo?.incarnationId || null,
       pane_key: termInfo?.paneKey || verified.paneKey || null,
       tab_id: termInfo?.tabId || null,
       leaf_id: termInfo?.leafId || null,
-      orca_session_id: termInfo?.orcaSessionId || null,
+      orca_session_id: termInfo?.orcaSessionId || verified.sessionId || null,
+      host_id: termInfo?.hostId || workspace?.hostId || null,
+      work_epoch: 0,
+      fresh_worker_per_task: Boolean(
+        getPackKickoffConfirmation(roster, seat.pack_id || pack?.pack_id || roster.active_orchestration?.id || "default")?.fresh_worker_per_task ??
+        roster.members?.[liveHo.old_member_id]?.fresh_worker_per_task ??
+        false
+      ),
       operation_id: launchOperationId,
       session_ref: sessionRef,
       status: promptFailed ? "unverified" : "pending_verification",
@@ -1103,9 +1318,18 @@ export async function spawnSuccessor({
     liveHo.stage = promptFailed ? "spawn_unverified" : "verify_mail_ready";
     if (!promptFailed) {
       const bodyFile = safeJoinUnder(runtimeDir, "handoffs", `${handoffId}.verify.txt`);
-      const body = buildVerificationMail({ ho: liveHo, roster, seat, member: newMember });
-      writeExclusiveFile(bodyFile, body);
+      const verifyBuilt = buildVerificationMail({
+        ho: liveHo,
+        roster,
+        seat,
+        member: newMember,
+        pack,
+        homeDir,
+        workspaceRoot: workspace?.workspaceRoot || roster.workspace_root || null
+      });
+      writeExclusiveFile(bodyFile, verifyBuilt.body);
       liveHo.verify_mail_path = bodyFile;
+      liveHo.verify_skill_entries = verifyBuilt.skill_entries;
     }
     liveHo.new_member_address = newMember.address;
     liveHo.new_member_session_ref = sessionRef;
@@ -1232,16 +1456,18 @@ function verifySuccessorMessage({ ho, newMember, verifyMsgId, verifiedVerifyMess
     );
   }
 
-  if (Array.isArray(ho.required_skills) && ho.required_skills.length > 0) {
+  const verifyActionRequired = requiredSkillsForVerification(ho.verify_skill_entries || []).map((e) => e.skill);
+  const allRequiredSkills = Array.from(new Set([...(ho.required_skills || []), ...verifyActionRequired]));
+  if (allRequiredSkills.length > 0) {
     if (fields.skills_verified !== "true") {
       throw new OrcaTeamError(
         "ERR_HANDOFF_SKILL_UNVERIFIED",
-        `Successor reply "${verifyMsgId}" must declare "skills_verified: true" for required skills [${ho.required_skills.join(", ")}].`
+        `Successor reply "${verifyMsgId}" must declare "skills_verified: true" for required skills [${allRequiredSkills.join(", ")}].`
       );
     }
     const evidenceMap = parsePerSkillEvidence(fields.skill_evidence);
     const missingOrInvalid = [];
-    for (const sk of ho.required_skills) {
+    for (const sk of allRequiredSkills) {
       const entry = evidenceMap.get(sk);
       const badStatus = entry?.status === "missing" || entry?.status === "blocked";
       const srcOk = typeof entry?.source === "string" && entry.source.trim().length >= 3;
@@ -1296,8 +1522,8 @@ export function completeHandoff({
     if (actualSha !== ho.snapshot_sha256) {
       throw new OrcaTeamError("ERR_HANDOFF_SNAPSHOT_TAMPERED", "Handoff snapshot digest does not match recorded sha256.");
     }
-    if (!ho.stop_msg_id || !ho.exit_evidence?.confirmed) {
-      throw new OrcaTeamError("ERR_HANDOFF_EXIT_UNCONFIRMED", "Old member stop receipt and positive exit evidence are required.");
+    if (!ho.stop_msg_id || !isOldMemberRetired(ho)) {
+      throw new OrcaTeamError("ERR_HANDOFF_EXIT_UNCONFIRMED", "Old member stop receipt and verified retirement evidence are required.");
     }
     // Older handoffs delivered the packet in the launch prompt. If a native
     // send lost its receipt, only the successor's reply to that packet can prove delivery.
@@ -1311,19 +1537,51 @@ export function completeHandoff({
       throw new OrcaTeamError("ERR_HANDOFF_NO_PENDING_SUCCESSOR", "No pending_verification successor found for this handoff.");
     }
 
-    // UNCONDITIONALLY require verified live host confirmation that this exact successor terminal is still live & connected!
+    // UNCONDITIONALLY require verified live host confirmation that this exact successor (terminal OR chat) is still live!
     // Never grant write claims based solely on an earlier verification email if the successor died, disappeared, or swapped sessions.
-    if (!liveSuccessorInstance || !isTerminalLive(liveSuccessorInstance)) {
-      throw new OrcaTeamError(
-        "ERR_HANDOFF_SUCCESSOR_NOT_LIVE",
-        `Cannot complete handoff "${handoffId}": successor terminal "${newMember.address}" is not confirmed live and connected on host; keeping write claims frozen.`,
-        { handoffId, newMemberId: newMember.member_id, address: newMember.address }
+    if (newMember.surface === "chat") {
+      const bareSuccId = (newMember.orca_session_id || newMember.address || "").replace(/^orca_session_id:/, "");
+      const instBareId = (liveSuccessorInstance?.orcaSessionId || "").replace(/^orca_session_id:/, "");
+      const expectedHost = newMember.host_id || workspace?.hostId || null;
+      const actualHost = liveSuccessorInstance?.hostId || liveSuccessorInstance?.executionHostId || null;
+      // When expectedHost is known, require positively verified matching actualHost (missing hostId is NOT a match!).
+      const hostMatches = expectedHost ? Boolean(actualHost && actualHost === expectedHost) : true;
+      const chatLive = Boolean(
+        liveSuccessorInstance &&
+        liveSuccessorInstance.surface === "chat" &&
+        liveSuccessorInstance.live === true &&
+        !liveSuccessorInstance.duplicateLocation &&
+        bareSuccId &&
+        instBareId === bareSuccId &&
+        hostMatches &&
+        (!workspace || rowBelongsToWorkspace(liveSuccessorInstance, workspace))
       );
-    }
-    const pinRes = verifyAndPinMemberLiveInstance({ member: newMember, liveInst: liveSuccessorInstance, workspace });
-    if (pinRes.pinned) {
-      ho.new_member_session_ref = newMember.session_ref;
-      ho.new_member_orca_session_id = newMember.orca_session_id;
+      if (!chatLive) {
+        throw new OrcaTeamError(
+          "ERR_HANDOFF_SUCCESSOR_NOT_LIVE",
+          `Cannot complete handoff "${handoffId}": successor chat session "${newMember.address}" is not confirmed live on the expected workspace/host; keeping write claims frozen.`,
+          {
+            handoffId,
+            newMemberId: newMember.member_id,
+            address: newMember.address,
+            expectedHost,
+            actualHost
+          }
+        );
+      }
+    } else {
+      if (!liveSuccessorInstance || !isTerminalLive(liveSuccessorInstance)) {
+        throw new OrcaTeamError(
+          "ERR_HANDOFF_SUCCESSOR_NOT_LIVE",
+          `Cannot complete handoff "${handoffId}": successor terminal "${newMember.address}" is not confirmed live and connected on host; keeping write claims frozen.`,
+          { handoffId, newMemberId: newMember.member_id, address: newMember.address }
+        );
+      }
+      const pinRes = verifyAndPinMemberLiveInstance({ member: newMember, liveInst: liveSuccessorInstance, workspace });
+      if (pinRes.pinned) {
+        ho.new_member_session_ref = newMember.session_ref;
+        ho.new_member_orca_session_id = newMember.orca_session_id;
+      }
     }
 
     verifySuccessorMessage({

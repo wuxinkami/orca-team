@@ -1,10 +1,16 @@
+import fs from "node:fs";
+import path from "node:path";
 import { OrcaTeamError } from "../core/errors.mjs";
 import { acquireWorkspaceLock, atomicWriteJson } from "../core/lock-store.mjs";
 import { isDesignArtifactPath, pathCovers, validateSafeId } from "../core/paths.mjs";
 import { callerMatchesRecord } from "../orca/identity.mjs";
-import { loadBuiltinPack } from "../packs/registry.mjs";
+import { getPackWorkerRoles, loadBuiltinPack, normalizePackRole } from "../packs/registry.mjs";
+import { parsePacket } from "../protocol/packet.mjs";
+import { readImmutablePacketSnapshot } from "../protocol/snapshots.mjs";
+import { requiredSkillsForVerification } from "../protocol/skills.mjs";
 import { assertRuntimeConsistent, readPendingOps } from "../runtime/intents.mjs";
 import { getRosterPath, readRoster } from "../runtime/roster-store.mjs";
+import { getPackKickoffConfirmation } from "./kickoff.mjs";
 
 function reject(code, message, details) {
   throw new OrcaTeamError(code, message, details);
@@ -344,5 +350,107 @@ export function authorizeClaimCheck({ roster, caller, claim }) {
         { packetId }
       );
     }
+  }
+}
+
+export function findCompletedPriorTaskForWorker({ runtimeDir, claimsDoc = null, member, currentTaskId = null, currentPacketId = null } = {}) {
+  if (!member?.member_id) return null;
+  const claims = claimsDoc?.claims || {};
+  for (const claim of Object.values(claims)) {
+    if (claim.recipient_member_id !== member.member_id) continue;
+    if (currentPacketId && claim.packet_id === currentPacketId) continue;
+    // Only completed releases count as completed tasks; cancelled claims do NOT lock out the worker as "completed".
+    if (claim.status === "released" && claim.release_evidence?.reason === "completed") {
+      if (!currentTaskId || !claim.task_id || claim.task_id !== currentTaskId) {
+        return claim.task_id || claim.packet_id;
+      }
+    }
+  }
+  const delivDir = path.join(runtimeDir, "deliveries");
+  if (fs.existsSync(delivDir)) {
+    const stageKey = `completed:member:${member.member_id}:g${member.gen ?? 1}`;
+    for (const name of fs.readdirSync(delivDir)) {
+      if (!name.endsWith(".json")) continue;
+      let doc;
+      try {
+        doc = JSON.parse(fs.readFileSync(path.join(delivDir, name), "utf8"));
+      } catch {
+        continue;
+      }
+      if (currentPacketId && doc.packet_id === currentPacketId) continue;
+      const completed = doc?.stages?.[stageKey];
+      if (!completed || !completed.msg_id) continue;
+      const relatedClaim = claims[doc.packet_id];
+      if (relatedClaim?.status === "released" && relatedClaim.release_evidence?.reason === "cancelled") {
+        continue;
+      }
+      const snap = readImmutablePacketSnapshot(runtimeDir, doc.packet_id);
+      const header = snap ? parsePacket(snap.raw_packet).header : null;
+      if (header?.kind && header.kind !== "dispatch") continue;
+      // If a read-only dispatch declared skills requiring verification, only count it completed when skill_evidence was verified!
+      const reqSkills = requiredSkillsForVerification(snap?.metadata?.skill_entries || []);
+      if (reqSkills.length > 0 && completed.meta?.skill_evidence_verified !== true) continue;
+      const priorTask = header?.task_id || doc.packet_id;
+      if (!currentTaskId || priorTask !== currentTaskId) {
+        return priorTask;
+      }
+    }
+  }
+  return null;
+}
+
+/**
+ * Lock-internal enforcement for fresh_worker_per_task=true across BOTH claim acquisition AND formal dispatch delivery.
+ * Evaluates policy strictly against the recipient seat's own pack, distinguishes same-task continuation and genuine retries,
+ * and excludes cancelled releases from counting as completed tasks.
+ */
+export function assertFreshWorkerPolicyAllowed({
+  runtimeDir,
+  roster,
+  claimsDoc = null,
+  pack = null,
+  targetMember = null,
+  taskId = null,
+  packetId = null,
+  existingClaim = null,
+  existingDelivery = null
+} = {}) {
+  if (!targetMember?.member_id) return;
+  if (existingClaim || existingDelivery) return;
+  const seat = targetMember.seat_id ? roster?.seats?.[targetMember.seat_id] : null;
+  const targetPackId = seat?.pack_id || targetMember.pack_id || pack?.pack_id || selectedPackId(pack, roster);
+  const packConf = getPackKickoffConfirmation(roster, targetPackId);
+  // Separate "needs kickoff re-confirmation to spawn new windows" from "surviving active worker's already-effective reuse policy":
+  // When packConf is present, it governs explicitly; when reset cleared packConf while this worker remained active,
+  // honor the surviving worker's own recorded policy or pack's active_worker_policies!
+  const effectiveFreshMode = packConf
+    ? Boolean(packConf.fresh_worker_per_task)
+    : Boolean(targetMember.fresh_worker_per_task || roster?.active_worker_policies?.[targetPackId]?.fresh_worker_per_task);
+  if (!effectiveFreshMode) return;
+
+  let targetPack = null;
+  try {
+    targetPack = resolvePolicyPack(pack, targetPackId);
+  } catch {
+    targetPack = pack;
+  }
+  const canonicalRole = targetPack?.manifest?.role_aliases
+    ? normalizePackRole(targetPack, targetMember.role).role
+    : targetMember.role;
+  if (!canonicalRole || !getPackWorkerRoles(targetPack).has(canonicalRole)) return;
+
+  const priorTask = findCompletedPriorTaskForWorker({
+    runtimeDir,
+    claimsDoc,
+    member: targetMember,
+    currentTaskId: taskId,
+    currentPacketId: packetId
+  });
+  if (priorTask) {
+    throw new OrcaTeamError(
+      "ERR_WORKER_REUSE_FORBIDDEN",
+      `Worker "${targetMember.member_id}" (${canonicalRole}) already completed task "${priorTask}" under fresh_worker_per_task=true for pack "${targetPackId}"; close/retire this worker and open a fresh member for the next task.`,
+      { memberId: targetMember.member_id, role: canonicalRole, packId: targetPackId, completedTask: priorTask, requestedTask: taskId }
+    );
   }
 }

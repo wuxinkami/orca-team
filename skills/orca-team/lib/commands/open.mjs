@@ -3,11 +3,16 @@ import { normalizeRoleKey } from "../config/routing.mjs";
 import { normalizeSurface } from "../orca/capabilities.mjs";
 import { listOtherPackExclusiveRoles } from "../packs/registry.mjs";
 import { workspaceConfig } from "./round.mjs";
-import { listRoster, readRoster, spawnMember } from "../domain/roster.mjs";
+import { beginForwardedTask, finishForwardedTask, listRoster, readRoster, spawnMember } from "../domain/roster.mjs";
+import { assertKickoffApprovedForLaunch, resolveEffectiveRoleFromSchedule } from "../domain/kickoff.mjs";
 import { resolveLaunchSeatTier } from "../domain/policy.mjs";
 import { sendLightMail, sendPacketMail } from "../domain/mail.mjs";
 import { buildMinimalLaunchPrompt } from "../packs/prompts.mjs";
+import { resolveRecipientSkills } from "../protocol/skills.mjs";
+import { composeMailEnvelope, resolveSenderActor } from "../protocol/envelope.mjs";
 import { readPendingOps } from "../runtime/intents.mjs";
+import { buildKickoffPlan } from "../setup/form.mjs";
+import { SKILL_ROOT } from "./context.mjs";
 
 function selectCandidates(config, requested, count) {
   const total = count === undefined ? requested.length || 1 : Number(count);
@@ -66,7 +71,8 @@ export async function openConfiguredMembers({ ctx, homeDir, role, requested = []
   if (seatTier && !["primary", "co", "lead", "member"].includes(seatTier)) {
     throw new OrcaTeamError("ERR_INVALID_ARG", "Unknown --seat-tier.");
   }
-  const config = effective.roles[name];
+  const storedRoster = readRoster(ctx.runtimeDir);
+  const config = resolveEffectiveRoleFromSchedule({ roster: storedRoster, effective, pack, role: name });
   if (!config?.enabled) throw new OrcaTeamError("ERR_ROLE_DISABLED", `No enabled routing configuration for "${name}".`);
   const { candidates, total } = selectCandidates(config, requested, count);
   const isDevLead = name === pack.manifest.claim_policy.dev_phase_issuer_role;
@@ -80,7 +86,7 @@ export async function openConfiguredMembers({ ctx, homeDir, role, requested = []
     throw new OrcaTeamError("ERR_INVALID_LEAD", "Select exactly one of the requested candidates as lead.");
   }
   if (leadMode && !lead && !seatTier && !retryLaunch) {
-    const roster = readRoster(ctx.runtimeDir);
+    const roster = storedRoster;
     const others = Object.values(roster?.seats || {}).some(s => s.role === name && (!s.pack_id || s.pack_id === pack.pack_id) &&
       (!taskId || !s.task_id || s.task_id === taskId) && (s.handoff_id || roster.members[s.current_member_id]?.status === "active"));
     if ((others || total > 1) && resolveLaunchSeatTier({ roster: roster ?? {}, pending: readPendingOps(ctx.runtimeDir),
@@ -92,6 +98,45 @@ export async function openConfiguredMembers({ ctx, homeDir, role, requested = []
   // Open the named lead first; keep the public result in the caller's candidate order.
   const order = Array.from({ length: total }, (_, index) => ({ candidate: candidates[index] ?? candidates[0], index }));
   if (lead) order.sort((a, b) => Number(b.candidate.candidate_id === lead) - Number(a.candidate.candidate_id === lead));
+
+  // Pre-validate kickoff confirmation for the ENTIRE batch before opening any member.
+  if (!retryLaunch) {
+    try {
+      for (const { candidate } of order) {
+        const effectiveCandidate = surface !== undefined ? { ...candidate, surface: normalizeSurface(surface) } : candidate;
+        assertKickoffApprovedForLaunch({
+          roster: storedRoster,
+          pack,
+          role: name,
+          candidate: effectiveCandidate,
+          requestedSurface: surface !== undefined ? normalizeSurface(surface) : undefined,
+          effective
+        });
+      }
+    } catch (err) {
+      if (err instanceof OrcaTeamError && err.code.startsWith("ERR_KICKOFF_")) {
+        let plan = null;
+        try {
+          plan = await buildKickoffPlan({
+            skillRoot: SKILL_ROOT,
+            homeDir,
+            workspaceRoot: ctx.workspace.workspaceRoot,
+            orcaClient: ctx.orcaClient,
+            storedRoster,
+            packId: pack.pack_id
+          });
+        } catch {
+          plan = null;
+        }
+        throw new OrcaTeamError(err.code, err.message, {
+          ...err.details,
+          ...(plan ? { plan_hash: plan.plan_hash, markdown_plan: plan.markdown_plan } : {})
+        });
+      }
+      throw err;
+    }
+  }
+
   const opened = [];
   const failed = [];
   const unverified = [];
@@ -105,7 +150,7 @@ export async function openConfiguredMembers({ ctx, homeDir, role, requested = []
     try {
       const launch = await spawnMember({ ...ctx, homeDir, role: name,
         candidate: surface !== undefined ? { ...candidate, surface: normalizeSurface(surface) } : candidate,
-        pack, promptBuilder: buildMinimalLaunchPrompt, seatTier: tier, autoTier: isDevLead || leadMode,
+        pack, effective, promptBuilder: buildMinimalLaunchPrompt, seatTier: tier, autoTier: isDevLead || leadMode,
         designArtifactPaths, taskId, specPath,
         displayName, preAllocatedPacketId, retryLaunch,
         orchestrationMeta: { id: pack.pack_id, source: "builtin", sha256: pack.orchestration_sha256 } });
@@ -124,13 +169,95 @@ export async function openConfiguredMembers({ ctx, homeDir, role, requested = []
   }
   const ready = opened.filter(Boolean);
   const deliveryCounts = { delivered: 0, held: 0, not_delivered: 0, unknown: 0 };
+  const latestRoster = readRoster(ctx.runtimeDir);
+  const senderActor = resolveSenderActor(latestRoster, ctx.caller);
+  const packConf = latestRoster?.kickoff_confirmations?.[pack.pack_id] ||
+    (latestRoster?.kickoff_confirmation?.pack_id === pack.pack_id ? latestRoster.kickoff_confirmation : null);
+  const freshWorkerMode = packConf?.fresh_worker_per_task ?? effective.fresh_worker_per_task ?? false;
   for (const item of ready) {
     if (forward === undefined) break;
     try {
-      item.receipt = structured
-        ? await sendPacketMail({ ctx, pack, liveRoster: await listRoster(ctx), rawText: forward, to: item.member.address })
-        : await sendLightMail({ ctx, recipient: item.member, subject: taskId || "用户任务", body: forward,
-          type: "question", verbatimUserTask: secretaryOpen });
+      if (structured) {
+        item.receipt = await sendPacketMail({ ctx, pack, liveRoster: await listRoster(ctx), rawText: forward, to: item.member.address });
+      } else {
+        if (typeof forward !== "string" || forward.length === 0) {
+          throw new OrcaTeamError("ERR_MISSING_ARG", "Lightweight mail requires text or a body file.");
+        }
+        const skillRes = resolveRecipientSkills({
+          agent: item.member.agent,
+          recipientRole: name,
+          homeDir,
+          workspaceRoot: ctx.workspace.workspaceRoot,
+          roleDefaults: config.default_skills || [],
+          mode: "inherit"
+        });
+        const envelopeBody = composeMailEnvelope({
+          sender: senderActor,
+          recipient: {
+            role: name,
+            display_name: item.seat?.display_name || name,
+            member_id: item.member.member_id,
+            gen: item.member.gen,
+            address: item.member.address
+          },
+          workspaceRoot: ctx.workspace.workspaceRoot,
+          pack,
+          taskId: taskId || null,
+          kind: "light",
+          skillEntries: skillRes.entries,
+          freshWorkerPerTask: freshWorkerMode,
+          replyToAddress: ctx.caller.address,
+          body: forward
+        });
+        const subject = taskId || "用户任务";
+        const { forward_id: forwardId } = beginForwardedTask({
+          runtimeDir: ctx.runtimeDir,
+          caller: ctx.caller,
+          memberId: item.member.member_id,
+          subject,
+          taskId: taskId || null
+        });
+        let hostReceipt;
+        try {
+          hostReceipt = await sendLightMail({
+            ctx,
+            recipient: item.member,
+            subject,
+            body: envelopeBody,
+            type: "question",
+            verbatimUserTask: secretaryOpen
+          });
+        } catch (sendErr) {
+          try {
+            finishForwardedTask({
+              runtimeDir: ctx.runtimeDir,
+              memberId: item.member.member_id,
+              forwardId,
+              status: sendErr.details?.delivery_status === "unknown" ? "unknown" : "failed",
+              errorCode: sendErr.code || "ERR_MAIL_DELIVERY_FAILED"
+            });
+          } catch {
+            // Leave forwardId as in_flight rather than masking the host send error.
+          }
+          throw sendErr;
+        }
+        // Host accepted the message! Keep local ledger write strictly separated so a post-send lock/I/O error
+        // NEVER downgrades a delivered task to "failed" or allows reset to treat this member as idle.
+        item.receipt = hostReceipt;
+        item.forward_id = forwardId;
+        item.activated_skills = skillRes.effective_skills;
+        try {
+          finishForwardedTask({
+            runtimeDir: ctx.runtimeDir,
+            memberId: item.member.member_id,
+            forwardId,
+            status: hostReceipt.deliveryHeld ? "held" : "delivered",
+            msgId: hostReceipt.messageId || null
+          });
+        } catch (ledgerErr) {
+          item.forward_ledger_error = ledgerErr.message || String(ledgerErr);
+        }
+      }
       item.delivery_status = item.receipt.deliveryHeld ? "held" : "delivered";
     } catch (err) {
       item.delivery_status = err.details?.delivery_status === "unknown" ? "unknown" : "not_delivered";

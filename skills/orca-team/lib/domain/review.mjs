@@ -7,7 +7,9 @@ import { acquireWorkspaceLock, atomicWriteJson, readJsonIfExists } from "../core
 import { safeJoinUnder, validateSafeId } from "../core/paths.mjs";
 import { assertRuntimeConsistent } from "../runtime/intents.mjs";
 import { parsePacket } from "../protocol/packet.mjs";
+import { parseStructuredReply } from "../protocol/receipt.mjs";
 import { readImmutablePacketSnapshot } from "../protocol/snapshots.mjs";
+import { requiredSkillsForVerification, verifySkillEvidenceReceipt } from "../protocol/skills.mjs";
 import { assertNotHermesChat, assertOnDutySecretary, listRoster, readRoster } from "./roster.mjs";
 
 function getReviewPath(runtimeDir, roundId) {
@@ -199,6 +201,7 @@ export function recordReviewOpinion({
   caller = null,
   liveRosterSnapshot = null,
   summary,
+  skillEvidence = null,
   kind = "opinion",
   lockOptions = {}
 } = {}) {
@@ -301,6 +304,22 @@ export function recordReviewOpinion({
       }
     }
 
+    // Enforce declared action skill_evidence on the sealed review packet when required for verification!
+    const snapSkillEntries = snap?.metadata?.skill_entries || [];
+    let skillCheck = null;
+    if (requiredSkillsForVerification(snapSkillEntries).length > 0) {
+      const parsedSummary = parseStructuredReply(String(summary || ""), { strictDuplicates: false });
+      const receiptFields = {
+        ...parsedSummary.fields,
+        ...(skillEvidence !== null && skillEvidence !== undefined ? { skill_evidence: skillEvidence } : {})
+      };
+      skillCheck = verifySkillEvidenceReceipt({
+        skillEntries: snapSkillEntries,
+        receiptFields,
+        contextLabel: `Review opinion for packet "${safePacketId}"`
+      });
+    }
+
     if (candidateId === round.lead) {
       round.lead_independent_recorded = true;
     }
@@ -311,6 +330,11 @@ export function recordReviewOpinion({
       sender_address: senderAddress,
       kind,
       summary: String(summary || ""),
+      ...(skillCheck ? {
+        skill_evidence_verified: true,
+        skill_evidence_attestation: skillCheck.attestation,
+        skill_evidence: skillCheck.evidence
+      } : {}),
       recorded_at: new Date().toISOString()
     };
 

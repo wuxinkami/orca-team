@@ -2,6 +2,7 @@ import fs from "node:fs";
 import { OrcaTeamError } from "../errors.mjs";
 import { openConfiguredMembers } from "./open.mjs";
 import { assignPmTask, closeMember, syncMemberSessionFromHost } from "../roster.mjs";
+import { fetchInboundMessageById } from "../packet.mjs";
 import { resolveContext } from "./context.mjs";
 
 export async function memberCommand({ sub, flags, multi, homeDir, context }) {
@@ -20,13 +21,25 @@ export async function memberCommand({ sub, flags, multi, homeDir, context }) {
       forward: firstTask, structured: Boolean(flags["packet-file"] && firstTask?.startsWith("schema: orca-team/packet/v1")) });
     result = opened.opened[0];
   } else if (sub === "close") {
+    let verifiedStopMessage = null;
+    if (flags["stop-msg-id"]) {
+      verifiedStopMessage = await fetchInboundMessageById({
+        orcaClient: ctx.orcaClient,
+        callerAddress: ctx.caller.address,
+        callerTerminalHandle: ctx.caller.terminalHandle || null,
+        msgId: flags["stop-msg-id"]
+      });
+    }
     result = await closeMember({
       homeDir,
       runtimeDir: ctx.runtimeDir,
       orcaClient: ctx.orcaClient,
       workspace: ctx.workspace,
       caller: ctx.caller,
-      memberId: flags.member
+      memberId: flags.member,
+      stopMsgId: flags["stop-msg-id"] || null,
+      verifiedStopMessage,
+      retireRequestId: flags["request-id"] || null
     });
   } else if (sub === "assign-task") {
     result = assignPmTask({

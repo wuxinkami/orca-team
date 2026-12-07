@@ -280,7 +280,7 @@ test("installing a third pack discovers its roles, aliases and setup view withou
   assert.equal(form.active_pack, "audit");
   assert.ok(form.roles.find(role => role.role === "auditor").default_active);
   assert.ok(!form.roles.some(role => role.role === "grill"));
-  assert.match(form.markdown_form, /\| `terminal` \|/);
+  assert.match(form.markdown_form, /\| `terminal`（项目覆盖） \|/);
   assert.match(form.markdown_form, /跟随 Orca/);
   assert.equal(fs.readFileSync(file, "utf8"), routing);
   fs.writeFileSync(file, JSON.stringify({ roles: { inspector: { enabled: false }, auditor: { enabled: true } } }));

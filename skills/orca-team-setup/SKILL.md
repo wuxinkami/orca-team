@@ -30,10 +30,12 @@ node "$team_cli" setup form --workspace "$workspace" --pack "$pack" --markdown
 node "$team_cli" setup set-role --scope workspace --workspace "$workspace" \
   --role "$role" --candidate codex --agent codex --model default --surface chat --set-default --apply
 node "$team_cli" setup bind-skill --scope workspace --workspace "$workspace" --role "$role" --add "$skill_name" --apply
+node "$team_cli" setup set-policy --scope global --fresh-worker-per-task true --apply
 ```
 
-候选未设置 `surface` 时跟随 Orca 的聊天或终端偏好。`--surface chat|terminal|auto` 可指定聊天、终端或恢复跟随；`cli` 等同 `terminal`，`default` 等同 `auto`。已有全局载体时，在项目层设置 `auto` 才会清除继承；编辑其他选项时省略该参数会保留现值。
-`--model default` 沿用本机模型；选 `--effort` 时须给出兼容模型。多岗位可用 `--from-json`。用 `--review-participant` 和 `--review-lead` 设置默认审查候选。`bind-skill` 只改岗位技能列表，不安装技能。
+- **执行者复用开关（`fresh_worker_per_task`）**：可在全局 `~/.agents/orca-team/routing.json` 或项目 `.agents/orca-team/routing.json` 中设置（或运行 `setup set-policy`）。默认 `false`（关闭，创建如 `后端-01` 后持续复用）；设为 `true`（开启不复用）后，代码会在邮件头明确通知 PM 并在派工时硬校验：前后端等执行成员单次任务完工并释放写单后须关闭/退役，下个任务新开成员保证上下文干净。
+- 候选未设置 `surface` 时跟随 Orca 的聊天或终端偏好。`--surface chat|terminal|auto` 可指定聊天、终端或恢复跟随；`cli` 等同 `terminal`，`default` 等同 `auto`。已有全局载体时，在项目层设置 `auto` 才会清除继承；编辑其他选项时省略该参数会保留现值。
+- `--model default` 沿用本机模型；选 `--effort` 时须给出兼容模型。多岗位可用 `--from-json`。用 `--review-participant` 和 `--review-lead` 设置默认审查候选。`bind-skill` 只改岗位技能列表，不安装技能。
 
 ## 安装技能入口
 

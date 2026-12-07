@@ -3,10 +3,10 @@ import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { OrcaTeamError } from "../core/errors.mjs";
-import { invalidManifest, isPackId, isRoleName, validatePackManifest } from "./manifest.mjs";
+import { getPackActionSkillSpec, getPackWorkerRoles, getRolePhase, invalidManifest, isPackId, isRoleName, validatePackManifest } from "./manifest.mjs";
 
 export { buildMinimalLaunchPrompt } from "./prompts.mjs";
-export { validatePackManifest } from "./manifest.mjs";
+export { getPackActionSkillSpec, getPackWorkerRoles, getRolePhase, validatePackManifest } from "./manifest.mjs";
 
 export const BUILTIN_SKILL_ROOT = fileURLToPath(new URL("../../", import.meta.url));
 

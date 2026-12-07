@@ -3,11 +3,15 @@ import os from "node:os";
 import path from "node:path";
 import { canonicalRoutingRoles, loadEffectiveConfig, normalizeRoleKey } from "../config/routing.mjs";
 import { resolveActiveOrchestration } from "../config/documents.mjs";
+import { buildCanonicalSchedule, getPackKickoffConfirmation } from "../domain/kickoff.mjs";
 import { AGENT_CAPABILITIES, normalizeSurface } from "../orca/capabilities.mjs";
 import { listOtherPackExclusiveRoles } from "../packs/registry.mjs";
 
-function surfaceLabel(surface) {
-  return surface ? `\`${surface}\`` : "跟随 Orca";
+function surfaceLabel(surface, source = null) {
+  const srcMap = { workspace: "项目覆盖", global: "全局", orca_default: "跟随 Orca", confirmed_schedule: "本次确认" };
+  if (!surface) return source === "workspace" ? "跟随 Orca（项目清除）" : "跟随 Orca";
+  const srcText = srcMap[source] || null;
+  return srcText ? `\`${surface}\`（${srcText}）` : `\`${surface}\``;
 }
 
 function formatActivationTag(roleRow) {
@@ -34,17 +38,18 @@ function renderSetupMarkdownForm({ installedAgents, roles, workspaceRoot, exampl
   }
 
   lines.push("只填写要改的岗位。模型留空或填 `default` 表示沿用本机模型；指定思考等级时也要指定模型。载体可填 `chat`、`terminal`（或 `cli`），填 `auto` 则跟随 Orca。", "");
-  lines.push("| 身份 | 默认状态 | Agent | 模型 | 思考等级 | 载体 | 说明 |");
-  lines.push("|---|---|---|---|---|---|---|");
+  lines.push("| 身份 | 默认状态 | Agent | 模型 | 思考等级 | 载体（来源） | 默认技能 | 说明 |");
+  lines.push("|---|---|---|---|---|---|---|---|");
 
   for (const r of roles) {
     const label = r.title;
     const dr = r.default_review || r.default_dual_review;
     const cands = r.candidates && r.candidates.length > 0
       ? r.candidates
-      : [{ candidate_id: "-", agent: "-", model: null, effort: null, surface: null }];
+      : [{ candidate_id: "-", agent: "-", model: null, effort: null, surface: null, surface_source: null }];
     const multiCand = cands.length > 1;
     const actTag = formatActivationTag(r);
+    const skillsText = r.default_skills?.length ? r.default_skills.join(", ") : "无";
     for (const c of cands) {
       const roleCol = multiCand ? `\`${r.role}\` (\`${c.candidate_id}\`)` : `\`${r.role}\``;
       const notes = [label];
@@ -52,7 +57,7 @@ function renderSetupMarkdownForm({ installedAgents, roles, workspaceRoot, exampl
       if (dr && dr.lead === c.candidate_id) notes.push(`联合审查主审（组合: ${dr.participants.join(" + ")}）`);
       else if (dr && dr.participants.includes(c.candidate_id)) notes.push("联合审查成员");
       lines.push(
-        `| ${roleCol} | ${actTag} | \`${c.agent}\` | ${c.model ? `\`${c.model}\`` : "CLI 默认"} | ${c.effort ? `\`${c.effort}\`` : "默认"} | ${surfaceLabel(c.surface)} | ${notes.join("；")} |`
+        `| ${roleCol} | ${actTag} | \`${c.agent}\` | ${c.model ? `\`${c.model}\`` : "CLI 默认"} | ${c.effort ? `\`${c.effort}\`` : "默认"} | ${surfaceLabel(c.surface, c.surface_source)} | ${skillsText} | ${notes.join("；")} |`
       );
     }
   }
@@ -141,7 +146,8 @@ export async function setupForm({
       agent: c.agent,
       model: c.model || null,
       effort: c.effort || null,
-      surface: normalizeSurface(c.surface)
+      surface: normalizeSurface(c.surface),
+      surface_source: c.provenance?.surface || (c.surface ? (roleCfg.source || "config") : "orca_default")
     }));
     const defaultReview = roleCfg.default_review || roleCfg.default_dual_review || null;
     const defaultActive =
@@ -187,6 +193,7 @@ export async function buildKickoffPlan({
   workspaceRoot = null,
   orcaClient = null,
   liveRoster = null,
+  storedRoster = null,
   packId = null,
   packSource = null,
   round = null
@@ -225,17 +232,58 @@ export async function buildKickoffPlan({
     }
   }
 
+  // Merge any active same-tenure confirmed overrides so the displayed table and plan_hash match confirmKickoffSchedule 100%!
+  const secTenure = storedRoster?.secretary?.tenure_id || null;
+  const prevConf = getPackKickoffConfirmation(storedRoster, effective.pack.pack_id);
+  const priorConfirmation = prevConf && prevConf.pack_id === effective.pack.pack_id && (!secTenure || prevConf.tenure_id === secTenure)
+    ? prevConf
+    : null;
+  const canonical = buildCanonicalSchedule({ effective, pack: effective.pack, priorConfirmation });
+
+  const formByRole = new Map(form.roles.map((r) => [r.role, r]));
   const activeRoles = [];
   const onDemandRoles = [];
-  for (const r of form.roles) {
-    if (r.role === "secretary" || !r.enabled) continue;
+  const disabledRoles = [];
+  for (const [roleName, schedRole] of Object.entries(canonical.schedule.roles || {})) {
+    if (roleName === "secretary") continue;
+    const formMeta = formByRole.get(roleName) || {};
+    const cands = Object.values(schedRole.candidates || {})
+      .filter((c) => c.enabled !== false)
+      .map((c) => ({
+        candidate_id: c.candidate_id,
+        agent: c.agent,
+        model: c.model || null,
+        effort: c.effort || null,
+        surface: c.surface || null,
+        surface_source: c.surface_source || (c.surface ? "config" : "orca_default"),
+        is_default: schedRole.default_candidate === c.candidate_id
+      }));
     const entry = {
-      ...r,
-      live_seats: activeByRole.get(r.role) || []
+      ...formMeta,
+      role: roleName,
+      enabled: schedRole.enabled !== false,
+      default_active: Boolean(schedRole.default_active),
+      default_candidate: schedRole.default_candidate || null,
+      default_skills: schedRole.default_skills || [],
+      candidates: cands,
+      live_seats: activeByRole.get(roleName) || []
     };
-    if (r.default_active) activeRoles.push(entry);
+    if (!entry.enabled) disabledRoles.push(entry);
+    else if (entry.default_active) activeRoles.push(entry);
     else onDemandRoles.push(entry);
   }
+
+  const effectiveFresh = canonical.fresh_worker_per_task;
+  const freshSource =
+    priorConfirmation &&
+    priorConfirmation.source_disk_fresh_worker_per_task !== undefined &&
+    Boolean(priorConfirmation.source_disk_fresh_worker_per_task) === Boolean(effective.fresh_worker_per_task) &&
+    Boolean(priorConfirmation.fresh_worker_per_task) !== Boolean(effective.fresh_worker_per_task)
+      ? "confirmed_schedule"
+      : effective.fresh_worker_per_task_source;
+  const reuseText = effectiveFresh
+    ? `开启不复用（\`fresh_worker_per_task=true\`，来源：${freshSource}；执行成员单次任务完工后即关闭/退役，下个任务新开）`
+    : `默认复用（\`fresh_worker_per_task=false\`，来源：${freshSource}；如后端-01创建后持续复用）`;
 
   const lines = [
     `### 开工前团队模式与 Agent 工具确认表`,
@@ -243,17 +291,19 @@ export async function buildKickoffPlan({
     `- **工作区**：\`${workspaceRoot || "全局默认"}\``,
     `- **轮次**：${round ? [round.round_id, round.title].filter(Boolean).join(" / ") : "尚未开始"}`,
     `- **当前编排模式**：\`${orchestration.id}\`（来源：${source}）${orchestration.summary ? `。${orchestration.summary}` : ""}`,
+    `- **执行者复用策略**：${reuseText}`,
     `- **调度秘书**：当前在岗会话（不另开终端）`,
+    `- **配置摘要（\`plan_hash\`）**：\`${canonical.plan_hash}\``,
     "",
     "**本次默认激活的岗位**",
     "",
-    "| 身份 | Agent | 模型 | 思考等级 | 载体 | 默认技能 | 当前在线 |",
+    "| 身份 | Agent | 模型 | 思考等级 | 载体（来源） | 默认技能 | 当前在线 |",
     "|---|---|---|---|---|---|---|"
   ];
 
   const pushRoleRows = (list) => {
     for (const r of list) {
-      const cands = r.candidates.length ? r.candidates : [{ candidate_id: null, agent: "未配置", surface: null }];
+      const cands = r.candidates.length ? r.candidates : [{ candidate_id: null, agent: "未配置", surface: null, surface_source: null }];
       const multi = cands.length > 1;
       const dr = r.default_review || r.default_dual_review;
       const skillsText = r.default_skills?.length ? r.default_skills.join(", ") : "无";
@@ -261,8 +311,9 @@ export async function buildKickoffPlan({
       for (const c of cands) {
         let roleCol = multi ? `\`${r.role}\` (\`${c.candidate_id}\`)` : `\`${r.role}\``;
         if (dr && dr.lead === c.candidate_id) roleCol += " [主审]";
+        if (!r.enabled) roleCol += " [已禁用]";
         lines.push(
-          `| ${roleCol} | \`${c.agent}\` | ${c.model ? `\`${c.model}\`` : "CLI 默认"} | ${c.effort ? `\`${c.effort}\`` : "默认"} | ${surfaceLabel(c.surface)} | ${skillsText} | ${liveText} |`
+          `| ${roleCol} | \`${c.agent}\` | ${c.model ? `\`${c.model}\`` : "CLI 默认"} | ${c.effort ? `\`${c.effort}\`` : "默认"} | ${surfaceLabel(c.surface, c.surface_source)} | ${skillsText} | ${liveText} |`
         );
       }
     }
@@ -274,12 +325,26 @@ export async function buildKickoffPlan({
     "",
     "**按需开启的岗位**",
     "",
-    "| 身份 | Agent | 模型 | 思考等级 | 载体 | 默认技能 | 当前在线 |",
+    "| 身份 | Agent | 模型 | 思考等级 | 载体（来源） | 默认技能 | 当前在线 |",
     "|---|---|---|---|---|---|---|"
   );
   pushRoleRows(onDemandRoles);
 
-  lines.push("", "开启已配置的岗位后，秘书只报告开窗和原样转发的实际结果；开窗本身不代表已经派工。");
+  if (disabledRoles.length > 0) {
+    lines.push(
+      "",
+      "**已禁用的岗位**",
+      "",
+      "| 身份 | Agent | 模型 | 思考等级 | 载体（来源） | 默认技能 | 当前在线 |",
+      "|---|---|---|---|---|---|---|"
+    );
+    pushRoleRows(disabledRoles);
+  }
+
+  lines.push(
+    "",
+    "请先将上表完整展示给用户确认。拿到用户明确答复后，运行 `roster kickoff-confirm --workspace \"$workspace\" --plan-hash \"" + canonical.plan_hash + "\"`（如有按本次调整，传入 `--schedule-json` 或 `--from-json`）登记本次实际调度模型，再开窗。严禁将其他成员（如 grill / pm）邮件中的模型建议当作用户确认。"
+  );
 
   return {
     workspace_root: workspaceRoot,
@@ -287,10 +352,15 @@ export async function buildKickoffPlan({
     round_id: round?.round_id ?? null,
     active_pack: form.active_pack,
     active_pack_source: source,
+    fresh_worker_per_task: effectiveFresh,
+    fresh_worker_per_task_source: freshSource,
+    plan_hash: canonical.plan_hash,
+    schedule: canonical.schedule,
     installed_agents: form.installed_agents,
     default_active_roles: activeRoles.map((r) => r.role),
     active_roles: activeRoles,
     on_demand_roles: onDemandRoles,
+    disabled_roles: disabledRoles,
     markdown_plan: lines.join("\n")
   };
 }

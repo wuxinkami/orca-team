@@ -43,6 +43,8 @@ import {
 import { readPendingOps, atomicWriteJson } from "../skills/orca-team/lib/lock.mjs";
 import { OrcaTeamError } from "../skills/orca-team/lib/errors.mjs";
 import { loadBuiltinPack } from "../skills/orca-team/lib/packs/registry.mjs";
+import { confirmKickoffSchedule } from "../skills/orca-team/lib/domain/kickoff.mjs";
+import { validateLaunchPreferences } from "../skills/orca-team/lib/orca/capabilities.mjs";
 
 function makeFakeEnv() {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), "orca-ho-"));
@@ -161,6 +163,44 @@ const VALID_SNAPSHOT_BODY = `## 已完成
 运行 npm test 验证表单校验。
 `;
 
+function approveSchedule({ runtimeDir, caller, pack = loadBuiltinPack("default"), homeDir = null, roles = {}, phase = "all" }) {
+  const effectivePack = (pack?.roles || pack?.manifest?.roles)
+    ? { ...pack, roles: pack.roles || pack.manifest.roles }
+    : loadBuiltinPack(pack?.pack_id || "default");
+  const baseRoles = {};
+  for (const roleName of Object.keys(effectivePack.roles || {})) {
+    baseRoles[roleName] = {
+      enabled: true,
+      default_candidate: "c_default",
+      default_skills: [],
+      candidates: {
+        c_default: { candidate_id: "c_default", enabled: true, agent: "codex", surface: "terminal" },
+        c_auto: { candidate_id: "c_auto", enabled: true, agent: "codex" }
+      }
+    };
+  }
+  for (const [roleName, spec] of Object.entries(roles)) {
+    const existing = baseRoles[roleName]?.candidates || {};
+    baseRoles[roleName] = {
+      enabled: true,
+      default_candidate: spec.default_candidate || Object.keys(spec.candidates)[0],
+      default_skills: spec.default_skills || [],
+      candidates: {
+        ...existing,
+        ...spec.candidates
+      }
+    };
+  }
+  return confirmKickoffSchedule({
+    runtimeDir,
+    homeDir,
+    caller,
+    effective: { pack: effectivePack, roles: baseRoles, fresh_worker_per_task: false },
+    pack: effectivePack,
+    phase: effectivePack.manifest?.phases ? phase : null
+  });
+}
+
 function boundTeam(t, packId = "default", withLog = false) {
   const env = makeFakeEnv();
   t.after(() => fs.rmSync(env.root, { recursive: true, force: true }));
@@ -168,8 +208,39 @@ function boundTeam(t, packId = "default", withLog = false) {
   const caller = { address: "term_sec_1", surface: "terminal", agent: "claude", sessionRef: "pty:pty_sec:inc_sec" };
   const pack = loadBuiltinPack(packId);
   secretaryBind({ ...env, caller, orchestration: { id: packId } });
-  const spawn = (role, options = {}) => spawnMember({ ...env, caller, pack, role,
-    candidate: { agent: "codex", surface: "terminal" }, ...options });
+  approveSchedule({ runtimeDir: env.runtimeDir, caller, pack, homeDir: env.homeDir || null });
+  const spawn = (role, options = {}) => {
+    const targetPack = options.pack || pack;
+    const cand = options.candidate || { agent: "codex", surface: "terminal" };
+    if (options.pack || options.candidate) {
+      let valid = true;
+      try {
+        validateLaunchPreferences(cand);
+      } catch {
+        valid = false;
+      }
+      if (valid && cand.enabled !== false) {
+        approveSchedule({
+          runtimeDir: env.runtimeDir,
+          caller: options.caller || caller,
+          pack: targetPack,
+          homeDir: env.homeDir || null,
+          roles: {
+            [role]: {
+              candidates: {
+                [cand.candidate_id || "c_custom"]: {
+                  candidate_id: cand.candidate_id || "c_custom",
+                  enabled: true,
+                  ...cand
+                }
+              }
+            }
+          }
+        });
+      }
+    }
+    return spawnMember({ ...env, caller, pack, role, candidate: cand, ...options });
+  };
   return { ...env, caller, pack, spawn };
 }
 
@@ -412,6 +483,12 @@ test("successor launch rejects a disabled candidate and preserves its original m
   const handoffId = await closeHandoffSeat(team, await team.spawn("merge"));
   const next = { ...team, handoffId, pack: loadBuiltinPack("mattpocock") };
   const candidate = { candidate_id: "cli", agent: "codex", surface: "terminal" };
+  approveSchedule({
+    runtimeDir: team.runtimeDir,
+    caller: team.caller,
+    pack: team.pack,
+    roles: { merge: { candidates: { cli: { ...candidate, enabled: true } } } }
+  });
   await assert.rejects(spawnSuccessor({ ...next, candidate: { ...candidate, enabled: false } }), { code: "ERR_CANDIDATE_DISABLED" });
   assert.equal(team.state.launchCalls.length, 1);
   assert.equal(readHandoffState(team.runtimeDir, handoffId).stage, "closed_old");
@@ -432,7 +509,9 @@ test("a legacy seat without a recorded pack uses the target pack's role alias fo
   const roster = JSON.parse(fs.readFileSync(rosterFile, "utf8"));
   delete roster.seats[seat_id].pack_id;
   atomicWriteJson(rosterFile, roster);
-  const next = await spawnSuccessor({ ...team, handoffId, candidate: { agent: "codex" }, pack: loadBuiltinPack("mattpocock") });
+  const mpPack = loadBuiltinPack("mattpocock");
+  approveSchedule({ runtimeDir: team.runtimeDir, caller: team.caller, pack: mpPack });
+  const next = await spawnSuccessor({ ...team, handoffId, candidate: { agent: "codex" }, pack: mpPack });
   const identity = JSON.parse(team.state.launchCalls.at(-1).prompt.split("\n")[1]);
   assert.equal(identity.pack, "mattpocock");
   assert.equal(identity.role, "merger");
@@ -578,6 +657,15 @@ test("secretary bind rejects hermes chat, discovers unmanaged workspace agents (
   const secCaller = { address: "term_sec_1", surface: "terminal", agent: "claude", ptyId: "pty_sec", incarnationId: "inc_sec", sessionRef: "pty:pty_sec:inc_sec" };
   const bound = secretaryBind({ runtimeDir, workspace, caller: secCaller });
   assert.equal(bound.secretary.address, "term_sec_1");
+  approveSchedule({
+    runtimeDir,
+    caller: secCaller,
+    roles: {
+      reviewer: {
+        candidates: { c_chat: { candidate_id: "c_chat", enabled: true, agent: "claude", surface: "chat" } }
+      }
+    }
+  });
 
   const listed = await listRoster({ runtimeDir, orcaClient, workspace });
   assert.equal(listed.unmanaged.length, 4);
@@ -627,6 +715,15 @@ test("full handoff lifecycle verifies real inbound messages, enforces exclusive 
   const { runtimeDir, wsRoot, state, orcaClient, workspace } = makeFakeEnv();
   const secCaller = { address: "term_sec_1", surface: "terminal", agent: "claude", ptyId: "pty_sec", incarnationId: "inc_sec", sessionRef: "pty:pty_sec:inc_sec" };
   secretaryBind({ runtimeDir, workspace, caller: secCaller });
+  approveSchedule({
+    runtimeDir,
+    caller: secCaller,
+    roles: {
+      frontend: { candidates: { c_codex: { candidate_id: "c_codex", enabled: true, agent: "codex", model: "gpt-6.2-astra", surface: "terminal" } } },
+      reviewer: { candidates: { c_agy: { candidate_id: "c_agy", enabled: true, agent: "antigravity", model: "gemini-4-neon-xhigh", surface: "terminal" } } },
+      searcher: { candidates: { c_s: { candidate_id: "c_s", enabled: true, agent: "codex", surface: "terminal" } } }
+    }
+  });
 
   const fe = await spawnMember({
     runtimeDir,
@@ -1202,6 +1299,14 @@ test("dropped launch reply retains recovery operationId, freezes unrelated mutat
   const { runtimeDir, state, orcaClient, workspace } = makeFakeEnv();
   const secCaller = { address: "term_sec_1", surface: "terminal", agent: "claude", ptyId: "pty_sec", incarnationId: "inc_sec", sessionRef: "pty:pty_sec:inc_sec" };
   secretaryBind({ runtimeDir, workspace, caller: secCaller });
+  approveSchedule({
+    runtimeDir,
+    caller: secCaller,
+    roles: {
+      backend: { candidates: { c_codex: { candidate_id: "c_codex", enabled: true, agent: "codex", model: "gpt-6.2-astra", surface: "terminal" } } },
+      frontend: { candidates: { c_codex: { candidate_id: "c_codex", enabled: true, agent: "codex", surface: "terminal" } } }
+    }
+  });
 
   let launchAttempts = 0;
   let freshLaunchCount = 0;
@@ -1300,6 +1405,14 @@ test("in-flight normal mail blocks prepareHandoff and closeMember; injected sess
   const { runtimeDir, wsRoot, state, orcaClient, workspace } = makeFakeEnv();
   const secCaller = { address: "term_sec_1", terminalHandle: "term_sec_1", surface: "terminal", agent: "claude", ptyId: "pty_sec", incarnationId: "inc_sec", sessionRef: "pty:pty_sec:inc_sec" };
   secretaryBind({ runtimeDir, workspace, caller: secCaller });
+  approveSchedule({
+    runtimeDir,
+    caller: secCaller,
+    roles: {
+      backend: { candidates: { c_codex: { candidate_id: "c_codex", enabled: true, agent: "codex", surface: "terminal" } } },
+      searcher: { candidates: { c_codex: { candidate_id: "c_codex", enabled: true, agent: "codex", surface: "terminal" } } }
+    }
+  });
 
   const be = await spawnMember({
     runtimeDir,
@@ -1490,6 +1603,13 @@ test("handoff complete pins successor's first host orcaSessionId without manual 
   const { runtimeDir, wsRoot, state, orcaClient, workspace } = makeFakeEnv();
   const secCaller = { address: "term_sec_1", terminalHandle: "term_sec_1", surface: "terminal", agent: "claude", ptyId: "pty_sec", incarnationId: "inc_sec", sessionRef: "pty:pty_sec:inc_sec" };
   secretaryBind({ runtimeDir, workspace, caller: secCaller });
+  approveSchedule({
+    runtimeDir,
+    caller: secCaller,
+    roles: {
+      backend: { candidates: { c_codex: { candidate_id: "c_codex", enabled: true, agent: "codex", surface: "terminal" } } }
+    }
+  });
 
   const dev = await spawnMember({
     runtimeDir,
@@ -1715,6 +1835,7 @@ test("mattpocock reserves its single PM before calling Orca, retains it across r
   const caller = { address: "term_sec_1", surface: "terminal", agent: "claude", sessionRef: "pty:pty_sec:inc_sec" };
   const pack = { pack_id: "mattpocock", manifest: { allow_multi_pm: false } };
   secretaryBind({ runtimeDir, workspace, caller, orchestration: { id: pack.pack_id } });
+  approveSchedule({ runtimeDir, caller, pack });
   let allowResponse;
   const delayedResponse = new Promise(resolve => { allowResponse = resolve; });
   let attempts = 0;
@@ -1947,6 +2068,15 @@ test("the ledger follows a seat through sync, close and handoff in its original 
 
   const handoffId = await closeHandoffSeat(team, backend);
   assert.match(row(firstFile, backend.member.address), /retired/);
+  approveSchedule({
+    runtimeDir,
+    caller: team.caller,
+    pack: team.pack,
+    homeDir,
+    roles: {
+      backend: { candidates: { c_next: { candidate_id: "c_next", enabled: true, agent: "codex", model: "next", effort: "low" } } }
+    }
+  });
   const next = await spawnSuccessor({ ...team, handoffId, candidate: { agent: "codex", model: "next", effort: "low" } });
   assert.equal(next.member.round_id, initial.round_id);
   assert.equal(next.member.pack_id, "default");
@@ -2027,8 +2157,9 @@ test("v2.1 invalid successor preferences leave the closed handoff and generation
   const before = readRoster(team.runtimeDir);
   const ho = readHandoffState(team.runtimeDir, handoffId);
   for (const [candidate, code] of [
-    [{ agent: "codex", surface: "CHAT" }, "ERR_NO_CHAT_CLOSE"],
-    [{ agent: "dsh", model: "chat-model" }, "ERR_UNSUPPORTED_MODEL_SURFACE"]
+    [{ agent: "codex", surface: "window" }, "ERR_INVALID_SURFACE"],
+    [{ agent: "codex", surface: "CHAT" }, "ERR_KICKOFF_PLAN_MISMATCH"],
+    [{ agent: "dsh", surface: "terminal", model: "chat-model" }, "ERR_UNSUPPORTED_MODEL_SURFACE"]
   ]) {
     await assert.rejects(spawnSuccessor({ ...team, handoffId, candidate }), { code });
     assert.deepEqual(readHandoffState(team.runtimeDir, handoffId), ho);
@@ -2164,6 +2295,8 @@ test("session ledger warnings stay out of stored secretary and handoff records",
   env.state.terminals = env.state.terminals.filter(term => term.handle !== peer.address);
   const taken = await secretaryTakeover({ ...team, approvalRef: "authorized" });
   assertSessionLogWarning(taken);
+  const kcf = approveSchedule({ runtimeDir: env.runtimeDir, caller, homeDir });
+  assertSessionLogWarning(kcf);
   const { seat, member } = await spawnMember({ ...team, role: "backend", candidate: { agent: "codex", surface: "terminal" } });
   const prepared = prepareHandoff({ ...team, seatId: seat.seat_id });
   const handoffId = prepared.handoff_id;
@@ -2259,6 +2392,33 @@ test("background orphaned-but-connected terminals stay deliverable in roster, re
   const listed = await listRoster({ runtimeDir: team.runtimeDir, orcaClient: team.orcaClient, workspace: team.workspace });
   const backendSeat = listed.seats.find(s => s.seat_id === seat.seat_id);
   assert.equal(backendSeat.current_member.live_on_host, true);
+
+  // Orphaned background tab with synthetic pty:... tabId/leafId and real recordedPaneKey still correlates its pinned agent session,
+  // while a genuine /clear session swap still triggers identity drift!
+  const origTabId = term.tabId;
+  const origLeafId = term.leafId;
+  const origPaneKey = term.paneKey;
+  team.state.agents.push({ kind: "terminal", worktreeId: team.workspace.worktreeId, paneKey: origPaneKey, orcaSessionId: "sess_bg_pinned" });
+  await syncMemberSessionFromHost({ ...team, memberId: member.member_id });
+  term.tabId = `pty:${term.ptyId}`;
+  term.leafId = `pty:${term.ptyId}`;
+  term.paneKey = null;
+  term.recordedPaneKey = origPaneKey;
+  const listedBg = await listRoster({ runtimeDir: team.runtimeDir, orcaClient: team.orcaClient, workspace: team.workspace });
+  const bgMem = listedBg.seats.find(s => s.seat_id === seat.seat_id).current_member;
+  assert.equal(bgMem.live_orca_session_id, "sess_bg_pinned");
+  assert.equal(bgMem.live_on_host, true);
+  assert.equal(Boolean(bgMem.identity_drift), false);
+  // Restore original tab metadata for the remainder of the test
+  term.tabId = origTabId;
+  term.leafId = origLeafId;
+  term.paneKey = origPaneKey;
+  delete term.recordedPaneKey;
+  team.state.agents = team.state.agents.filter(a => a.orcaSessionId !== "sess_bg_pinned");
+  const rReset = JSON.parse(fs.readFileSync(path.join(team.runtimeDir, "roster.json"), "utf8"));
+  rReset.members[member.member_id].orca_session_id = null;
+  rReset.members[member.member_id].session_ref = member.session_ref;
+  atomicWriteJson(path.join(team.runtimeDir, "roster.json"), rReset);
 
   const rec = await reconcileRoster({ ...team });
   assert.deepEqual(rec.marked_unverified, []);

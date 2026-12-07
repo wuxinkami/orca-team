@@ -1,0 +1,549 @@
+import crypto from "node:crypto";
+import fs from "node:fs";
+import path from "node:path";
+import { OrcaTeamError } from "../core/errors.mjs";
+import { acquireWorkspaceLock } from "../core/lock-store.mjs";
+import { assertRuntimeConsistent } from "../runtime/intents.mjs";
+import { canonicalRoutingRoles, loadEffectiveConfig, normalizeRoleKey } from "../config/routing.mjs";
+import { normalizeSurface, validateLaunchPreferences } from "../orca/capabilities.mjs";
+import { validateSkillName } from "../protocol/skills.mjs";
+import { getRolePhase, listOtherPackExclusiveRoles } from "../packs/registry.mjs";
+import { assertOnDutySecretary, readRoster } from "../runtime/roster-store.mjs";
+import { ensureActiveRoundInRoster, saveRosterWithSessionLogs, withSessionLogWarning } from "./rounds.mjs";
+
+function sha256Json(value) {
+  return crypto.createHash("sha256").update(JSON.stringify(value), "utf8").digest("hex");
+}
+
+function normalizeCandidateSpec(cid, raw = {}, defaultSource = "config") {
+  const enabled = raw.enabled !== false;
+  const agent = raw.agent ? String(raw.agent).trim() : null;
+  const model = raw.model ? String(raw.model).trim() : null;
+  const effort = raw.effort ? String(raw.effort).trim() : null;
+  const surface = normalizeSurface(raw.surface);
+  const surfaceSource = raw.provenance?.surface || raw.surface_source || (surface ? defaultSource : "orca_default");
+  if (enabled && agent) {
+    validateLaunchPreferences({ agent, surface, model: model || undefined, effort: effort || undefined });
+  }
+  return {
+    candidate_id: cid,
+    enabled,
+    agent,
+    model,
+    effort,
+    surface,
+    surface_source: surfaceSource
+  };
+}
+
+function normalizeSkillList(skills) {
+  if (!Array.isArray(skills)) return [];
+  return Array.from(new Set(skills.map((s) => validateSkillName(String(s).trim())))).sort();
+}
+
+function applyScheduleOverrides(baseRoles, pack, scheduleInput) {
+  const roles = structuredClone(baseRoles);
+  if (!scheduleInput || typeof scheduleInput !== "object") return roles;
+  const rawRoles = scheduleInput.roles && typeof scheduleInput.roles === "object" && !Array.isArray(scheduleInput.roles)
+    ? scheduleInput.roles
+    : scheduleInput;
+
+  for (const [rawKey, patch] of Object.entries(rawRoles)) {
+    if (["fresh_worker_per_task", "pack_id", "phase", "note", "user_reply"].includes(rawKey)) continue;
+    if (!patch || typeof patch !== "object" || Array.isArray(patch)) {
+      throw new OrcaTeamError("ERR_INVALID_SCHEDULE", `Schedule entry for "${rawKey}" must be an object.`);
+    }
+    const roleName = pack?.manifest?.role_aliases ? normalizeRoleKey(rawKey, pack) : normalizeRoleKey(rawKey);
+    const current = roles[roleName] || {
+      role: roleName,
+      enabled: true,
+      default_active: Boolean(pack?.manifest?.default_active_roles?.includes(roleName)),
+      default_candidate: null,
+      default_skills: [],
+      candidates: {},
+      phase: getRolePhase(pack, roleName).phase
+    };
+
+    if (patch.enabled !== undefined) current.enabled = Boolean(patch.enabled);
+    if (patch.default_active !== undefined) current.default_active = Boolean(patch.default_active);
+    if (patch.default_skills !== undefined) current.default_skills = normalizeSkillList(patch.default_skills);
+    else if (patch.skills !== undefined) current.default_skills = normalizeSkillList(patch.skills);
+
+    if (patch.candidates && typeof patch.candidates === "object") {
+      for (const [cid, cPatch] of Object.entries(patch.candidates)) {
+        if (cPatch === null) {
+          delete current.candidates[cid];
+          continue;
+        }
+        const merged = { ...(current.candidates[cid] || {}), ...cPatch };
+        current.candidates[cid] = normalizeCandidateSpec(cid, merged, "confirmed_schedule");
+      }
+      if (patch.default_candidate !== undefined) current.default_candidate = patch.default_candidate;
+    } else if (patch.agent !== undefined || patch.candidate !== undefined || patch.candidate_id !== undefined ||
+        patch.model !== undefined || patch.effort !== undefined || patch.surface !== undefined) {
+      const cid = String(
+        patch.candidate_id ||
+        patch.candidate ||
+        current.default_candidate ||
+        (patch.agent === "antigravity" ? "agy" : patch.agent) ||
+        "default"
+      ).trim();
+      const prev = current.candidates[cid] || {};
+      const nextAgent = patch.agent !== undefined ? String(patch.agent).trim() : prev.agent;
+      const agentChanged = Boolean(prev.agent && nextAgent && prev.agent !== nextAgent);
+      const nextModel = patch.model !== undefined
+        ? (patch.model === "default" || patch.model === "" ? null : patch.model)
+        : (agentChanged ? null : prev.model);
+      const modelChanged = Boolean(prev.model !== nextModel);
+      const nextEffort = patch.effort !== undefined
+        ? (patch.effort === "default" || patch.effort === "" ? null : patch.effort)
+        : (agentChanged || modelChanged ? null : prev.effort);
+      const nextSurface = patch.surface !== undefined ? normalizeSurface(patch.surface) : prev.surface;
+      current.candidates[cid] = normalizeCandidateSpec(cid, {
+        enabled: patch.candidate_enabled !== undefined ? Boolean(patch.candidate_enabled) : true,
+        agent: nextAgent,
+        model: nextModel,
+        effort: nextEffort,
+        surface: nextSurface,
+        surface_source: patch.surface !== undefined ? (nextSurface ? "confirmed_schedule" : "orca_default") : prev.surface_source
+      }, "confirmed_schedule");
+      current.default_candidate = cid;
+    }
+    if (!current.default_candidate) {
+      const firstEnabled = Object.values(current.candidates).find((c) => c.enabled);
+      if (firstEnabled) current.default_candidate = firstEnabled.candidate_id;
+    }
+    roles[roleName] = current;
+  }
+  return roles;
+}
+
+function computeDiskRoleHash(packId, roleName, roleObj) {
+  if (!roleObj) return null;
+  return sha256Json({
+    pack_id: packId,
+    role: roleName,
+    enabled: roleObj.enabled,
+    default_candidate: roleObj.default_candidate,
+    default_skills: roleObj.default_skills,
+    candidates: Object.fromEntries(
+      Object.entries(roleObj.candidates || {})
+        .filter(([, c]) => c.enabled !== false)
+        .map(([cid, c]) => [cid, {
+          enabled: c.enabled, agent: c.agent, model: c.model, effort: c.effort, surface: c.surface
+        }])
+    )
+  });
+}
+
+export function buildCanonicalSchedule({ effective, pack = effective.pack, scheduleInput = null, priorConfirmation = null } = {}) {
+  const excluded = pack?.roles ? listOtherPackExclusiveRoles(pack) : new Set();
+  const canonicalEffectiveRoles = pack?.manifest?.role_aliases ? canonicalRoutingRoles(effective?.roles || {}, pack) : (effective?.roles || {});
+  const roleNames = Array.from(new Set([
+    ...Object.keys(pack?.roles || {}),
+    ...Object.keys(canonicalEffectiveRoles).filter((r) => !excluded.has(r))
+  ])).sort();
+
+  const diskRoles = {};
+  const diskRoleHashes = {};
+  const startingRoles = {};
+  for (const roleName of roleNames) {
+    const cfg = canonicalEffectiveRoles[roleName] || null;
+    const candidates = {};
+    for (const cid of Object.keys(cfg?.candidates || {}).sort()) {
+      candidates[cid] = normalizeCandidateSpec(cid, cfg.candidates[cid], cfg.candidates[cid]?.provenance?.surface || "config");
+    }
+    const diskRole = {
+      role: roleName,
+      enabled: cfg ? cfg.enabled !== false : false,
+      default_active: cfg?.default_active !== undefined ? Boolean(cfg.default_active) : Boolean(pack?.manifest?.default_active_roles?.includes(roleName)),
+      default_candidate: cfg?.default_candidate || null,
+      default_skills: normalizeSkillList(cfg?.default_skills || []),
+      candidates,
+      phase: getRolePhase(pack, roleName).phase
+    };
+    diskRoles[roleName] = diskRole;
+    diskRoleHashes[roleName] = computeDiskRoleHash(pack.pack_id, roleName, diskRole);
+
+    // Preserve earlier in-session confirmed overrides for roles whose disk configuration has not drifted.
+    const priorApproved = priorConfirmation?.approved_schedule?.roles?.[roleName];
+    const priorDiskHash = priorConfirmation?.source_disk_role_hashes?.[roleName];
+    if (priorApproved && priorDiskHash === diskRoleHashes[roleName]) {
+      startingRoles[roleName] = structuredClone(priorApproved);
+    } else {
+      startingRoles[roleName] = structuredClone(diskRole);
+    }
+  }
+
+  const finalRoles = applyScheduleOverrides(startingRoles, pack, scheduleInput);
+  const diskFresh = Boolean(effective?.fresh_worker_per_task);
+  let freshWorkerPerTask;
+  if (scheduleInput && typeof scheduleInput.fresh_worker_per_task === "boolean") {
+    freshWorkerPerTask = scheduleInput.fresh_worker_per_task;
+  } else if (
+    priorConfirmation &&
+    priorConfirmation.source_disk_fresh_worker_per_task !== undefined &&
+    Boolean(priorConfirmation.source_disk_fresh_worker_per_task) === diskFresh
+  ) {
+    freshWorkerPerTask = Boolean(priorConfirmation.fresh_worker_per_task);
+  } else {
+    freshWorkerPerTask = diskFresh;
+  }
+
+  const sortedRoles = {};
+  const roleHashes = {};
+  for (const roleName of Object.keys(finalRoles).sort()) {
+    const r = finalRoles[roleName];
+    const sortedCands = {};
+    for (const cid of Object.keys(r.candidates || {}).sort()) {
+      sortedCands[cid] = r.candidates[cid];
+    }
+    sortedRoles[roleName] = { ...r, candidates: sortedCands };
+    roleHashes[roleName] = sha256Json({
+      pack_id: pack.pack_id,
+      fresh_worker_per_task: freshWorkerPerTask,
+      role: roleName,
+      enabled: r.enabled,
+      default_candidate: r.default_candidate,
+      default_skills: r.default_skills,
+      candidates: Object.fromEntries(
+        Object.entries(sortedCands).map(([cid, c]) => [cid, {
+          enabled: c.enabled, agent: c.agent, model: c.model, effort: c.effort, surface: c.surface
+        }])
+      )
+    });
+    if (!Object.hasOwn(diskRoleHashes, roleName)) {
+      diskRoleHashes[roleName] = computeDiskRoleHash(pack.pack_id, roleName, diskRoles[roleName]);
+    }
+  }
+
+  const schedule = {
+    pack_id: pack.pack_id,
+    fresh_worker_per_task: freshWorkerPerTask,
+    roles: sortedRoles
+  };
+  const planHash = sha256Json({
+    pack_id: pack.pack_id,
+    fresh_worker_per_task: freshWorkerPerTask,
+    role_hashes: roleHashes
+  });
+  return {
+    plan_hash: planHash,
+    role_hashes: roleHashes,
+    disk_role_hashes: diskRoleHashes,
+    disk_fresh_worker_per_task: diskFresh,
+    fresh_worker_per_task: freshWorkerPerTask,
+    schedule
+  };
+}
+
+function inferConfirmedPhases(pack, explicitPhase, previousPhases = []) {
+  const result = new Set(previousPhases);
+  result.add("default");
+  const phases = pack?.manifest?.phases;
+  if (!phases || typeof phases !== "object") {
+    return Array.from(result).sort();
+  }
+  // Always confirm phases that do not require an explicit phase gate (e.g. design).
+  for (const [phaseId, spec] of Object.entries(phases)) {
+    if (!spec.requires_phase_confirmation) result.add(phaseId);
+  }
+  if (explicitPhase === "all") {
+    for (const p of Object.keys(phases)) result.add(p);
+    return Array.from(result).sort();
+  }
+  if (explicitPhase) {
+    if (!Object.hasOwn(phases, explicitPhase)) {
+      throw new OrcaTeamError("ERR_INVALID_PHASE", `Unknown phase "${explicitPhase}" for pack "${pack.pack_id}".`, {
+        phase: explicitPhase, availablePhases: Object.keys(phases)
+      });
+    }
+    result.add(explicitPhase);
+  }
+  // Never auto-confirm a gated phase (requires_phase_confirmation=true) merely because a whole schedule table mentioned its roles.
+  return Array.from(result).sort();
+}
+
+export function confirmKickoffSchedule({
+  runtimeDir,
+  homeDir = null,
+  sessionDir = null,
+  caller,
+  effective,
+  pack = effective.pack,
+  planHash = null,
+  scheduleInput = null,
+  phase = null,
+  note = null,
+  onValidatedBeforeWrite = null,
+  lockOptions = {}
+} = {}) {
+  const lock = acquireWorkspaceLock(runtimeDir, lockOptions);
+  try {
+    assertRuntimeConsistent(runtimeDir);
+    const roster = readRoster(runtimeDir);
+    const sec = assertOnDutySecretary(roster, caller);
+
+    const prev = roster.kickoff_confirmations?.[pack.pack_id] ||
+      (roster.kickoff_confirmation?.pack_id === pack.pack_id ? roster.kickoff_confirmation : null);
+    const sameTenureAndPack = Boolean(prev && prev.tenure_id === sec.tenure_id && prev.pack_id === pack.pack_id);
+    const priorConfirmation = sameTenureAndPack ? prev : null;
+
+    // Preview baseline MUST match buildKickoffPlan 100% (disk + non-drifted same-tenure overrides).
+    const previewBaseline = buildCanonicalSchedule({ effective, pack, priorConfirmation });
+    if (planHash && planHash !== previewBaseline.plan_hash) {
+      throw new OrcaTeamError(
+        "ERR_KICKOFF_PLAN_STALE",
+        "The effective configuration changed after kickoff-plan was generated; regenerate roster kickoff-plan and re-confirm with the user.",
+        { providedPlanHash: planHash, currentPlanHash: previewBaseline.plan_hash }
+      );
+    }
+
+    const explicitPhase = phase || scheduleInput?.phase || null;
+    const confirmedPhases = inferConfirmedPhases(
+      pack,
+      explicitPhase,
+      sameTenureAndPack ? (prev.confirmed_phases || []) : []
+    );
+
+    // Validate full proposed schedule BEFORE any optional disk persistence!
+    let canonical = scheduleInput
+      ? buildCanonicalSchedule({ effective, pack, scheduleInput, priorConfirmation })
+      : previewBaseline;
+
+    let rollbackSave = null;
+    if (typeof onValidatedBeforeWrite === "function") {
+      const saveOutcome = onValidatedBeforeWrite({ canonical, confirmedPhases, roster, sec });
+      const postSaveEffective = saveOutcome?.postSaveEffective ?? saveOutcome ?? null;
+      rollbackSave = typeof saveOutcome?.rollback === "function" ? saveOutcome.rollback : null;
+      if (postSaveEffective) {
+        // Recompute disk baseline hashes from the freshly saved routing config while preserving the exact confirmed schedule!
+        const postDisk = buildCanonicalSchedule({ effective: postSaveEffective, pack });
+        canonical = {
+          ...canonical,
+          disk_role_hashes: postDisk.disk_role_hashes,
+          disk_fresh_worker_per_task: postDisk.disk_fresh_worker_per_task
+        };
+      }
+    }
+
+    const activeRound = ensureActiveRoundInRoster(roster, { packId: pack.pack_id });
+    let round = activeRound;
+    if (activeRound.pack_id && activeRound.pack_id !== pack.pack_id) {
+      const matching = Object.values(roster.rounds || {})
+        .filter((r) => r.pack_id === pack.pack_id)
+        .sort((a, b) => String(b.started_at || "").localeCompare(String(a.started_at || "")));
+      if (matching.length > 0) round = matching[0];
+    }
+    const now = new Date().toISOString();
+    const record = {
+      confirmation_id: `kcf_${Date.now().toString(36)}_${crypto.randomBytes(3).toString("hex")}`,
+      recorded_by: "secretary_record",
+      workspace_key: roster.workspace_key,
+      tenure_id: sec.tenure_id,
+      pack_id: pack.pack_id,
+      round_id: round.round_id,
+      plan_hash: canonical.plan_hash,
+      confirmed_phases: confirmedPhases,
+      fresh_worker_per_task: canonical.fresh_worker_per_task,
+      note: note ? String(note).trim() : null,
+      confirmed_at: now,
+      approved_schedule: canonical.schedule,
+      role_hashes: canonical.role_hashes,
+      source_disk_role_hashes: canonical.disk_role_hashes,
+      source_disk_fresh_worker_per_task: canonical.disk_fresh_worker_per_task
+    };
+    roster.kickoff_confirmations = roster.kickoff_confirmations || {};
+    roster.kickoff_confirmations[pack.pack_id] = record;
+    roster.kickoff_confirmation = record;
+    roster.active_worker_policies = roster.active_worker_policies || {};
+    roster.active_worker_policies[pack.pack_id] = {
+      fresh_worker_per_task: record.fresh_worker_per_task,
+      updated_at: now
+    };
+    if (!round.pack_id || round.pack_id === pack.pack_id) {
+      round.kickoff_confirmation = {
+        confirmation_id: record.confirmation_id,
+        recorded_by: record.recorded_by,
+        plan_hash: record.plan_hash,
+        confirmed_phases: record.confirmed_phases,
+        fresh_worker_per_task: record.fresh_worker_per_task,
+        note: record.note,
+        confirmed_at: record.confirmed_at,
+        approved_schedule: record.approved_schedule
+      };
+      round.updated_at = now;
+    }
+
+    let logRes;
+    try {
+      logRes = saveRosterWithSessionLogs({ runtimeDir, roster, homeDir, sessionDir, roundIds: [round.round_id] });
+    } catch (writeErr) {
+      if (rollbackSave) {
+        try {
+          rollbackSave();
+        } catch {
+          // surface original roster write error
+        }
+      }
+      throw writeErr;
+    }
+    return withSessionLogWarning({
+      ...record,
+      session_log_path: round.session_log_path || null
+    }, logRes);
+  } finally {
+    lock.release();
+  }
+}
+
+export function reloadDiskEffectiveIfApplicable({ effective, homeDir = null, workspaceRoot = null, packId = null } = {}) {
+  if (!effective || !effective.sources) return effective;
+  return loadEffectiveConfig({
+    homeDir: homeDir || undefined,
+    workspaceRoot: workspaceRoot || null,
+    packId: packId || effective.active_pack || null,
+    allowUninitialized: true
+  });
+}
+
+export function getPackKickoffConfirmation(roster, packId) {
+  if (!roster) return null;
+  if (roster.kickoff_confirmations && Object.hasOwn(roster.kickoff_confirmations, packId)) {
+    return roster.kickoff_confirmations[packId];
+  }
+  if (roster.kickoff_confirmation?.pack_id === packId) return roster.kickoff_confirmation;
+  return null;
+}
+
+export function assertKickoffApprovedForLaunch({
+  roster,
+  pack,
+  role,
+  candidate,
+  requestedSurface = undefined,
+  effective = null
+} = {}) {
+  const canonicalRole = pack?.manifest?.role_aliases ? normalizeRoleKey(role, pack) : normalizeRoleKey(role);
+  if (canonicalRole === "secretary") return { approved: true };
+
+  const conf = getPackKickoffConfirmation(roster, pack.pack_id);
+  const secTenure = roster?.secretary?.tenure_id || null;
+  if (!conf || (secTenure && conf.tenure_id !== secTenure) || conf.pack_id !== pack.pack_id) {
+    throw new OrcaTeamError(
+      "ERR_KICKOFF_CONFIRMATION_REQUIRED",
+      `Kickoff schedule for pack "${pack.pack_id}" has not been confirmed in this workspace tenure. Run "roster kickoff-plan --markdown", show the full role/tool/model/effort/surface/skills table to the user, and run "roster kickoff-confirm" before opening members.`,
+      { packId: pack.pack_id, role: canonicalRole }
+    );
+  }
+
+  const rolePhase = getRolePhase(pack, canonicalRole);
+  if (rolePhase.requires_phase_confirmation && !(conf.confirmed_phases || []).includes(rolePhase.phase)) {
+    throw new OrcaTeamError(
+      "ERR_KICKOFF_PHASE_CONFIRMATION_REQUIRED",
+      `Entering phase "${rolePhase.phase}" (role "${canonicalRole}") in pack "${pack.pack_id}" requires explicit kickoff confirmation (--phase ${rolePhase.phase}). Show the confirmation table to the user first.`,
+      { packId: pack.pack_id, role: canonicalRole, phase: rolePhase.phase, confirmedPhases: conf.confirmed_phases || [] }
+    );
+  }
+
+  // If routing.json on disk was mutated for this role or fresh_worker_per_task policy after confirmation, reject as stale until re-confirmed.
+  if (effective && conf.source_disk_fresh_worker_per_task !== undefined) {
+    if (Boolean(effective.fresh_worker_per_task) !== Boolean(conf.source_disk_fresh_worker_per_task)) {
+      throw new OrcaTeamError(
+        "ERR_KICKOFF_PLAN_STALE",
+        "The fresh_worker_per_task policy changed on disk after kickoff confirmation; show updated \"roster kickoff-plan --markdown\" to the user and re-confirm before opening.",
+        {
+          packId: pack.pack_id,
+          role: canonicalRole,
+          confirmedDiskPolicy: Boolean(conf.source_disk_fresh_worker_per_task),
+          currentDiskPolicy: Boolean(effective.fresh_worker_per_task)
+        }
+      );
+    }
+  }
+  if (effective && conf.source_disk_role_hashes && Object.hasOwn(conf.source_disk_role_hashes, canonicalRole)) {
+    const currentDisk = buildCanonicalSchedule({ effective, pack }).disk_role_hashes[canonicalRole];
+    if (currentDisk !== conf.source_disk_role_hashes[canonicalRole]) {
+      throw new OrcaTeamError(
+        "ERR_KICKOFF_PLAN_STALE",
+        `Configuration for role "${canonicalRole}" changed on disk after kickoff confirmation; show updated "roster kickoff-plan --markdown" to the user and re-confirm before opening.`,
+        { packId: pack.pack_id, role: canonicalRole }
+      );
+    }
+  }
+
+  const approvedRole = conf.approved_schedule?.roles?.[canonicalRole];
+  if (!approvedRole || !approvedRole.enabled) {
+    throw new OrcaTeamError(
+      "ERR_KICKOFF_ROLE_UNAPPROVED",
+      `Role "${canonicalRole}" is not enabled/approved in the confirmed kickoff schedule; re-confirm with the user first.`,
+      { packId: pack.pack_id, role: canonicalRole }
+    );
+  }
+
+  const launchSurface = requestedSurface !== undefined ? normalizeSurface(requestedSurface) : normalizeSurface(candidate?.surface);
+  const launchModel = candidate?.model || null;
+  const launchEffort = candidate?.effort || null;
+  const approvedCands = Object.values(approvedRole.candidates || {}).filter((c) => c.enabled);
+  const matched = approvedCands.find((c) =>
+    (!candidate?.candidate_id || c.candidate_id === candidate.candidate_id) &&
+    c.agent === candidate?.agent &&
+    (c.model || null) === launchModel &&
+    (c.effort || null) === launchEffort &&
+    normalizeSurface(c.surface) === launchSurface
+  );
+  if (!matched) {
+    throw new OrcaTeamError(
+      "ERR_KICKOFF_PLAN_MISMATCH",
+      `Launch parameters for role "${canonicalRole}" (${candidate?.agent || "unknown"} / ${launchModel || "CLI default"} / ${launchEffort || "default"} / ${launchSurface || "auto"}) do not match the confirmed kickoff schedule. Show the updated table to the user and run "roster kickoff-confirm".`,
+      {
+        packId: pack.pack_id,
+        role: canonicalRole,
+        requested: {
+          candidate_id: candidate?.candidate_id || null,
+          agent: candidate?.agent || null,
+          model: launchModel,
+          effort: launchEffort,
+          surface: launchSurface
+        },
+        approvedCandidates: approvedCands
+      }
+    );
+  }
+  return { approved: true, confirmation: conf, approvedRole, approvedCandidate: matched };
+}
+
+export function resolveEffectiveRoleFromSchedule({ roster, effective, pack, role }) {
+  const canonicalRole = normalizeRoleKey(role, pack);
+  const diskRole = effective?.roles?.[canonicalRole] || null;
+  const conf = getPackKickoffConfirmation(roster, pack.pack_id);
+  const secTenure = roster?.secretary?.tenure_id || null;
+  if (conf && conf.pack_id === pack.pack_id && (!secTenure || conf.tenure_id === secTenure)) {
+    const approvedRole = conf.approved_schedule?.roles?.[canonicalRole];
+    if (approvedRole) {
+      return {
+        ...approvedRole,
+        candidates: {
+          ...(diskRole?.candidates || {}),
+          ...(approvedRole.candidates || {})
+        },
+        from_confirmed_schedule: true
+      };
+    }
+  }
+  return diskRole ? { ...diskRole, from_confirmed_schedule: false } : null;
+}
+
+export function parseScheduleInput({ scheduleJson = null, fromJsonPath = null } = {}) {
+  if (scheduleJson && fromJsonPath) {
+    throw new OrcaTeamError("ERR_INVALID_ARG", "Use --schedule-json or --from-json, not both.");
+  }
+  if (fromJsonPath) {
+    const resolved = path.resolve(fromJsonPath);
+    return JSON.parse(fs.readFileSync(resolved, "utf8"));
+  }
+  if (scheduleJson) {
+    return JSON.parse(scheduleJson);
+  }
+  return null;
+}

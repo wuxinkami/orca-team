@@ -5,6 +5,7 @@ import path from "node:path";
 import { OrcaTeamError } from "../core/errors.mjs";
 import { assertInsideDir, canonicalRoutingRoles, loadEffectiveConfig, normalizeRoleKey, removeLegacyActivationDefaults, validateRoleAliases } from "../config/routing.mjs";
 import { normalizeSurface, validateLaunchPreferences } from "../orca/capabilities.mjs";
+import { SECRETARY_ALLOWED_SKILLS, validateSkillName } from "../protocol/skills.mjs";
 import { atomicWriteJson } from "../core/lock-store.mjs";
 
 function normalizeOptionalOverride(val) {
@@ -31,6 +32,20 @@ function applySingleRolePatch(nextRaw, effectiveRoles, patch, scope) {
   }
   if (patch.default_active !== undefined) {
     roleObj.default_active = Boolean(patch.default_active);
+  }
+  const incomingSkills = patch.default_skills !== undefined ? patch.default_skills : patch.skills;
+  if (incomingSkills !== undefined) {
+    if (!Array.isArray(incomingSkills)) {
+      throw new OrcaTeamError("ERR_INVALID_CONFIG", `Role "${canonicalRole}" default_skills must be an array of skill names.`);
+    }
+    const cleanSkills = Array.from(new Set(incomingSkills.map((s) => validateSkillName(String(s).trim()))));
+    if (canonicalRole === "secretary") {
+      const bad = cleanSkills.filter((s) => !SECRETARY_ALLOWED_SKILLS.has(s));
+      if (bad.length > 0) {
+        throw new OrcaTeamError("ERR_SECRETARY_SKILL_FORBIDDEN", `Secretary cannot bind non-Orca skills: ${bad.join(", ")}.`, { forbidden: bad });
+      }
+    }
+    roleObj.default_skills = cleanSkills;
   }
   roleObj.candidates = roleObj.candidates || {};
 
@@ -198,6 +213,7 @@ function updateRoles({
   dualReviewParticipants = [],
   clearDualReview = false,
   batchRoles = null,
+  freshWorkerPerTask = undefined,
   apply = false
 }, { dir: targetDir, file: targetFile }) {
   const effective = loadEffectiveConfig({
@@ -223,7 +239,7 @@ function updateRoles({
       }
       patches.push({ ...rolePatch, role: roleKey });
     }
-  } else {
+  } else if (freshWorkerPerTask === undefined) {
     if (!role) {
       throw new OrcaTeamError("ERR_MISSING_ARG", "setup set-role requires --role <role> or --from-json <file>.");
     }
@@ -252,6 +268,11 @@ function updateRoles({
   const changes = [];
   for (const patch of patches) {
     changes.push(applySingleRolePatch(nextRaw, effective.roles || {}, { ...patch, role: normalizeRoleKey(patch.role, effective.pack) }, scope));
+  }
+  if (typeof freshWorkerPerTask === "boolean") {
+    nextRaw.fresh_worker_per_task = freshWorkerPerTask;
+  } else if (freshWorkerPerTask === null) {
+    delete nextRaw.fresh_worker_per_task;
   }
 
   if (apply) {

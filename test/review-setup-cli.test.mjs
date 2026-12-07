@@ -27,8 +27,10 @@ import { formatPacket, saveImmutablePacketSnapshot } from "../skills/orca-team/l
 import { runCommand } from "../skills/orca-team/lib/commands/router.mjs";
 import { sendLightMail } from "../skills/orca-team/lib/domain/mail.mjs";
 import { parseStructuredReply } from "../skills/orca-team/lib/protocol/receipt.mjs";
+import { BODY_SEPARATOR, ENVELOPE_BANNER, extractInnerBody } from "../skills/orca-team/lib/protocol/envelope.mjs";
 import { prepareHandoff } from "../skills/orca-team/lib/domain/handoff.mjs";
-import { secretaryBind, spawnMember } from "../skills/orca-team/lib/roster.mjs";
+import { confirmKickoffSchedule, secretaryBind, spawnMember } from "../skills/orca-team/lib/roster.mjs";
+import { loadEffectiveConfig } from "../skills/orca-team/lib/config/routing.mjs";
 import { beginPendingOp } from "../skills/orca-team/lib/runtime/intents.mjs";
 import { acquireWriteClaim, readWriteClaims } from "../skills/orca-team/lib/write-claims.mjs";
 
@@ -781,9 +783,16 @@ function makeCommandTeam(t) {
   const caller = { address: "term_sec", terminalHandle: "term_sec", sessionRef: "term:term_sec", surface: "terminal", agent: "codex" };
   const context = { runtimeDir, workspace, orcaClient, caller };
   secretaryBind(context);
+  const confirm = (packId = null, phase = "all") => {
+    for (const pid of packId ? [packId] : ["default", "mattpocock"]) {
+      const eff = loadEffectiveConfig({ homeDir, workspaceRoot: workspace.workspaceRoot, packId: pid, allowUninitialized: true });
+      confirmKickoffSchedule({ runtimeDir, caller, effective: eff, pack: eff.pack, phase, note: "fixture-confirmed" });
+    }
+  };
+  confirm();
   const run = (argv, as = caller) => runCommand(argv, { homeDir, context: { ...context, caller: as } });
   const addManualTerminal = handle => terminals.push(terminal(handle, "codex"));
-  return { calls, run, context, runtimeDir, root, homeDir, addManualTerminal };
+  return { calls, run, confirm, context, runtimeDir, root, homeDir, addManualTerminal };
 }
 
 test("an explicit round, a one-command pack and a config-based round coexist without rewriting routing", async t => {
@@ -899,11 +908,13 @@ test("ordinary mail and the receipt parser recognize the same leading control bl
   assert.equal(calls.messages.length, 0);
   const explanation = "字段示例如下：\n\nwrite_claim_id: example";
   await send(explanation);
-  assert.equal(calls.messages[0].body, explanation);
+  assert.ok(calls.messages[0].body.startsWith(ENVELOPE_BANNER));
+  assert.equal(extractInnerBody(calls.messages[0].body), explanation);
   const files = "file: client.js\nfile: server.js";
   assert.throws(() => parseStructuredReply(files), { code: "ERR_PACKET_DUPLICATE_KEY" });
   await send(files);
-  assert.equal(calls.messages[1].body, files);
+  assert.ok(calls.messages[1].body.startsWith(ENVELOPE_BANNER));
+  assert.equal(extractInnerBody(calls.messages[1].body), files);
   await assert.rejects(send("\t " + files + "\nwrite_claim_id: example"), { code: "ERR_LIGHT_MAIL_CONTROL" });
   await assert.rejects(send('\twrite_scope: ["docs"]\nwrite_scope: []'), { code: "ERR_LIGHT_MAIL_CONTROL" });
   assert.equal(calls.messages.length, 2);
@@ -921,7 +932,9 @@ test("secretary open launches standby and forwards exact text; lightweight mail 
   assert.equal(calls.launches.length, 1);
   assert.ok(!calls.launches[0].prompt.includes("用户的原话"));
   assert.ok(calls.launches[0].prompt.split("\n").length <= 6);
-  assert.equal(calls.messages[0].body, body);
+  assert.ok(calls.messages[0].body.startsWith(ENVELOPE_BANNER));
+  assert.ok(calls.messages[0].body.includes(BODY_SEPARATOR));
+  assert.equal(extractInnerBody(calls.messages[0].body), body);
   assert.equal(calls.messages[0].to, result.opened[0].member.address);
 
   calls.hold = true;
@@ -930,7 +943,8 @@ test("secretary open launches standby and forwards exact text; lightweight mail 
   assert.equal(held.opened[0].delivery_status, "held");
   const light = await run(["mail", "quick-send", "--to=backend", "--type=status", "--subject=核对", "--body=" + body]);
   assert.equal(light.write_claim_id, null);
-  assert.equal(calls.messages.at(-1).body, body);
+  assert.ok(calls.messages.at(-1).body.startsWith(ENVELOPE_BANNER));
+  assert.equal(extractInnerBody(calls.messages.at(-1).body), body);
   const inbound = { id: "msg_request", from: held.opened[0].member.address, to: "term_sec", body: "核对了吗？" };
   calls.messages.push(inbound);
   await run(["mail", "quick-send", "--to=backend", "--subject=答复", "--reply-to=msg_request", "--body=已核对。"]);
@@ -991,9 +1005,10 @@ test("production modules have no circular local imports and protocol never impor
 });
 
 test("multi-candidate interviews require a unique lead before any window opens; mattpocock rejects two PMs", async t => {
-  const { calls, run, homeDir } = makeCommandTeam(t);
+  const { calls, run, confirm, homeDir } = makeCommandTeam(t);
   await run(["setup", "pack", "use", "mattpocock", "--global"]);
   setupSetRole({ homeDir, role: "grill", candidateId: "second", agent: "claude", apply: true });
+  confirm("mattpocock");
   const request = ["secretary", "open", "--role=grill", "--candidate=codex", "--candidate=second"];
   await assert.rejects(run(request), { code: "ERR_MISSING_LEAD" });
   await assert.rejects(run(["secretary", "open", "--role=pm", "--count=2"]), { code: "ERR_SINGLE_PM_ONLY" });
@@ -1087,7 +1102,8 @@ test("secretary open distinguishes queued, unknown and unsent mail and alone for
   const open = text => run(["secretary", "open", "--role=backend", "--forward-text", text]);
   const delivered = await open(body);
   const recipient = delivered.opened[0].member;
-  assert.equal(calls.messages[0].body, body);
+  assert.ok(calls.messages[0].body.startsWith(ENVELOPE_BANNER));
+  assert.equal(extractInnerBody(calls.messages[0].body), body);
   await assert.rejects(sendLightMail({ ctx: context, recipient, subject: "ordinary", body }), { code: "ERR_LIGHT_MAIL_CONTROL" });
   assert.equal(calls.messages.length, 1);
   const unsent = await open("");
@@ -1106,14 +1122,15 @@ test("secretary open distinguishes queued, unknown and unsent mail and alone for
   assert.equal(unknown.opened[0].delivery_status, "unknown");
   assert.equal(unknown.delivery_counts.unknown, 1);
   assert.match(unknown.summary, /投递结果未知/);
-  assert.equal(calls.messages.at(-1).body, "等待回执");
+  assert.equal(extractInnerBody(calls.messages.at(-1).body), "等待回执");
 });
 
 test("a named lead opens first: no user task goes to a peer if the lead cannot enter standby", async t => {
   for (const outcome of ["unverified", "failed", "unknown"]) {
-    const { run, calls, context, homeDir } = makeCommandTeam(t);
+    const { run, confirm, calls, context, homeDir } = makeCommandTeam(t);
     await run(["setup", "pack", "use", "mattpocock"]);
     setupSetRole({ homeDir, role: "grill", candidateId: "named", agent: "claude", apply: true });
+    confirm("mattpocock");
     const nativeLaunch = context.orcaClient.launchAgent;
     const attempts = [];
     context.orcaClient.launchAgent = async options => {
@@ -1141,12 +1158,13 @@ test("a named lead opens first: no user task goes to a peer if the lead cannot e
 });
 
 test("open respects the pack's roles and the primary seat reserved during handoff", async t => {
-  const { run, context, calls, homeDir } = makeCommandTeam(t);
+  const { run, confirm, context, calls, homeDir } = makeCommandTeam(t);
   for (const role of ["grill", "prototype"]) {
     await assert.rejects(run(["secretary", "open", "--role", role]), { code: "ERR_ROLE_NOT_IN_PACK" });
   }
   assert.equal(calls.launches.length, 0);
   setupSetRole({ homeDir, role: "editor", candidateId: "special", agent: "codex", setDefault: true, apply: true });
+  confirm("default");
   assert.equal((await run(["secretary", "open", "--role=editor"])).opened[0].member.role, "editor");
   const openPm = task => run(["secretary", "open", "--role=pm", "--task", task]);
   const [primary] = (await openPm("api")).opened;
@@ -1199,7 +1217,7 @@ test("v2.1 ledger filesystem failure preserves an opened window and forwards the
   assert.ok(opened.session_log_error.code);
   assert.deepEqual(opened.session_log_error, opened.opened[0].session_log_error);
   assert.equal(calls.launches.length, 1);
-  assert.equal(calls.messages.at(-1).body, "实现接口");
+  assert.equal(extractInnerBody(calls.messages.at(-1).body), "实现接口");
   const roster = JSON.parse(fs.readFileSync(path.join(runtimeDir, "roster.json"), "utf8"));
   assert.equal(roster.members[opened.opened[0].member.member_id].status, "active");
   assert.deepEqual(JSON.parse(fs.readFileSync(path.join(runtimeDir, "pending-ops.json"), "utf8")).ops, {});

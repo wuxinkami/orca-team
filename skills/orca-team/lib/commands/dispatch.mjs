@@ -3,7 +3,8 @@ import { normalizeWorkspacePath } from "../core/paths.mjs";
 import { normalizeRoleKey } from "../config/routing.mjs";
 import { acquireWriteClaim, readWriteClaims } from "../domain/claims.mjs";
 import { packetMailOptions, resolveMailTarget, sendPacketMail } from "../domain/mail.mjs";
-import { listRoster } from "../domain/roster.mjs";
+import { assertFreshWorkerPolicyAllowed } from "../domain/policy.mjs";
+import { listRoster, readRoster } from "../domain/roster.mjs";
 import { mintPacketId, parsePacket } from "../protocol/packet.mjs";
 import { readImmutablePacketSnapshot } from "../protocol/snapshots.mjs";
 import { packetConfig, preparePacket, sealPacket } from "./packet.mjs";
@@ -44,6 +45,21 @@ export async function dispatchCommand({ flags, multi, homeDir, context }) {
   const normalized = [...new Set(paths.map(entry => normalizeWorkspacePath(entry, { workspaceRoot })))].sort();
   const taskId = flags.task || claim?.task_id || liveRoster.seats.find(seat => seat.seat_id === target.seat_id)?.task_id || target.task_id || null;
   const kind = flags.kind || previousHeader.kind || "dispatch";
+  // Pre-check fresh_worker_per_task before sealing an unused snapshot (authoritative lock-internal checks ALSO run in acquireWriteClaim & beginLockedMailDelivery).
+  if (kind === "dispatch" && !previous && target.member_id) {
+    const storedRoster = readRoster(ctx.runtimeDir);
+    assertFreshWorkerPolicyAllowed({
+      runtimeDir: ctx.runtimeDir,
+      roster: storedRoster,
+      claimsDoc: readWriteClaims(ctx.runtimeDir),
+      pack: eff.pack,
+      targetMember: storedRoster?.members?.[target.member_id] || target,
+      taskId,
+      packetId,
+      existingClaim: claim || null,
+      existingDelivery: null
+    });
+  }
   packetMailOptions({ runtimeDir: ctx.runtimeDir, to: target.address, packetId, kind, subject: flags.subject, type: flags.type });
   if (flags["write-claim-id"] && !claim && !normalized.length) throw new OrcaTeamError("ERR_CLAIM_NOT_ACTIVE", "The named write claim does not exist.");
   if (kind !== "dispatch" && (claim || normalized.length)) throw new OrcaTeamError("ERR_INVALID_PACKET_KIND", "Only a dispatch may issue a write claim.");

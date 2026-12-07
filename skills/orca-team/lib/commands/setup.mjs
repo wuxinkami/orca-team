@@ -1,7 +1,7 @@
 import fs from "node:fs";
 import { OrcaTeamError } from "../errors.mjs";
 import { resolveWorkspacePackId } from "../domain/rounds.mjs";
-import { setupBindSkill, setupDoctor, setupForm, setupInit, setupLink, setupPackList, setupPackUse, setupSetRole } from "../setup.mjs";
+import { setupBindSkill, setupDoctor, setupForm, setupInit, setupLink, setupPackList, setupPackUse, setupSetPolicy, setupSetRole } from "../setup.mjs";
 import { SKILL_ROOT, getClient, resolveContext } from "./context.mjs";
 
 export async function setupCommand({ sub, flags, multi, homeDir, positionals, context }) {
@@ -84,6 +84,14 @@ export async function setupCommand({ sub, flags, multi, homeDir, positionals, co
       role: flags.role,
       addSkills: multi.add || [],
       removeSkills: multi.remove || [],
+      apply: Boolean(flags.apply)
+    });
+  } else if (sub === "set-policy") {
+    result = setupSetPolicy({
+      homeDir,
+      workspaceRoot: flags.workspace || null,
+      scope: flags.scope || "global",
+      freshWorkerPerTask: flags["fresh-worker-per-task"],
       apply: Boolean(flags.apply)
     });
   } else if (sub === "link") {

@@ -32,6 +32,23 @@
     "dev_phase_issuer_role": "pm",
     "allow_pm_delegation": true
   },
+  "worker_roles": [
+    "frontend",
+    "backend",
+    "designer",
+    "searcher",
+    "reviewer",
+    "merge"
+  ],
+  "action_skills": {
+    "handoff.stop": {
+      "recommended_skills": [
+        "handoff"
+      ],
+      "required_skills": [],
+      "verify_mode": "if_installed"
+    }
+  },
   "roles": {
     "secretary": {
       "file": "secretary.md",

@@ -15,7 +15,9 @@ import { isRoleName } from "../packs/manifest.mjs";
 import { loadBuiltinPack, normalizePackRole } from "../packs/registry.mjs";
 import { parsePacket } from "../protocol/packet.mjs";
 import { readImmutablePacketSnapshot } from "../protocol/snapshots.mjs";
-import { authorizeClaimSend } from "./policy.mjs";
+import { requiredSkillsForVerification, verifySkillEvidenceReceipt } from "../protocol/skills.mjs";
+import { getRosterPath } from "../runtime/roster-store.mjs";
+import { assertFreshWorkerPolicyAllowed, authorizeClaimSend } from "./policy.mjs";
 
 /**
  * Derives a stable, mailbox-spelling-independent deduplication key for a caller's member generation or secretary tenure.
@@ -330,8 +332,40 @@ export function beginLockedMailDelivery({
     const key = `${effectiveStage}:${callerKey}`;
     const existing = data.stages[key];
 
-    if (existing && (existing.status === "sent" || existing.status === "delivery_held") && existing.msg_id) {
+    const isAmendedReply = Boolean(
+      existing &&
+      !verifySend &&
+      (existing.status === "sent" || existing.status === "delivery_held") &&
+      bodySha256 &&
+      existing.body_sha256 &&
+      existing.body_sha256 !== bodySha256
+    );
+    if (existing && (existing.status === "sent" || existing.status === "delivery_held") && existing.msg_id && !isAmendedReply) {
       return { alreadySent: true, delivery: existing, opId: null, verified, packetId: effectivePacketId, stage: effectiveStage, callerKey };
+    }
+    // Enforce fresh_worker_per_task inside lock on first formal dispatch delivery (catches step-by-step packet build + mail send too!).
+    if (verified && verified.parsed.header.kind === "dispatch" && !existing) {
+      const claimsDoc = readJsonIfExists(path.join(runtimeDir, "write-claims.json"), { schema_version: 1, claims: {} });
+      const targetMember = verified.targetMember ||
+        (verified.parsed.header.to_member ? roster?.members?.[verified.parsed.header.to_member] : null) ||
+        Object.values(roster?.members || {}).find((m) => m.status === "active" && mailAddressMatchesRecord(verified.to, m)) ||
+        null;
+      assertFreshWorkerPolicyAllowed({
+        runtimeDir,
+        roster,
+        claimsDoc,
+        pack: verifySend?.pack ?? null,
+        targetMember,
+        taskId: verified.parsed.header.task_id || null,
+        packetId: effectivePacketId,
+        existingClaim: null,
+        existingDelivery: null
+      });
+      // Advance target member's work_epoch inside the same lock so prior retirement receipts cannot apply after new dispatch starts!
+      if (targetMember?.member_id && roster?.members?.[targetMember.member_id]) {
+        roster.members[targetMember.member_id].work_epoch = (roster.members[targetMember.member_id].work_epoch || 0) + 1;
+        atomicWriteJson(getRosterPath(runtimeDir), roster);
+      }
     }
     if (existing && existing.status === "in_flight") {
       throw new OrcaTeamError(
@@ -412,6 +446,12 @@ export function beginLockedMailDelivery({
       handoff_control_id: verified?.handoffControlId || null,
       retry_request_id: retryRequestId || existing?.retry_request_id || null
     });
+    const priorDeliveries = isAmendedReply
+      ? [
+          ...(Array.isArray(existing.previous_deliveries) ? existing.previous_deliveries : []),
+          { msg_id: existing.msg_id, body_sha256: existing.body_sha256, status: existing.status, updated_at: existing.updated_at }
+        ]
+      : (Array.isArray(existing?.previous_deliveries) ? existing.previous_deliveries : undefined);
     data.stages[key] = {
       stage: effectiveStage,
       caller_key: callerKey,
@@ -419,10 +459,11 @@ export function beginLockedMailDelivery({
       caller_address: callerInfo?.address || caller,
       caller_terminal_handle: callerInfo?.terminalHandle || null,
       op_id: opId,
-      msg_id: existing?.msg_id || null,
-      retry_request_id: retryRequestId || existing?.retry_request_id || null,
+      msg_id: isAmendedReply ? null : (existing?.msg_id || null),
+      retry_request_id: isAmendedReply ? (retryRequestId || null) : (retryRequestId || existing?.retry_request_id || null),
       reply_target_msg_id: replyTargetMsgId || existing?.reply_target_msg_id || null,
       body_sha256: bodySha256 || existing?.body_sha256 || null,
+      ...(priorDeliveries ? { previous_deliveries: priorDeliveries } : {}),
       status: "in_flight",
       warnings: [],
       updated_at: new Date().toISOString()
@@ -457,6 +498,7 @@ export function finishLockedMailDelivery({
     const data = readPacketDelivery(runtimeDir, packetId);
     const key = `${stage}:${effectiveKey}`;
     if (!(stage === "accepted" && data.stages[`completed:${effectiveKey}`])) {
+      const prevStage = data.stages[key];
       data.stages[key] = {
         stage,
         caller_key: effectiveKey,
@@ -465,9 +507,10 @@ export function finishLockedMailDelivery({
         caller_terminal_handle: callerInfo?.terminalHandle || null,
         op_id: opId || null,
         msg_id: msgId,
-        retry_request_id: retryRequestId || data.stages[key]?.retry_request_id || null,
-        reply_target_msg_id: data.stages[key]?.reply_target_msg_id || null,
-        body_sha256: data.stages[key]?.body_sha256 || null,
+        retry_request_id: retryRequestId || prevStage?.retry_request_id || null,
+        reply_target_msg_id: prevStage?.reply_target_msg_id || null,
+        body_sha256: prevStage?.body_sha256 || null,
+        ...(Array.isArray(prevStage?.previous_deliveries) ? { previous_deliveries: prevStage.previous_deliveries } : {}),
         status,
         warnings,
         meta,
@@ -615,7 +658,7 @@ async function sendPreparedMail(client, method, options, body) {
 }
 
 // Both the sealed body and its native retry ID must survive an uncertain host outcome.
-async function deliverReserved(ctx, gate, body, method, options) {
+async function deliverReserved(ctx, gate, body, method, options, completionMeta = {}) {
   if (gate.alreadySent) {
     return { reused_existing: true, messageId: gate.delivery.msg_id, delivery: gate.delivery,
       deliveryHeld: gate.delivery.status === "delivery_held" };
@@ -639,7 +682,7 @@ async function deliverReserved(ctx, gate, body, method, options) {
     throw err;
   }
   finishLockedMailDelivery({ ...record, msgId: receipt.messageId, retryRequestId: receipt.retryRequestId || retryRequest || null,
-    status: receipt.deliveryHeld ? "delivery_held" : "sent", warnings: receipt.warnings });
+    status: receipt.deliveryHeld ? "delivery_held" : "sent", warnings: receipt.warnings, meta: completionMeta });
   return receipt;
 }
 
@@ -671,11 +714,35 @@ export async function replyPacketMail({ ctx, rawText, msgId, stage, retryRequest
   }
   const options = { msgId: original.id, bodyFile: mailBodyPath(ctx.runtimeDir), retryRequest, full: true };
   buildReplyMailArgs(options);
+  const effectiveStage = stage || header.phase || "completed";
+  // Evaluate declared action skills on sealed target packet for completed replies (without blocking stop-writes/blocked replies!).
+  const completionMeta = {};
+  if (header.in_reply_to_packet && effectiveStage === "completed") {
+    const targetSnap = readImmutablePacketSnapshot(ctx.runtimeDir, header.in_reply_to_packet);
+    const skillEntries = targetSnap?.metadata?.skill_entries || [];
+    const reqSkills = requiredSkillsForVerification(skillEntries);
+    if (reqSkills.length > 0) {
+      const replyFields = parseStructuredReply(rawText, { strictDuplicates: false }).fields;
+      try {
+        const verifiedEv = verifySkillEvidenceReceipt({
+          skillEntries,
+          receiptFields: replyFields,
+          contextLabel: `Reply to packet "${header.in_reply_to_packet}"`
+        });
+        completionMeta.skill_evidence_verified = true;
+        completionMeta.skill_evidence_attestation = verifiedEv.attestation;
+        completionMeta.skill_evidence = verifiedEv.evidence;
+      } catch (skErr) {
+        completionMeta.skill_evidence_verified = false;
+        completionMeta.skill_evidence_missing = skErr.details?.missingSkills || reqSkills.map((e) => e.skill);
+      }
+    }
+  }
   const gate = beginLockedMailDelivery({ runtimeDir: ctx.runtimeDir, packetId: header.in_reply_to_packet || header.packet_id,
-    caller: ctx.caller.address, callerInfo: ctx.caller, stage: stage || header.phase || "completed",
+    caller: ctx.caller.address, callerInfo: ctx.caller, stage: effectiveStage,
     retryRequestId: retryRequest, replyTargetMsgId: original.id,
     bodySha256: crypto.createHash("sha256").update(rawText, "utf8").digest("hex") });
-  return deliverReserved(ctx, gate, rawText, "replyMail", options);
+  return deliverReserved(ctx, gate, rawText, "replyMail", options, completionMeta);
 }
 
 export async function sendLightMail({ ctx, recipient, subject, body, type = "status", replyTo, retryRequest, verbatimUserTask = false }) {

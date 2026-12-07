@@ -89,6 +89,7 @@ export async function reviewCommand({ sub, flags, multi, homeDir, context }) {
       senderSessionRef: ctx.caller.sessionRef,
       liveRosterSnapshot,
       summary: flags.summary,
+      skillEvidence: flags["skill-evidence"] || null,
       kind: flags.kind || "opinion"
     });
   } else if (sub === "summarize") {

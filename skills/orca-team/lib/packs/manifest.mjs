@@ -5,6 +5,10 @@ const topKeys = [
   "allow_multi_pm", "single_pm_scope", "user_entry_roles", "default_active_roles",
   "role_aliases", "claim_policy", "roles"
 ];
+const optionalTopKeys = ["action_skills", "phases", "worker_roles"];
+const actionSkillKeys = ["recommended_skills", "required_skills", "verify_mode"];
+const phaseKeys = ["roles", "requires_phase_confirmation"];
+const VALID_VERIFY_MODES = new Set(["none", "report", "if_installed", "required"]);
 const policyKeys = [
   "design_phase_issuer_role", "design_phase_requires_lead", "design_artifact_allowlist",
   "dev_phase_issuer_role", "allow_pm_delegation"
@@ -24,10 +28,11 @@ function check(condition, field, message) {
   if (!condition) throw invalidManifest(field, message);
 }
 
-function record(value, field, keys = null) {
+function record(value, field, keys = null, optionalKeys = []) {
   check(value && typeof value === "object" && !Array.isArray(value), field, "expected an object");
   if (!keys) return;
-  for (const key of Object.keys(value)) check(keys.includes(key), `${field}.${key}`, "unknown field");
+  const allowed = new Set([...keys, ...optionalKeys]);
+  for (const key of Object.keys(value)) check(allowed.has(key), `${field}.${key}`, "unknown field");
   for (const key of keys) check(Object.hasOwn(value, key), `${field}.${key}`, "missing field");
 }
 
@@ -57,8 +62,17 @@ function artifactPath(value) {
   return segments.every(segment => segment !== "" && segment !== "." && segment !== "..");
 }
 
+function isSkillName(value) {
+  return typeof value === "string" && /^[a-zA-Z0-9][a-zA-Z0-9._-]{0,127}$/.test(value) && !value.includes("..");
+}
+
+function optionalNameList(value, field, validate) {
+  check(Array.isArray(value), field, "expected a list");
+  check(new Set(value).size === value.length && value.every(validate), field, "invalid or duplicate entry");
+}
+
 export function validatePackManifest(manifest, expectedId = manifest?.pack_id) {
-  record(manifest, "manifest", topKeys);
+  record(manifest, "manifest", topKeys, optionalTopKeys);
   check(manifest.schema_version === 1, "schema_version", "expected version 1");
   check(isPackId(expectedId) && manifest.pack_id === expectedId, "pack_id", "expected the pack directory's identifier");
   textField(manifest.title, "title");
@@ -94,5 +108,70 @@ export function validatePackManifest(manifest, expectedId = manifest?.pack_id) {
   bool(policy.design_phase_requires_lead, "claim_policy.design_phase_requires_lead");
   bool(policy.allow_pm_delegation, "claim_policy.allow_pm_delegation");
   nameList(policy.design_artifact_allowlist, "claim_policy.design_artifact_allowlist", artifactPath);
+
+  if (manifest.action_skills !== undefined) {
+    record(manifest.action_skills, "action_skills");
+    for (const [actionId, spec] of Object.entries(manifest.action_skills)) {
+      check(/^[a-z][a-z0-9_.-]*$/.test(actionId), `action_skills.${actionId}`, "invalid action id");
+      record(spec, `action_skills.${actionId}`, [], actionSkillKeys);
+      if (spec.recommended_skills !== undefined) {
+        optionalNameList(spec.recommended_skills, `action_skills.${actionId}.recommended_skills`, isSkillName);
+      }
+      if (spec.required_skills !== undefined) {
+        optionalNameList(spec.required_skills, `action_skills.${actionId}.required_skills`, isSkillName);
+      }
+      if (spec.verify_mode !== undefined) {
+        check(VALID_VERIFY_MODES.has(spec.verify_mode), `action_skills.${actionId}.verify_mode`, "expected none, report, if_installed, or required");
+      }
+    }
+  }
+  if (manifest.phases !== undefined) {
+    record(manifest.phases, "phases");
+    for (const [phaseId, spec] of Object.entries(manifest.phases)) {
+      check(isRoleName(phaseId), `phases.${phaseId}`, "invalid phase id");
+      record(spec, `phases.${phaseId}`, ["roles"], ["requires_phase_confirmation"]);
+      nameList(spec.roles, `phases.${phaseId}.roles`, knownRole);
+      if (spec.requires_phase_confirmation !== undefined) {
+        bool(spec.requires_phase_confirmation, `phases.${phaseId}.requires_phase_confirmation`);
+      }
+    }
+  }
+  if (manifest.worker_roles !== undefined) {
+    optionalNameList(manifest.worker_roles, "worker_roles", knownRole);
+  }
   return manifest;
+}
+
+export function getPackActionSkillSpec(pack, actionId) {
+  const raw = pack?.manifest?.action_skills?.[actionId];
+  if (!raw) return { action_id: actionId, declared: false, recommended_skills: [], required_skills: [], verify_mode: "none" };
+  return {
+    action_id: actionId,
+    declared: true,
+    recommended_skills: [...(raw.recommended_skills || [])],
+    required_skills: [...(raw.required_skills || [])],
+    verify_mode: raw.verify_mode || "none"
+  };
+}
+
+export function getPackWorkerRoles(pack) {
+  if (Array.isArray(pack?.manifest?.worker_roles)) return new Set(pack.manifest.worker_roles);
+  const excluded = new Set([
+    "secretary",
+    "translator",
+    pack?.manifest?.claim_policy?.dev_phase_issuer_role,
+    pack?.manifest?.claim_policy?.design_phase_issuer_role
+  ].filter(Boolean));
+  return new Set(Object.keys(pack?.manifest?.roles || {}).filter((role) => !excluded.has(role)));
+}
+
+export function getRolePhase(pack, roleName) {
+  const phases = pack?.manifest?.phases;
+  if (!phases || typeof phases !== "object") return { phase: "default", requires_phase_confirmation: false };
+  for (const [phaseId, spec] of Object.entries(phases)) {
+    if (Array.isArray(spec.roles) && spec.roles.includes(roleName)) {
+      return { phase: phaseId, requires_phase_confirmation: Boolean(spec.requires_phase_confirmation) };
+    }
+  }
+  return { phase: "default", requires_phase_confirmation: false };
 }

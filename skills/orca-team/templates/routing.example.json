@@ -1,6 +1,7 @@
 {
   "schema_version": 1,
   "active_pack": "default",
+  "fresh_worker_per_task": false,
   "roles": {
     "secretary": {
       "enabled": true,

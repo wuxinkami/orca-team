@@ -5,10 +5,19 @@ import { normalizeWorkspacePath as normalizePath, pathCovers as covers, pathsOve
 import { mailAddressMatchesRecord } from "../orca/identity.mjs";
 import { mintPacketId } from "../protocol/packet.mjs";
 import { parseStructuredReply } from "../protocol/receipt.mjs";
+import { readImmutablePacketSnapshot } from "../protocol/snapshots.mjs";
+import { requiredSkillsForVerification, verifySkillEvidenceReceipt } from "../protocol/skills.mjs";
 import { getClaimsPath, readWriteClaims } from "../runtime/claim-store.mjs";
 import { assertRuntimeConsistent, readPendingOps } from "../runtime/intents.mjs";
-import { readRoster } from "../runtime/roster-store.mjs";
-import { authorizeClaimCheck, authorizeClaimIssue, authorizeClaimRelease, authorizeReceiptRecording, selectedPackId } from "./policy.mjs";
+import { getRosterPath, readRoster } from "../runtime/roster-store.mjs";
+import {
+  assertFreshWorkerPolicyAllowed,
+  authorizeClaimCheck,
+  authorizeClaimIssue,
+  authorizeClaimRelease,
+  authorizeReceiptRecording,
+  selectedPackId
+} from "./policy.mjs";
 export { readWriteClaims } from "../runtime/claim-store.mjs";
 export { authorizeClaimIssue, authorizeClaimSend, authorizeClaimRelease, delegatePmTask, revokePmDelegation } from "./policy.mjs";
 
@@ -179,6 +188,16 @@ export function acquireWriteClaim({
     }
 
     const effectiveTaskId = taskId || recipient.seat_task_id || null;
+    assertFreshWorkerPolicyAllowed({
+      runtimeDir,
+      roster,
+      claimsDoc,
+      pack,
+      targetMember: recipient.recipient_member_id ? roster.members?.[recipient.recipient_member_id] : null,
+      taskId: effectiveTaskId,
+      packetId,
+      existingClaim: null
+    });
     const claim = {
       packet_id: packetId,
       task_id: effectiveTaskId,
@@ -211,6 +230,12 @@ export function acquireWriteClaim({
     claimsDoc.workspace_key = roster.workspace_key;
     claimsDoc.claims[packetId] = claim;
     atomicWriteJson(getClaimsPath(runtimeDir), claimsDoc);
+    // Advance the recipient member's work_epoch so any earlier retirement/stop receipt can never retire a member after new work starts!
+    if (recipient.recipient_member_id && roster.members?.[recipient.recipient_member_id]) {
+      const recMem = roster.members[recipient.recipient_member_id];
+      recMem.work_epoch = (recMem.work_epoch || 0) + 1;
+      atomicWriteJson(getRosterPath(runtimeDir), roster);
+    }
     return claim;
   } finally {
     lock.release();
@@ -262,7 +287,7 @@ export function checkWritePermission({ runtimeDir, workspaceRoot, caller, packet
   }
 }
 
-function verifyReleaseEvidenceMessage({ claim, recipientMember = null, liveRecipientInstance = null, reason, evidenceMsgId, verifiedMessage, callerRecord = null }) {
+function verifyReleaseEvidenceMessage({ runtimeDir = null, claim, recipientMember = null, liveRecipientInstance = null, reason, evidenceMsgId, verifiedMessage, callerRecord = null }) {
   if (!verifiedMessage || typeof verifiedMessage !== "object") {
     throw new OrcaTeamError(
       "ERR_MISSING_RELEASE_EVIDENCE",
@@ -338,10 +363,28 @@ function verifyReleaseEvidenceMessage({ claim, recipientMember = null, liveRecip
   if (reason === "cancelled" && !writesStopped) {
     throw new OrcaTeamError("ERR_EVIDENCE_NO_STOP_CONFIRM", "Cancellation requires an explicit stop confirmation.");
   }
+
+  let skillCheck = null;
+  if (reason !== "cancelled") {
+    const snap = runtimeDir ? readImmutablePacketSnapshot(runtimeDir, claim.packet_id) : null;
+    const skillEntries = snap?.metadata?.skill_entries || [];
+    if (requiredSkillsForVerification(skillEntries).length > 0) {
+      skillCheck = verifySkillEvidenceReceipt({
+        skillEntries,
+        receiptFields: fields,
+        contextLabel: `Completion receipt "${evidenceMsgId}" for packet "${claim.packet_id}"`
+      });
+    }
+  }
   return {
     msg_id: evidenceMsgId, packet_id: claim.packet_id, phase, writes_stopped: writesStopped,
     from_member_id: claim.recipient_member_id, from_seat_id: claim.seat_id,
     from_gen: claim.recipient_gen, from_address: verifiedMessage.from, to_address: verifiedMessage.to,
+    ...(skillCheck ? {
+      skill_evidence_verified: true,
+      skill_evidence_attestation: skillCheck.attestation,
+      skill_evidence: skillCheck.evidence
+    } : {}),
     verified_at: new Date().toISOString(), verified_by_member_id: callerRecord.member_id
   };
 }
@@ -377,7 +420,7 @@ function verifiedReceipt({ runtimeDir, packetId, reason, evidenceMsgId, verified
     }
   }
   if (verifiedMessage) {
-    const receipt = verifyReleaseEvidenceMessage({ ...context, reason, evidenceMsgId, verifiedMessage, liveRecipientInstance });
+    const receipt = verifyReleaseEvidenceMessage({ ...context, runtimeDir, reason, evidenceMsgId, verifiedMessage, liveRecipientInstance });
     if (!saved) {
       writeExclusiveFile(receiptFile, JSON.stringify(receipt, null, 2) + "\n");
       return receipt;
@@ -392,6 +435,18 @@ function verifiedReceipt({ runtimeDir, packetId, reason, evidenceMsgId, verified
   }
   if (!saved) throw new OrcaTeamError("ERR_MISSING_RELEASE_EVIDENCE", "No verified inbound message or immutable completion receipt is available.");
   if (reason === "cancelled" && !saved.writes_stopped) throw new OrcaTeamError("ERR_EVIDENCE_NO_STOP_CONFIRM", "The recorded completion does not explicitly confirm stopped writes.");
+  if (reason === "completed") {
+    const snap = readImmutablePacketSnapshot(runtimeDir, claim.packet_id);
+    const mustVerify = requiredSkillsForVerification(snap?.metadata?.skill_entries || []);
+    if (mustVerify.length > 0 && !saved.skill_evidence_verified) {
+      const reqList = mustVerify.map((e) => e.skill);
+      throw new OrcaTeamError(
+        "ERR_MISSING_SKILL_EVIDENCE",
+        `Stored receipt "${saved.msg_id}" for packet "${claim.packet_id}" lacks required skill_evidence for [${reqList.join(", ")}].`,
+        { requiredSkills: reqList, missingSkills: reqList }
+      );
+    }
+  }
   return saved;
 }
 

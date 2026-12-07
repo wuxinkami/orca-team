@@ -75,7 +75,51 @@ export function writeRoundSessionLog({ roster, roundId, sessionDir = null, homeD
   lines.push("- 工作区: " + cell(roster.workspace_root), "- workspace_key: " + cell(roster.workspace_key),
     "- 激活模式: " + cell(round.pack_id), "- 开始时间: " + cell(round.started_at), "- 更新时间: " + cell(round.updated_at));
   if (round.ended_at) lines.push("- 结束时间: " + cell(round.ended_at));
-  lines.push("", "| 身份 | 模式 | 显示名 | Agent | 模型 | 思考等级 | 载体 | 会话 ID | 地址 | 状态 |",
+
+  const conf = round.kickoff_confirmation || (roster.active_round_id === roundId ? roster.kickoff_confirmation : null);
+  if (conf?.approved_schedule?.roles) {
+    const reuseLabel = conf.fresh_worker_per_task
+      ? "不复用（fresh_worker_per_task=true，执行成员完工后关闭/退役，下个任务新开）"
+      : "默认复用（fresh_worker_per_task=false，如后端-01持续复用）";
+    lines.push(
+      "",
+      "## 本次已确认调度模型配置",
+      "",
+      "- 确认编号: " + cell(conf.confirmation_id),
+      "- 确认来源: " + cell(conf.recorded_by === "secretary_record" ? "秘书记录的确认" : conf.recorded_by || "秘书记录的确认"),
+      "- 确认时间: " + cell(conf.confirmed_at),
+      "- 已确认阶段: " + cell((conf.confirmed_phases || []).join(", ") || "default"),
+      "- 执行者复用策略: " + cell(reuseLabel),
+      "- 配置摘要: " + cell(conf.plan_hash)
+    );
+    if (conf.note) lines.push("- 确认说明: " + cell(conf.note));
+    lines.push(
+      "",
+      "| 身份 | 候选 | Agent | 模型 | 思考等级 | 载体（来源） | 默认技能 |",
+      "| --- | --- | --- | --- | --- | --- | --- |"
+    );
+    for (const [roleName, roleSpec] of Object.entries(conf.approved_schedule.roles)) {
+      if (roleName === "secretary" || !roleSpec?.enabled) continue;
+      const cands = Object.values(roleSpec.candidates || {}).filter((c) => c.enabled);
+      if (cands.length === 0) continue;
+      const skillsText = roleSpec.default_skills?.length ? roleSpec.default_skills.join(", ") : "无";
+      for (const c of cands) {
+        const surfText = c.surface ? `${c.surface}（${c.surface_source || "配置"}）` : "跟随 Orca";
+        const candLabel = roleSpec.default_candidate === c.candidate_id ? `${c.candidate_id} (默认)` : c.candidate_id;
+        lines.push("| " + [
+          roleName,
+          candLabel,
+          c.agent || "未配置",
+          c.model || "CLI 默认",
+          c.effort || "默认",
+          surfText,
+          skillsText
+        ].map(cell).join(" | ") + " |");
+      }
+    }
+  }
+
+  lines.push("", "## 轮次成员记录", "", "| 身份 | 模式 | 显示名 | Agent | 模型 | 思考等级 | 载体 | 会话 ID | 地址 | 状态 |",
     "| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |");
   for (const member of roundParticipants(roster, roundId)) {
     const seat = roster.seats?.[member.seat_id];

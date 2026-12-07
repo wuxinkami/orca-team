@@ -33,6 +33,45 @@
     "dev_phase_issuer_role": "pm",
     "allow_pm_delegation": false
   },
+  "worker_roles": [
+    "frontend",
+    "backend",
+    "designer",
+    "searcher",
+    "reviewer",
+    "merger",
+    "prototype"
+  ],
+  "phases": {
+    "design": {
+      "roles": [
+        "grill",
+        "prototype",
+        "designer",
+        "searcher"
+      ],
+      "requires_phase_confirmation": false
+    },
+    "implementation": {
+      "roles": [
+        "pm",
+        "frontend",
+        "backend",
+        "reviewer",
+        "merger"
+      ],
+      "requires_phase_confirmation": true
+    }
+  },
+  "action_skills": {
+    "handoff.stop": {
+      "recommended_skills": [
+        "handoff"
+      ],
+      "required_skills": [],
+      "verify_mode": "if_installed"
+    }
+  },
   "roles": {
     "secretary": {
       "file": "secretary.md",

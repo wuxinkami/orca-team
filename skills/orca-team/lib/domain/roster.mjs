@@ -5,7 +5,12 @@ import os from "node:os";
 import { OrcaTeamError } from "../errors.mjs";
 import { verifyLaunchReceipt, verifyPositiveStopEvidence, verifyRenameReceipt } from "../orca-cli.mjs";
 import { validateLaunchPreferences } from "../orca/capabilities.mjs";
-import { computeSessionRef, deriveCanonicalPaneKey, inspectTerminalInstance, isTerminalLive, rowBelongsToWorkspace, sessionRefsMatch } from "../workspace.mjs";
+import { computeSessionRef, deriveCanonicalPaneKey, inspectTerminalInstance, isTerminalLive, mailAddressMatchesRecord, rowBelongsToWorkspace, sessionRefsMatch } from "../workspace.mjs";
+import { parsePacket } from "../protocol/packet.mjs";
+import { parseStructuredReply } from "../protocol/receipt.mjs";
+import { readImmutablePacketSnapshot } from "../protocol/snapshots.mjs";
+import { requiredSkillsForVerification } from "../protocol/skills.mjs";
+import { assertKickoffApprovedForLaunch, getPackKickoffConfirmation, reloadDiskEffectiveIfApplicable } from "./kickoff.mjs";
 import {
   acquireLaunchLock,
   acquireWorkspaceLock,
@@ -573,6 +578,7 @@ export async function spawnMember({
   preAllocatedPacketId = null,
   retryLaunch = null,
   pack = null,
+  effective = null,
   promptBuilder = null,
   seatTier = null,
   autoTier = false,
@@ -635,6 +641,22 @@ export async function spawnMember({
       canonicalRole = canonicalSeatRole(role, effectivePack, roster);
       if (canonicalRole === "secretary") {
         throw new OrcaTeamError("ERR_CANNOT_SPAWN_SECOND_SECRETARY", "Use secretary transfer or takeover to replace the secretary.");
+      }
+      if (!recoveredOp) {
+        const lockEffective = reloadDiskEffectiveIfApplicable({
+          effective,
+          homeDir,
+          workspaceRoot: workspace?.workspaceRoot || null,
+          packId: effectivePack.pack_id
+        });
+        assertKickoffApprovedForLaunch({
+          roster,
+          pack: effectivePack,
+          role: canonicalRole,
+          candidate,
+          requestedSurface,
+          effective: lockEffective
+        });
       }
       assertSinglePmReservation({ roster, pending, role: canonicalRole, pack: effectivePack, retryOpId: recoveredOp?.op_id });
       effectiveTaskId = recoveredOp?.task_id ?? taskId;
@@ -843,6 +865,7 @@ export async function spawnMember({
       pack_id: packId,
       round_id: roundId,
       started_at: new Date().toISOString(),
+      requested_surface: requestedSurface || "auto",
       surface,
       address: verified.address,
       terminal_handle: surface === "terminal" ? verified.handle : null,
@@ -856,6 +879,9 @@ export async function spawnMember({
       tab_id: termInfo?.tabId || null,
       leaf_id: termInfo?.leafId || null,
       orca_session_id: termInfo?.orcaSessionId || verified.sessionId || null,
+      host_id: termInfo?.hostId || workspace?.hostId || null,
+      work_epoch: 0,
+      fresh_worker_per_task: Boolean(getPackKickoffConfirmation(roster, packId)?.fresh_worker_per_task),
       operation_id: launchOperationId,
       session_ref: sessionRef,
       status: promptFailed ? "unverified" : "active",
@@ -893,12 +919,205 @@ export async function spawnMember({
   }
 }
 
+export function beginForwardedTask({
+  runtimeDir,
+  caller,
+  memberId,
+  subject = "用户任务",
+  taskId = null,
+  lockOptions = {}
+} = {}) {
+  const lock = acquireWorkspaceLock(runtimeDir, lockOptions);
+  try {
+    assertRuntimeConsistent(runtimeDir);
+    const roster = readRoster(runtimeDir);
+    assertOnDutySecretary(roster, caller);
+    const member = roster.members?.[memberId];
+    if (!member || member.status !== "active") {
+      throw new OrcaTeamError(
+        "ERR_RECIPIENT_NOT_ACTIVE",
+        `Member "${memberId}" is not active and cannot accept a forwarded task.`,
+        { memberId, status: member?.status || "missing" }
+      );
+    }
+    const forwardId = makeId("fwd");
+    const now = new Date().toISOString();
+    member.work_epoch = (member.work_epoch || 0) + 1;
+    member.forwarded_tasks = Array.isArray(member.forwarded_tasks) ? member.forwarded_tasks : [];
+    member.forwarded_tasks.push({
+      forward_id: forwardId,
+      subject: String(subject || "用户任务"),
+      task_id: taskId || null,
+      status: "in_flight",
+      msg_id: null,
+      started_at: now,
+      updated_at: now
+    });
+    atomicWriteJson(getRosterPath(runtimeDir), roster);
+    return { forward_id: forwardId };
+  } finally {
+    lock.release();
+  }
+}
+
+export function finishForwardedTask({
+  runtimeDir,
+  memberId,
+  forwardId,
+  status,
+  msgId = null,
+  errorCode = null,
+  lockOptions = {}
+} = {}) {
+  const lock = acquireWorkspaceLock(runtimeDir, lockOptions);
+  try {
+    const roster = readRoster(runtimeDir);
+    const member = roster?.members?.[memberId];
+    if (!member || !Array.isArray(member.forwarded_tasks)) return null;
+    const entry = member.forwarded_tasks.find((t) => t.forward_id === forwardId);
+    if (!entry) return null;
+    entry.status = status;
+    if (msgId) entry.msg_id = msgId;
+    if (errorCode) entry.error_code = errorCode;
+    entry.updated_at = new Date().toISOString();
+    atomicWriteJson(getRosterPath(runtimeDir), roster);
+    return entry;
+  } finally {
+    lock.release();
+  }
+}
+
+function verifyChatStopMessage({ runtimeDir, roster, sec, target, stopMsgId, verifiedStopMessage, retireRequestId = null }) {
+  if (!stopMsgId || !verifiedStopMessage) {
+    throw new OrcaTeamError(
+      "ERR_NO_CHAT_CLOSE",
+      `Member "${target.member_id}" runs on surface "chat"; Orca has no public chat close command. Collect a short stop-write reply from this chat member and pass --stop-msg-id to logically retire it.`,
+      { memberId: target.member_id, surface: target.surface, requiresStopMsgId: true }
+    );
+  }
+  if (verifiedStopMessage.id && verifiedStopMessage.id !== stopMsgId) {
+    throw new OrcaTeamError("ERR_EVIDENCE_MISMATCH", "stopMsgId does not match verifiedStopMessage.id.");
+  }
+  if (!mailAddressMatchesRecord(verifiedStopMessage.from, target)) {
+    throw new OrcaTeamError(
+      "ERR_STOP_SENDER_MISMATCH",
+      `Stop reply "${stopMsgId}" came from "${verifiedStopMessage.from}", not chat member "${target.address}".`,
+      { memberId: target.member_id, stopMsgId, from: verifiedStopMessage.from, expected: target.address }
+    );
+  }
+  if (!mailAddressMatchesRecord(verifiedStopMessage.to, sec)) {
+    throw new OrcaTeamError(
+      "ERR_STOP_RECIPIENT_MISMATCH",
+      `Stop reply "${stopMsgId}" was addressed to "${verifiedStopMessage.to || "missing"}", not on-duty secretary "${sec.address}".`,
+      { memberId: target.member_id, stopMsgId, to: verifiedStopMessage.to || null, expected: sec.address }
+    );
+  }
+  if (roster.consumed_stop_msg_ids?.[stopMsgId]) {
+    throw new OrcaTeamError(
+      "ERR_STOP_RECEIPT_REPLAYED",
+      `Stop reply "${stopMsgId}" was already consumed for an earlier retirement; collect a fresh stop-write confirmation for "${target.member_id}".`,
+      { memberId: target.member_id, stopMsgId }
+    );
+  }
+  const { fields } = parseStructuredReply(verifiedStopMessage.body || "", { strictDuplicates: true });
+  if (fields.phase === "blocked" || fields.writes_frozen === "false" || fields.writes_stopped === "false" || fields.detached_writers_stopped === "false") {
+    throw new OrcaTeamError(
+      "ERR_STOP_CONFIRMATION_MISSING",
+      `Stop reply "${stopMsgId}" reports blocked status, ongoing writes, or active detached writers; refusing to retire "${target.member_id}".`,
+      { memberId: target.member_id, stopMsgId }
+    );
+  }
+  const writesStopped = fields.writes_frozen === "true" || fields.writes_stopped === "true";
+  const detachedStopped = fields.detached_writers_stopped === "true";
+  if (!writesStopped || !detachedStopped) {
+    throw new OrcaTeamError(
+      "ERR_STOP_CONFIRMATION_MISSING",
+      `Stop reply "${stopMsgId}" for chat member "${target.member_id}" must explicitly confirm BOTH writes_frozen: true (or writes_stopped: true) AND detached_writers_stopped: true.`,
+      { memberId: target.member_id, stopMsgId }
+    );
+  }
+
+  // Strictly bind retirement reply to THIS member, current generation, current work_epoch (or explicit retire_request_id),
+  // OR a delivered formal stop/handoff control packet — never an unrelated historical dispatch packet or stale pre-work reply!
+  const expectedEpoch = Number(target.work_epoch || 0);
+  if (retireRequestId && fields.retire_request_id !== retireRequestId) {
+    throw new OrcaTeamError(
+      "ERR_STOP_BINDING_MISSING",
+      `Stop reply "${stopMsgId}" must declare exact "retire_request_id: ${retireRequestId}" (got "${fields.retire_request_id || "missing"}").`,
+      { memberId: target.member_id, stopMsgId, expectedRequestId: retireRequestId, gotRequestId: fields.retire_request_id || null }
+    );
+  }
+  const boundMember = fields.retire_member || null;
+  const boundGenRaw = fields.retire_gen ?? null;
+  const boundEpochRaw = fields.retire_epoch ?? null;
+  let boundByDeliveredStopPacket = false;
+  if (fields.in_reply_to_packet) {
+    const snap = readImmutablePacketSnapshot(runtimeDir, fields.in_reply_to_packet);
+    if (snap) {
+      try {
+        const h = parsePacket(snap.raw_packet).header;
+        const deliv = readPacketDelivery(runtimeDir, fields.in_reply_to_packet);
+        const delivered = Object.values(deliv.stages || {}).some(
+          (st) => st.stage === "dispatch" && (st.status === "sent" || st.status === "delivery_held") && st.msg_id
+        );
+        const isStopControl = h.kind === "handoff" || snap.metadata?.action_id === "retire";
+        if (
+          delivered &&
+          isStopControl &&
+          h.to_member === target.member_id &&
+          (h.to_gen === undefined || Number(h.to_gen) === Number(target.gen))
+        ) {
+          boundByDeliveredStopPacket = true;
+        }
+      } catch {
+        boundByDeliveredStopPacket = false;
+      }
+    }
+  }
+  const epochOk = expectedEpoch === 0
+    ? (boundEpochRaw === null || Number(boundEpochRaw) === 0)
+    : (boundEpochRaw !== null && Number(boundEpochRaw) === expectedEpoch);
+  const boundByFields =
+    boundMember === target.member_id &&
+    (boundGenRaw === null || Number(boundGenRaw) === Number(target.gen)) &&
+    epochOk;
+  if (!boundByFields && !boundByDeliveredStopPacket) {
+    throw new OrcaTeamError(
+      "ERR_STOP_BINDING_MISSING",
+      `Stop reply "${stopMsgId}" must bind this retirement request by declaring "retire_member: ${target.member_id}"` +
+        (expectedEpoch > 0 ? ` and "retire_epoch: ${expectedEpoch}"` : "") +
+        ` (with matching retire_gen), or replying to a delivered formal stop/handoff control packet targeting this member.`,
+      {
+        memberId: target.member_id,
+        gen: target.gen,
+        expectedEpoch,
+        stopMsgId,
+        gotMember: boundMember,
+        gotGen: boundGenRaw,
+        gotEpoch: boundEpochRaw
+      }
+    );
+  }
+  if (boundGenRaw !== null && Number(boundGenRaw) !== Number(target.gen)) {
+    throw new OrcaTeamError(
+      "ERR_STOP_BINDING_MISSING",
+      `Stop reply "${stopMsgId}" declares retire_gen ${boundGenRaw}, not current generation ${target.gen} for "${target.member_id}".`,
+      { memberId: target.member_id, gen: target.gen, stopMsgId, gotGen: boundGenRaw }
+    );
+  }
+  return fields;
+}
+
 export async function closeMember({
   runtimeDir,
   orcaClient,
   workspace = null,
   caller,
   memberId,
+  stopMsgId = null,
+  verifiedStopMessage = null,
+  retireRequestId = null,
+  standbyCheck = null,
   independentLiveness = null,
   homeDir = null, sessionDir = null,
   lockOptions = {}
@@ -907,6 +1126,8 @@ export async function closeMember({
   let prevStatus;
   let opId;
   let secAddress;
+  let discardedReadonlyPackets = [];
+  let discardedForwardedIds = [];
   {
     const lock = acquireWorkspaceLock(runtimeDir, lockOptions);
     try {
@@ -949,39 +1170,111 @@ export async function closeMember({
           { memberId, status: target.status }
         );
       }
-      if (target.surface !== "terminal") {
-        throw new OrcaTeamError(
-          "ERR_NO_CHAT_CLOSE",
-          `Member "${memberId}" runs on surface "${target.surface}"; Orca has no public chat close command.`,
-          { memberId, surface: target.surface }
-        );
-      }
       if (target.address === secAddress) {
-        throw new OrcaTeamError("ERR_CANNOT_CLOSE_SECRETARY", "Refusing to close the active secretary terminal handle.");
+        throw new OrcaTeamError("ERR_CANNOT_CLOSE_SECRETARY", "Refusing to close the active secretary session.");
       }
-      // Refuse closing a member that still holds active or handoff_locked write claims!
+      // Refuse closing a member that still holds OR issued active/handoff_locked write claims!
       const claimsDoc = readWriteClaims(runtimeDir);
       const heldClaims = Object.values(claimsDoc.claims || {}).filter(
-        (c) => (c.status === "active" || c.status === "handoff_locked") && c.recipient_member_id === memberId
+        (c) =>
+          (c.status === "active" || c.status === "handoff_locked") &&
+          (c.recipient_member_id === memberId ||
+            c.issued_by_member_id === memberId ||
+            (target.seat_id && c.issued_by_seat_id === target.seat_id))
       );
       if (heldClaims.length > 0) {
         throw new OrcaTeamError(
           "ERR_MEMBER_HAS_ACTIVE_CLAIMS",
-          `Member "${memberId}" still holds ${heldClaims.length} unfinished write claim(s) [${heldClaims.map((c) => c.packet_id).join(", ")}]; release or hand off before closing.`,
+          `Member "${memberId}" still holds or issued ${heldClaims.length} unfinished write claim(s) [${heldClaims.map((c) => c.packet_id).join(", ")}]; release or hand off before closing.`,
           { memberId, heldClaimIds: heldClaims.map((c) => c.packet_id) }
         );
       }
-      // Refuse closing a member while an outbound mail delivery targeting this member/seat is in-flight!
+      // Refuse closing a member while an outbound mail delivery, unknown formal mail, or uncertain forwarded task is unsettled!
       const inFlightMail = hasInFlightMailForTarget(runtimeDir, {
         seatId: target.seat_id || null,
         memberId,
         address: target.address
       });
-      if (inFlightMail.length > 0) {
+      const uncertainPackets = findUncertainDeliveriesForMember(runtimeDir, target);
+      const uncertainForwards = (target.forwarded_tasks || []).filter((t) => t.status === "in_flight" || t.status === "unknown");
+      if (inFlightMail.length > 0 || uncertainPackets.length > 0 || uncertainForwards.length > 0) {
         throw new OrcaTeamError(
           "ERR_MEMBER_MAIL_IN_FLIGHT",
-          `Member "${memberId}" has ${inFlightMail.length} in-flight outbound mail delivery(s); wait for delivery to settle before closing.`,
-          { memberId, inFlightOps: inFlightMail.map((o) => o.op_id) }
+          `Member "${memberId}" has in-flight or uncertain outbound delivery(s); never treat uncertain delivery as idle.`,
+          {
+            memberId,
+            inFlightOps: inFlightMail.map((o) => o.op_id),
+            uncertainPacketIds: uncertainPackets,
+            uncertainForwardIds: uncertainForwards.map((t) => t.forward_id)
+          }
+        );
+      }
+      if (standbyCheck?.requireStandby) {
+        const unfinishedDispatches = findUnfinishedDispatchesForMember(runtimeDir, target);
+        const activeForwards = (target.forwarded_tasks || []).filter((t) => t.status === "delivered" || t.status === "held");
+        if ((unfinishedDispatches.length > 0 || activeForwards.length > 0) && !standbyCheck.discardReadonly) {
+          throw new OrcaTeamError(
+            "ERR_MEMBER_ACTIVE_TASK",
+            `Member "${memberId}" already received active task(s) or unfinished read-only dispatch(es); complete, hand off, or pass --discard-readonly to explicitly cancel.`,
+            {
+              memberId,
+              packetIds: unfinishedDispatches,
+              forwardedTaskIds: activeForwards.map((t) => t.forward_id)
+            }
+          );
+        }
+        if (standbyCheck.discardReadonly && (unfinishedDispatches.length > 0 || activeForwards.length > 0)) {
+          const cancelledAt = new Date().toISOString();
+          for (const fwd of activeForwards) {
+            fwd.status = "cancelled_by_reset";
+            fwd.cancelled_at = cancelledAt;
+            fwd.cancelled_by = sec.member_id;
+            fwd.cancel_reason = standbyCheck.reason || "kickoff_reset";
+          }
+          discardedReadonlyPackets = unfinishedDispatches;
+          discardedForwardedIds = activeForwards.map((t) => t.forward_id);
+          target.discarded_tasks_audit = Array.isArray(target.discarded_tasks_audit) ? target.discarded_tasks_audit : [];
+          target.discarded_tasks_audit.push({
+            at: cancelledAt,
+            by_member_id: sec.member_id,
+            reason: standbyCheck.reason || "kickoff_reset",
+            discarded_readonly_packets: discardedReadonlyPackets,
+            discarded_forwarded_task_ids: discardedForwardedIds
+          });
+        }
+      }
+      if (target.surface === "chat") {
+        verifyChatStopMessage({ runtimeDir, roster, sec, target, stopMsgId, verifiedStopMessage, retireRequestId });
+        const retiredAt = new Date().toISOString();
+        target.status = "retired";
+        target.retired_at = retiredAt;
+        target.retirement_kind = "chat_logical_retired";
+        target.chat_window_still_open = true;
+        target.stop_msg_id = stopMsgId;
+        target.exit_evidence = null;
+        roster.consumed_stop_msg_ids = roster.consumed_stop_msg_ids || {};
+        roster.consumed_stop_msg_ids[stopMsgId] = {
+          member_id: target.member_id,
+          gen: target.gen,
+          retired_at: retiredAt
+        };
+        if (seat && seat.current_member_id === memberId) {
+          seat.current_member_id = null;
+        }
+        const logRes = saveRosterWithSessionLogs({ runtimeDir, roster, homeDir, sessionDir, roundIds: [target.round_id] });
+        return withSessionLogWarning({
+          member: target,
+          retirement_kind: "chat_logical_retired",
+          chat_window_still_open: true,
+          exit_evidence: null,
+          note: "已退役，聊天窗仍开（Orca 无 chat close 命令，可按需手动关闭窗口；名册已撤销团队身份且不可再派工）。"
+        }, logRes);
+      }
+      if (target.surface !== "terminal") {
+        throw new OrcaTeamError(
+          "ERR_NO_CHAT_CLOSE",
+          `Member "${memberId}" runs on unsupported surface "${target.surface}".`,
+          { memberId, surface: target.surface }
         );
       }
       // Reserve exclusive "closing" status INSIDE the lock BEFORE calling host so dispatch/claims/handoff/close are mutually exclusive!
@@ -1105,7 +1398,15 @@ export async function closeMember({
         withSessionLogWarning({ memberId, evidence }, logRes)
       );
     }
-    return withSessionLogWarning({ member: liveTarget, exit_evidence: evidence }, logRes);
+    return withSessionLogWarning(
+      {
+        member: liveTarget,
+        exit_evidence: evidence,
+        ...(discardedReadonlyPackets.length ? { discarded_readonly_packets: discardedReadonlyPackets } : {}),
+        ...(discardedForwardedIds.length ? { discarded_forwarded_task_ids: discardedForwardedIds } : {})
+      },
+      logRes
+    );
   } finally {
     lock.release();
   }
@@ -1143,11 +1444,13 @@ export async function listRoster({
     for (const t of terminals) {
       if (!rowBelongsToWorkspace(t, workspace)) continue;
       const tPaneKey = deriveCanonicalPaneKey(t);
+      const tRecordedPaneKey = typeof t.recordedPaneKey === "string" && t.recordedPaneKey.trim() ? t.recordedPaneKey.trim() : null;
       const corrAgent = agents.find((a) => {
         const aKind = a.kind || a.surface || null;
         if (aKind === "chat") return false;
         const aPaneKey = deriveCanonicalPaneKey(a);
         if (tPaneKey && aPaneKey && aPaneKey === tPaneKey) return true;
+        if (tRecordedPaneKey && aPaneKey && aPaneKey === tRecordedPaneKey) return true;
         if (t.tabId && t.leafId && a.tabId === t.tabId && a.leafId === t.leafId) return true;
         if (a.terminalHandle && a.terminalHandle === t.handle) return true;
         return false;
@@ -1160,7 +1463,7 @@ export async function listRoster({
         handle: t.handle,
         ptyId: t.ptyId || null,
         incarnationId: t.incarnationId || null,
-        paneKey: tPaneKey || deriveCanonicalPaneKey(corrAgent) || null,
+        paneKey: tRecordedPaneKey || tPaneKey || deriveCanonicalPaneKey(corrAgent) || null,
         tabId: t.tabId || corrAgent?.tabId || null,
         leafId: t.leafId || corrAgent?.leafId || null,
         orcaSessionId: liveOrcaSess
@@ -1568,4 +1871,262 @@ export async function reconcileRoster({
   } finally {
     lock.release();
   }
+}
+
+function findUncertainDeliveriesForMember(runtimeDir, member) {
+  const packetsDir = path.join(runtimeDir, "packets");
+  if (!fs.existsSync(packetsDir)) return [];
+  const uncertain = [];
+  for (const name of fs.readdirSync(packetsDir)) {
+    if (!name.endsWith(".json")) continue;
+    const pid = name.slice(0, -5);
+    const snap = readImmutablePacketSnapshot(runtimeDir, pid);
+    if (!snap) continue;
+    let parsed;
+    try {
+      parsed = parsePacket(snap.raw_packet);
+    } catch {
+      continue;
+    }
+    const h = parsed.header;
+    if (!["dispatch", "review", "handoff", "skill_check"].includes(h.kind)) continue;
+    const targetsMember = h.to_member === member.member_id || (!h.to_member && h.to_address === member.address);
+    if (!targetsMember) continue;
+    const deliv = readPacketDelivery(runtimeDir, pid);
+    const stages = Object.values(deliv.stages || {});
+    if (stages.some((st) => st.stage === "dispatch" && (st.status === "in_flight" || st.status === "unknown"))) {
+      uncertain.push(pid);
+    }
+  }
+  return uncertain;
+}
+
+function findUnfinishedDispatchesForMember(runtimeDir, member) {
+  const packetsDir = path.join(runtimeDir, "packets");
+  if (!fs.existsSync(packetsDir)) return [];
+  const active = [];
+  const completedStageKey = `completed:member:${member.member_id}:g${member.gen ?? 1}`;
+  for (const name of fs.readdirSync(packetsDir)) {
+    if (!name.endsWith(".json")) continue;
+    const pid = name.slice(0, -5);
+    const snap = readImmutablePacketSnapshot(runtimeDir, pid);
+    if (!snap) continue;
+    let parsed;
+    try {
+      parsed = parsePacket(snap.raw_packet);
+    } catch {
+      continue;
+    }
+    const h = parsed.header;
+    if (!["dispatch", "review"].includes(h.kind)) continue;
+    const targetsMember = h.to_member === member.member_id || (!h.to_member && h.to_address === member.address);
+    if (!targetsMember) continue;
+    const deliv = readPacketDelivery(runtimeDir, pid);
+    const stages = Object.values(deliv.stages || {});
+    // Only confirmed delivered dispatches belong in discardable read-only tasks; in_flight/unknown are blocked separately!
+    const wasDelivered = stages.some((st) => st.stage === "dispatch" && (st.status === "sent" || st.status === "delivery_held"));
+    if (!wasDelivered) continue;
+    const compStage = deliv.stages?.[completedStageKey];
+    const hasCompletedReceipt = Boolean(compStage?.msg_id || deliv.accepted_receipts?.completed);
+    const reqSkills = requiredSkillsForVerification(snap?.metadata?.skill_entries || []);
+    const skillEvidenceOk = reqSkills.length === 0 || compStage?.meta?.skill_evidence_verified === true;
+    const isCompleted = hasCompletedReceipt && skillEvidenceOk;
+    if (!isCompleted) active.push(pid);
+  }
+  return active;
+}
+
+export async function resetWorkspaceRoster({
+  runtimeDir,
+  orcaClient,
+  workspace,
+  caller,
+  seatIds = [],
+  roundId = null,
+  discardReadonly = false,
+  reason = "kickoff_reset",
+  homeDir = null,
+  sessionDir = null,
+  lockOptions = {}
+} = {}) {
+  let targetRoundId;
+  let candidateMembers = [];
+  let claimsDoc;
+  {
+    const lock = acquireWorkspaceLock(runtimeDir, lockOptions);
+    try {
+      assertRuntimeConsistent(runtimeDir);
+      const roster = readRoster(runtimeDir);
+      const sec = assertOnDutySecretary(roster, caller);
+      targetRoundId = roundId || roster.active_round_id || null;
+      claimsDoc = readWriteClaims(runtimeDir);
+      const seatFilter = seatIds.length > 0 ? new Set(seatIds) : null;
+
+      for (const seat of Object.values(roster.seats || {})) {
+        if (seatFilter && !seatFilter.has(seat.seat_id)) continue;
+        const member = seat.current_member_id ? roster.members?.[seat.current_member_id] : null;
+        if (!member || !member.managed) continue;
+        if (member.member_id === sec.member_id) continue;
+        if (targetRoundId && member.round_id && member.round_id !== targetRoundId) continue;
+        if (!["active", "unverified", "pending_handoff"].includes(member.status)) continue;
+        candidateMembers.push({ seat: structuredClone(seat), member: structuredClone(member) });
+      }
+    } finally {
+      lock.release();
+    }
+  }
+
+  const results = [];
+  for (const { seat, member } of candidateMembers) {
+    try {
+      // Perform all standby/claim/in-flight/forwarded-task checks AND close reservation atomically inside closeMember's lock!
+      const closed = await closeMember({
+        runtimeDir,
+        orcaClient,
+        workspace,
+        caller,
+        memberId: member.member_id,
+        standbyCheck: {
+          requireStandby: true,
+          discardReadonly: Boolean(discardReadonly),
+          reason
+        },
+        homeDir,
+        sessionDir,
+        lockOptions
+      });
+      results.push({
+        seat_id: seat.seat_id,
+        member_id: member.member_id,
+        role: member.role,
+        surface: member.surface,
+        outcome: "retired",
+        discarded_readonly_packets: closed.discarded_readonly_packets || [],
+        discarded_forwarded_task_ids: closed.discarded_forwarded_task_ids || [],
+        exit_evidence: closed.exit_evidence
+      });
+    } catch (err) {
+      if (err.code === "ERR_HANDOFF_IN_PROGRESS") {
+        results.push({
+          seat_id: seat.seat_id,
+          member_id: member.member_id,
+          role: member.role,
+          surface: member.surface,
+          outcome: "blocked_by_handoff",
+          detail: err.message
+        });
+      } else if (err.code === "ERR_MEMBER_HAS_ACTIVE_CLAIMS") {
+        results.push({
+          seat_id: seat.seat_id,
+          member_id: member.member_id,
+          role: member.role,
+          surface: member.surface,
+          outcome: "blocked_by_claims",
+          claim_ids: err.details?.heldClaimIds || [],
+          detail: err.message
+        });
+      } else if (err.code === "ERR_MEMBER_MAIL_IN_FLIGHT") {
+        results.push({
+          seat_id: seat.seat_id,
+          member_id: member.member_id,
+          role: member.role,
+          surface: member.surface,
+          outcome: "blocked_by_in_flight_mail",
+          in_flight_ops: err.details?.inFlightOps || [],
+          uncertain_forward_ids: err.details?.uncertainForwardIds || [],
+          detail: err.message
+        });
+      } else if (err.code === "ERR_MEMBER_ACTIVE_TASK") {
+        results.push({
+          seat_id: seat.seat_id,
+          member_id: member.member_id,
+          role: member.role,
+          surface: member.surface,
+          outcome: "blocked_by_active_task",
+          packet_ids: err.details?.packetIds || [],
+          forwarded_task_ids: err.details?.forwardedTaskIds || [],
+          detail: err.message
+        });
+      } else if (err.code === "ERR_NO_CHAT_CLOSE") {
+        results.push({
+          seat_id: seat.seat_id,
+          member_id: member.member_id,
+          role: member.role,
+          surface: "chat",
+          outcome: "requires_stop_reply",
+          detail: `Chat member "${member.member_id}" requires a bound stop-write reply and "member close --member ${member.member_id} --stop-msg-id <msg>" to logically retire.`
+        });
+      } else {
+        results.push({
+          seat_id: seat.seat_id,
+          member_id: member.member_id,
+          role: member.role,
+          surface: member.surface,
+          outcome: "close_failed",
+          code: err.code || "ERR_CLOSE_FAILED",
+          detail: err.message
+        });
+      }
+    }
+  }
+
+  // Invalidate kickoff confirmations so opening NEW members requires a fresh confirmed table,
+  // while preserving surviving active members' effective fresh_worker_per_task policies!
+  let logRes = null;
+  let invalidatedConfirmationId = null;
+  {
+    const lock = acquireWorkspaceLock(runtimeDir, lockOptions);
+    try {
+      const roster = readRoster(runtimeDir);
+      const sec = assertOnDutySecretary(roster, caller);
+      invalidatedConfirmationId = roster.kickoff_confirmation?.confirmation_id || null;
+
+      // Capture active_worker_policies for any pack that still has surviving non-retired managed members.
+      const survivingPacks = new Set();
+      for (const mem of Object.values(roster.members || {})) {
+        if (!mem.managed || mem.member_id === sec.member_id || mem.status === "retired") continue;
+        const seat = mem.seat_id ? roster.seats?.[mem.seat_id] : null;
+        const pid = seat?.pack_id || mem.pack_id || roster.active_orchestration?.id || "default";
+        survivingPacks.add(pid);
+      }
+      const nextPolicies = {};
+      for (const pid of survivingPacks) {
+        const existingConf = roster.kickoff_confirmations?.[pid] ||
+          (roster.kickoff_confirmation?.pack_id === pid ? roster.kickoff_confirmation : null);
+        const existingPolicy = roster.active_worker_policies?.[pid];
+        if (existingConf) {
+          nextPolicies[pid] = {
+            fresh_worker_per_task: Boolean(existingConf.fresh_worker_per_task),
+            updated_at: existingConf.confirmed_at || new Date().toISOString()
+          };
+        } else if (existingPolicy) {
+          nextPolicies[pid] = existingPolicy;
+        }
+      }
+      roster.active_worker_policies = nextPolicies;
+
+      roster.kickoff_confirmation = null;
+      roster.kickoff_confirmations = {};
+      roster.last_reset = {
+        at: new Date().toISOString(),
+        reason,
+        round_id: targetRoundId,
+        invalidated_confirmation_id: invalidatedConfirmationId
+      };
+      const dirtyRounds = targetRoundId ? [targetRoundId] : [];
+      logRes = saveRosterWithSessionLogs({ runtimeDir, roster, homeDir, sessionDir, roundIds: dirtyRounds });
+    } finally {
+      lock.release();
+    }
+  }
+
+  return withSessionLogWarning({
+    round_id: targetRoundId,
+    reason,
+    invalidated_confirmation_id: invalidatedConfirmationId,
+    kickoff_confirmation_cleared: true,
+    retired_count: results.filter((r) => r.outcome === "retired").length,
+    blocked_count: results.filter((r) => r.outcome !== "retired").length,
+    results
+  }, logRes);
 }
