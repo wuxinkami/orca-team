@@ -1,0 +1,48 @@
+{
+  "name": "orca-team",
+  "version": "1.0.0",
+  "type": "module",
+  "description": "Explicit multi-agent orchestration skills (orca-team & orca-team-setup) built on Orca native CLI and native mail.",
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/wuxinkami/orca-team.git"
+  },
+  "homepage": "https://github.com/wuxinkami/orca-team#readme",
+  "bugs": {
+    "url": "https://github.com/wuxinkami/orca-team/issues"
+  },
+  "keywords": [
+    "agent-skills",
+    "orca",
+    "orca-team",
+    "multi-agent",
+    "orchestration",
+    "codex",
+    "claude-code",
+    "antigravity",
+    "cursor",
+    "opencode"
+  ],
+  "engines": {
+    "node": ">=20.0.0"
+  },
+  "bin": {
+    "orca-team": "bin/cli.mjs"
+  },
+  "files": [
+    "bin/",
+    "lib/",
+    "skills/",
+    "README.md",
+    "LICENSE"
+  ],
+  "scripts": {
+    "check": "node scripts/check.mjs",
+    "pack:check": "node scripts/check-pack.mjs",
+    "test": "node --test test/*.test.mjs"
+  },
+  "dependencies": {
+    "@clack/prompts": "^1.0.0"
+  }
+}

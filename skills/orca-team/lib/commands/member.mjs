@@ -1,0 +1,52 @@
+import fs from "node:fs";
+import { OrcaTeamError } from "../errors.mjs";
+import { openConfiguredMembers } from "./open.mjs";
+import { assignPmTask, closeMember, syncMemberSessionFromHost } from "../roster.mjs";
+import { resolveContext } from "./context.mjs";
+
+export async function memberCommand({ sub, flags, multi, homeDir, context }) {
+  let result;
+  const forMail = sub === "spawn" && (flags["packet-file"] !== undefined || flags.prompt !== undefined);
+  const ctx = context ?? await resolveContext(flags, { homeDir, forMail });
+  if (sub === "spawn") {
+    if (flags["packet-file"] !== undefined && flags.prompt !== undefined) {
+      throw new OrcaTeamError("ERR_INVALID_ARG", "Use --prompt or --packet-file, not both.");
+    }
+    const firstTask = flags["packet-file"] ? fs.readFileSync(flags["packet-file"], "utf8") : flags.prompt;
+    const opened = await openConfiguredMembers({ ctx, homeDir, role: flags.role, requested: flags.candidate ? [flags.candidate] : [],
+      taskId: flags.task, specPath: flags.spec, displayName: flags.name, surface: flags.surface, packId: flags.pack,
+      preAllocatedPacketId: flags["pre-packet-id"], retryLaunch: flags["retry-launch"],
+      seatTier: flags["seat-tier"], designArtifactPaths: multi["design-artifact-path"],
+      forward: firstTask, structured: Boolean(flags["packet-file"] && firstTask?.startsWith("schema: orca-team/packet/v1")) });
+    result = opened.opened[0];
+  } else if (sub === "close") {
+    result = await closeMember({
+      homeDir,
+      runtimeDir: ctx.runtimeDir,
+      orcaClient: ctx.orcaClient,
+      workspace: ctx.workspace,
+      caller: ctx.caller,
+      memberId: flags.member
+    });
+  } else if (sub === "assign-task") {
+    result = assignPmTask({
+      runtimeDir: ctx.runtimeDir,
+      caller: ctx.caller,
+      taskId: flags.task,
+      memberId: flags.member || null,
+      unassign: Boolean(flags.unassign)
+    });
+  } else if (sub === "sync-session") {
+    result = await syncMemberSessionFromHost({
+      homeDir,
+      runtimeDir: ctx.runtimeDir,
+      orcaClient: ctx.orcaClient,
+      workspace: ctx.workspace,
+      caller: ctx.caller,
+      memberId: flags.member
+    });
+  } else {
+    throw new OrcaTeamError("ERR_UNKNOWN_COMMAND", `Unknown member subcommand "${sub}".`);
+  }
+  return result;
+}

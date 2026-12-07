@@ -1,0 +1,138 @@
+{
+  "schema_version": 1,
+  "active_pack": "default",
+  "roles": {
+    "secretary": {
+      "enabled": true,
+      "default_candidate": "claude",
+      "default_skills": [],
+      "candidates": {
+        "claude": {
+          "enabled": true,
+          "agent": "claude"
+        }
+      }
+    },
+    "pm": {
+      "enabled": true,
+      "default_candidate": "codex",
+      "default_skills": [],
+      "candidates": {
+        "codex": {
+          "enabled": true,
+          "agent": "codex"
+        }
+      }
+    },
+    "frontend": {
+      "enabled": true,
+      "default_candidate": "codex",
+      "default_skills": [],
+      "candidates": {
+        "codex": {
+          "enabled": true,
+          "agent": "codex"
+        }
+      }
+    },
+    "backend": {
+      "enabled": true,
+      "default_candidate": "codex",
+      "default_skills": [],
+      "candidates": {
+        "codex": {
+          "enabled": true,
+          "agent": "codex"
+        }
+      }
+    },
+    "reviewer": {
+      "enabled": true,
+      "default_candidate": "codex",
+      "default_review": {
+        "lead": "agy",
+        "participants": [
+          "agy",
+          "codex"
+        ]
+      },
+      "default_skills": [],
+      "candidates": {
+        "codex": {
+          "enabled": true,
+          "agent": "codex"
+        },
+        "agy": {
+          "enabled": true,
+          "agent": "antigravity"
+        }
+      }
+    },
+    "merge": {
+      "enabled": true,
+      "default_candidate": "codex",
+      "default_skills": [],
+      "candidates": {
+        "codex": {
+          "enabled": true,
+          "agent": "codex"
+        }
+      }
+    },
+    "searcher": {
+      "enabled": true,
+      "default_candidate": "codex",
+      "default_skills": [],
+      "candidates": {
+        "codex": {
+          "enabled": true,
+          "agent": "codex"
+        }
+      }
+    },
+    "designer": {
+      "enabled": true,
+      "default_candidate": "agy",
+      "default_skills": [],
+      "candidates": {
+        "agy": {
+          "enabled": true,
+          "agent": "antigravity"
+        }
+      }
+    },
+    "translator": {
+      "enabled": true,
+      "default_candidate": "claude",
+      "default_skills": [],
+      "candidates": {
+        "claude": {
+          "enabled": true,
+          "agent": "claude"
+        }
+      }
+    },
+    "grill": {
+      "enabled": true,
+      "default_candidate": "codex",
+      "default_skills": [],
+      "candidates": {
+        "codex": {
+          "enabled": true,
+          "agent": "codex"
+        }
+      }
+    },
+    "prototype": {
+      "enabled": true,
+      "default_candidate": "codex",
+      "default_skills": [],
+      "candidates": {
+        "codex": {
+          "enabled": true,
+          "agent": "codex"
+        }
+      }
+    }
+  }
+}

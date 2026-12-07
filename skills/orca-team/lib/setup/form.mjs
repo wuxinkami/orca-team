@@ -1,0 +1,296 @@
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import { canonicalRoutingRoles, loadEffectiveConfig, normalizeRoleKey } from "../config/routing.mjs";
+import { resolveActiveOrchestration } from "../config/documents.mjs";
+import { AGENT_CAPABILITIES, normalizeSurface } from "../orca/capabilities.mjs";
+import { listOtherPackExclusiveRoles } from "../packs/registry.mjs";
+
+function surfaceLabel(surface) {
+  return surface ? `\`${surface}\`` : "跟随 Orca";
+}
+
+function formatActivationTag(roleRow) {
+  if (roleRow.role === "secretary") return "当前会话";
+  return roleRow.default_active ? "默认激活" : "按需动态启用";
+}
+
+function renderSetupMarkdownForm({ installedAgents, roles, workspaceRoot, exampleRole }) {
+  const scopeLabel = workspaceRoot ? `项目：\`${workspaceRoot}\`` : "全局配置（`~/.agents/orca-team/`）";
+  const lines = [`### 可填写身份配置表（${scopeLabel}）`, ""];
+
+  if (Array.isArray(installedAgents) && installedAgents.length > 0) {
+    lines.push("**本机已装 Agent 与思考等级（`effort`）范围：**");
+    for (const a of installedAgents) {
+      const modelHint = a.launch_model === "none"
+        ? "不支持启动指定模型"
+        : (a.requires_provider_slash_id ? "模型格式须为 `provider/id`" : "支持指定模型");
+      const effortHint = Array.isArray(a.effort_levels)
+        ? (a.effort_levels.length > 0 ? `effort: \`${a.effort_levels.join(" / ")}\`` : "不支持 `--effort`")
+        : "按模型支持";
+      lines.push(`- \`${a.id}\`${a.default ? "（Orca 默认）" : ""}：${modelHint}；${effortHint}`);
+    }
+    lines.push("");
+  }
+
+  lines.push("只填写要改的岗位。模型留空或填 `default` 表示沿用本机模型；指定思考等级时也要指定模型。载体可填 `chat`、`terminal`（或 `cli`），填 `auto` 则跟随 Orca。", "");
+  lines.push("| 身份 | 默认状态 | Agent | 模型 | 思考等级 | 载体 | 说明 |");
+  lines.push("|---|---|---|---|---|---|---|");
+
+  for (const r of roles) {
+    const label = r.title;
+    const dr = r.default_review || r.default_dual_review;
+    const cands = r.candidates && r.candidates.length > 0
+      ? r.candidates
+      : [{ candidate_id: "-", agent: "-", model: null, effort: null, surface: null }];
+    const multiCand = cands.length > 1;
+    const actTag = formatActivationTag(r);
+    for (const c of cands) {
+      const roleCol = multiCand ? `\`${r.role}\` (\`${c.candidate_id}\`)` : `\`${r.role}\``;
+      const notes = [label];
+      if (r.default_candidate === c.candidate_id && multiCand) notes.push("单审默认");
+      if (dr && dr.lead === c.candidate_id) notes.push(`联合审查主审（组合: ${dr.participants.join(" + ")}）`);
+      else if (dr && dr.participants.includes(c.candidate_id)) notes.push("联合审查成员");
+      lines.push(
+        `| ${roleCol} | ${actTag} | \`${c.agent}\` | ${c.model ? `\`${c.model}\`` : "CLI 默认"} | ${c.effort ? `\`${c.effort}\`` : "默认"} | ${surfaceLabel(c.surface)} | ${notes.join("；")} |`
+      );
+    }
+  }
+
+  lines.push(
+    "",
+    "**快捷填写示例**（岗位：Agent / 模型 / 思考等级 / 可选载体）：",
+    "```text",
+    `${exampleRole}: codex / default / default / chat`,
+    "```"
+  );
+  return lines.join("\n");
+}
+
+export async function setupForm({
+  skillRoot = null,
+  homeDir = os.homedir(),
+  workspaceRoot = null,
+  orcaClient = null,
+  packId = null,
+  roles = []
+} = {}) {
+  let installedAgents = null;
+  let installedAgentsError = null;
+  if (orcaClient) {
+    try {
+      const inst = await orcaClient.agentInstalled({ allowErrorEnvelope: true });
+      if (inst?.ok === true) {
+        installedAgents = (inst.result?.agents || []).map((item) => {
+          const id = typeof item === "string" ? item : item.id;
+          const cap = AGENT_CAPABILITIES[id] || null;
+          return {
+            id,
+            name: typeof item === "string" ? id : (item.name || id),
+            default: Boolean(typeof item === "object" && item.default),
+            known_official_id: Boolean(cap),
+            launch_model: cap?.launchModel || "unknown",
+            effort_levels: cap ? cap.effortLevels : null,
+            requires_provider_slash_id: Boolean(cap?.requiresProviderSlashId),
+            native_chat: cap?.nativeChat ?? null
+          };
+        });
+      } else {
+        installedAgentsError = inst?.error || { code: "ERR_AGENT_INSTALLED_FAILED", message: "agent installed returned ok:false" };
+      }
+    } catch (err) {
+      installedAgentsError = { code: err.code || "ERR_AGENT_INSTALLED_FAILED", message: err.message };
+    }
+  }
+
+  const effective = loadEffectiveConfig({ homeDir, workspaceRoot, skillRoot, packId, allowUninitialized: true });
+  let sourceRoles = effective.roles || {};
+  let usedTemplateFallback = false;
+  if (Object.keys(sourceRoles).length === 0 && skillRoot) {
+    const tplPath = path.join(skillRoot, "templates", "routing.example.json");
+    if (fs.existsSync(tplPath)) {
+      const tpl = JSON.parse(fs.readFileSync(tplPath, "utf8"));
+      sourceRoles = Object.fromEntries(
+        Object.entries(tpl.roles || {}).map(([rk, rv]) => [rk, { ...rv, source: "template_default" }])
+      );
+      usedTemplateFallback = true;
+    }
+  }
+
+  const pack = effective.pack;
+  const filterSet = new Set(
+    (Array.isArray(roles) ? roles : [])
+      .flatMap((r) => String(r).split(","))
+      .map((r) => r.trim())
+      .filter(Boolean)
+      .map((r) => normalizeRoleKey(r, pack))
+  );
+
+  const roleRows = [];
+  const excluded = listOtherPackExclusiveRoles(pack, { skillRoot });
+  const roleChoices = {
+    ...Object.fromEntries(Object.keys(pack.roles).map(name => [name, { source: "unconfigured" }])),
+    ...canonicalRoutingRoles(sourceRoles, pack)
+  };
+  for (const [roleName, roleCfg] of Object.entries(roleChoices)) {
+    if (excluded.has(roleName)) continue;
+    if (filterSet.size > 0 && !filterSet.has(roleName)) continue;
+    const candidates = Object.entries(roleCfg.candidates || {}).map(([cid, c]) => ({
+      candidate_id: cid,
+      enabled: c.enabled !== false,
+      agent: c.agent,
+      model: c.model || null,
+      effort: c.effort || null,
+      surface: normalizeSurface(c.surface)
+    }));
+    const defaultReview = roleCfg.default_review || roleCfg.default_dual_review || null;
+    const defaultActive =
+      roleCfg.default_active !== undefined ? Boolean(roleCfg.default_active) : pack.manifest.default_active_roles.includes(roleName);
+    roleRows.push({
+      role: roleName,
+      title: pack.roles[roleName]?.title || roleName,
+      enabled: roleCfg.enabled !== false,
+      default_active: defaultActive,
+      source: roleCfg.source || (usedTemplateFallback ? "template_default" : "unknown"),
+      default_candidate: roleCfg.default_candidate || null,
+      default_review: defaultReview,
+      default_dual_review: defaultReview,
+      default_skills: roleCfg.default_skills || [],
+      candidates
+    });
+  }
+
+  const markdownForm = renderSetupMarkdownForm({
+    installedAgents,
+    roles: roleRows,
+    workspaceRoot, exampleRole: pack.manifest.user_entry_roles[0]
+  });
+
+  return {
+    scope: workspaceRoot ? "global+workspace" : "global_only",
+    workspace_root: workspaceRoot,
+    active_pack: pack.pack_id,
+    initialized: Boolean(effective.initialized),
+    used_template_fallback: usedTemplateFallback,
+    sources: effective.sources || { global: null, workspace: null },
+    installed_agents: installedAgents,
+    installed_agents_error: installedAgentsError,
+    roles: roleRows,
+    markdown_form: markdownForm,
+    note: "model 为 null 表示沿用该 CLI 本机默认模型；指定 effort 必须同时指定 model。需要查询某一款 Agent 的可选模型时，再按需单次调用 orca-ide agent models --agent <id> --json。"
+  };
+}
+
+export async function buildKickoffPlan({
+  skillRoot = null,
+  homeDir = os.homedir(),
+  workspaceRoot = null,
+  orcaClient = null,
+  liveRoster = null,
+  packId = null,
+  packSource = null,
+  round = null
+} = {}) {
+  const form = await setupForm({ skillRoot, homeDir, workspaceRoot, orcaClient, packId });
+  const effective = loadEffectiveConfig({ homeDir, workspaceRoot, skillRoot, packId, allowUninitialized: true });
+
+  const source = packSource || effective.active_pack_source;
+  let orchestration = { id: effective.active_pack, source: "builtin", summary: "" };
+  try {
+    const resolvedOrch = resolveActiveOrchestration({
+      homeDir,
+      workspaceRoot,
+      skillRoot,
+      id: effective.active_pack,
+      disabledOrchestrations: effective.disabled_orchestrations || []
+    });
+    const firstNonHeading = String(resolvedOrch.content || "")
+      .split(/\r?\n/)
+      .map((l) => l.trim())
+      .find((l) => l && !l.startsWith("#")) || "";
+    orchestration = {
+      id: resolvedOrch.id,
+      source: resolvedOrch.source,
+      sha256: resolvedOrch.sha256,
+      summary: firstNonHeading
+    };
+  } catch {
+    // Allow kickoff plan preview even before orchestration file is initialized
+  }
+
+  const activeByRole = new Map();
+  for (const s of liveRoster?.seats || []) {
+    if (s.current_member?.status === "active") {
+      activeByRole.set(s.role, [...(activeByRole.get(s.role) || []), `${s.display_name || s.seat_id} (${s.current_member.agent})`]);
+    }
+  }
+
+  const activeRoles = [];
+  const onDemandRoles = [];
+  for (const r of form.roles) {
+    if (r.role === "secretary" || !r.enabled) continue;
+    const entry = {
+      ...r,
+      live_seats: activeByRole.get(r.role) || []
+    };
+    if (r.default_active) activeRoles.push(entry);
+    else onDemandRoles.push(entry);
+  }
+
+  const lines = [
+    `### 开工前团队模式与 Agent 工具确认表`,
+    "",
+    `- **工作区**：\`${workspaceRoot || "全局默认"}\``,
+    `- **轮次**：${round ? [round.round_id, round.title].filter(Boolean).join(" / ") : "尚未开始"}`,
+    `- **当前编排模式**：\`${orchestration.id}\`（来源：${source}）${orchestration.summary ? `。${orchestration.summary}` : ""}`,
+    `- **调度秘书**：当前在岗会话（不另开终端）`,
+    "",
+    "**本次默认激活的岗位**",
+    "",
+    "| 身份 | Agent | 模型 | 思考等级 | 载体 | 默认技能 | 当前在线 |",
+    "|---|---|---|---|---|---|---|"
+  ];
+
+  const pushRoleRows = (list) => {
+    for (const r of list) {
+      const cands = r.candidates.length ? r.candidates : [{ candidate_id: null, agent: "未配置", surface: null }];
+      const multi = cands.length > 1;
+      const dr = r.default_review || r.default_dual_review;
+      const skillsText = r.default_skills?.length ? r.default_skills.join(", ") : "无";
+      const liveText = r.live_seats?.length ? r.live_seats.join("; ") : "未启动";
+      for (const c of cands) {
+        let roleCol = multi ? `\`${r.role}\` (\`${c.candidate_id}\`)` : `\`${r.role}\``;
+        if (dr && dr.lead === c.candidate_id) roleCol += " [主审]";
+        lines.push(
+          `| ${roleCol} | \`${c.agent}\` | ${c.model ? `\`${c.model}\`` : "CLI 默认"} | ${c.effort ? `\`${c.effort}\`` : "默认"} | ${surfaceLabel(c.surface)} | ${skillsText} | ${liveText} |`
+        );
+      }
+    }
+  };
+
+  pushRoleRows(activeRoles);
+
+  lines.push(
+    "",
+    "**按需开启的岗位**",
+    "",
+    "| 身份 | Agent | 模型 | 思考等级 | 载体 | 默认技能 | 当前在线 |",
+    "|---|---|---|---|---|---|---|"
+  );
+  pushRoleRows(onDemandRoles);
+
+  lines.push("", "开启已配置的岗位后，秘书只报告开窗和原样转发的实际结果；开窗本身不代表已经派工。");
+
+  return {
+    workspace_root: workspaceRoot,
+    orchestration,
+    round_id: round?.round_id ?? null,
+    active_pack: form.active_pack,
+    active_pack_source: source,
+    installed_agents: form.installed_agents,
+    default_active_roles: activeRoles.map((r) => r.role),
+    active_roles: activeRoles,
+    on_demand_roles: onDemandRoles,
+    markdown_plan: lines.join("\n")
+  };
+}

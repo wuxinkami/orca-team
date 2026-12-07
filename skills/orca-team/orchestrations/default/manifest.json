@@ -1,0 +1,100 @@
+{
+  "schema_version": 1,
+  "pack_id": "default",
+  "title": "通用项目协作",
+  "description": "由 PM 直接对齐需求并协调实施，开发席位按需开启。",
+  "orchestration_file": "orchestration.md",
+  "roles_dir": "roles",
+  "allow_multi_pm": true,
+  "single_pm_scope": null,
+  "user_entry_roles": [
+    "pm"
+  ],
+  "default_active_roles": [
+    "pm"
+  ],
+  "role_aliases": {
+    "merger": "merge"
+  },
+  "claim_policy": {
+    "design_phase_issuer_role": null,
+    "design_phase_requires_lead": true,
+    "design_artifact_allowlist": [
+      "GLOSSARY.md",
+      "GLOSSARY-MAP.md",
+      "docs/",
+      "specs/",
+      "tickets/",
+      "prototypes/",
+      "prototype/",
+      ".scratch/"
+    ],
+    "dev_phase_issuer_role": "pm",
+    "allow_pm_delegation": true
+  },
+  "roles": {
+    "secretary": {
+      "file": "secretary.md",
+      "title": "当值秘书",
+      "headed_only": true,
+      "multi_candidate_lead_mode": false,
+      "user_facing": true
+    },
+    "pm": {
+      "file": "pm.md",
+      "title": "项目经理",
+      "headed_only": true,
+      "multi_candidate_lead_mode": false,
+      "user_facing": true
+    },
+    "frontend": {
+      "file": "frontend.md",
+      "title": "前端开发",
+      "headed_only": true,
+      "multi_candidate_lead_mode": false,
+      "user_facing": false
+    },
+    "backend": {
+      "file": "backend.md",
+      "title": "后端开发",
+      "headed_only": true,
+      "multi_candidate_lead_mode": false,
+      "user_facing": false
+    },
+    "reviewer": {
+      "file": "reviewer.md",
+      "title": "代码审查",
+      "headed_only": true,
+      "multi_candidate_lead_mode": false,
+      "user_facing": false
+    },
+    "merge": {
+      "file": "merge.md",
+      "title": "合并与提交",
+      "headed_only": true,
+      "multi_candidate_lead_mode": false,
+      "user_facing": false
+    },
+    "searcher": {
+      "file": "searcher.md",
+      "title": "只读调研",
+      "headed_only": true,
+      "multi_candidate_lead_mode": false,
+      "user_facing": false
+    },
+    "designer": {
+      "file": "designer.md",
+      "title": "设计",
+      "headed_only": true,
+      "multi_candidate_lead_mode": false,
+      "user_facing": false
+    },
+    "translator": {
+      "file": "translator.md",
+      "title": "翻译转达",
+      "headed_only": true,
+      "multi_candidate_lead_mode": false,
+      "user_facing": true
+    }
+  }
+}

@@ -1,0 +1,11 @@
+node_modules/
+.agents/
+.scratch/
+docs/
+GLOSSARY.md
+GLOSSARY-MAP.md
+*.tgz
+.DS_Store
+Thumbs.db
+coverage/
+npm-debug.log*
