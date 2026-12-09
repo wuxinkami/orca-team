@@ -512,7 +512,11 @@ test("setup works without active secretary, rejects workspace parent-symlink esc
   assert.equal(preInitForm.used_template_fallback, true);
   assert.ok(preInitForm.roles.length >= 9);
   assert.match(preInitForm.markdown_form, /可填写身份配置表/);
-  assert.match(preInitForm.markdown_form, /\| `pm` \|/);
+  assert.match(preInitForm.markdown_form, /\| `pm\(主\)` \|/);
+  assert.match(preInitForm.markdown_form, /\| `reviewer\(主\)` \|/);
+  assert.match(preInitForm.markdown_form, /\| `reviewer\(副\)` \|/);
+  assert.doesNotMatch(preInitForm.markdown_form, /`reviewer` \(`(?:codex|agy)`\)/);
+  assert.match(preInitForm.markdown_form, /最少1主0副，可以多副，主角色接管副角色统一汇总报告/);
   assert.match(preInitForm.markdown_form, /快捷填写示例/);
 
   const preview = setupInit({ skillRoot: SKILL_ROOT, homeDir, scope: "global", apply: false });

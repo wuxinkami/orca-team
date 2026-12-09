@@ -53,6 +53,7 @@
     "secretary": {
       "file": "secretary.md",
       "title": "当值秘书",
+      "summary": "当值秘书：只负责开/关/换代成员窗口与原样转发任务，不读业务源码、不派业务写单",
       "headed_only": true,
       "multi_candidate_lead_mode": false,
       "user_facing": true
@@ -60,6 +61,8 @@
     "pm": {
       "file": "pm.md",
       "title": "项目经理",
+      "summary": "项目经理：对齐需求、拆解方案、签发写单并统筹联调与验收",
+      "primary_deputy_mode": true,
       "headed_only": true,
       "multi_candidate_lead_mode": false,
       "user_facing": true
@@ -67,6 +70,7 @@
     "frontend": {
       "file": "frontend.md",
       "title": "前端开发",
+      "summary": "前端开发：在授权路径内实现界面与交互并完成真实入口验证",
       "headed_only": true,
       "multi_candidate_lead_mode": false,
       "user_facing": false
@@ -74,6 +78,7 @@
     "backend": {
       "file": "backend.md",
       "title": "后端开发",
+      "summary": "后端开发：在授权路径内实现服务逻辑、接口与数据处理并验证",
       "headed_only": true,
       "multi_candidate_lead_mode": false,
       "user_facing": false
@@ -81,6 +86,8 @@
     "reviewer": {
       "file": "reviewer.md",
       "title": "代码审查",
+      "summary": "代码审查：独立核对规格、实现与测试，指出问题位置与实际影响",
+      "primary_deputy_mode": true,
       "headed_only": true,
       "multi_candidate_lead_mode": false,
       "user_facing": false
@@ -88,6 +95,7 @@
     "merge": {
       "file": "merge.md",
       "title": "合并与提交",
+      "summary": "合并与提交：在用户授权后串行核对差异、测试证据并执行合并或提交",
       "headed_only": true,
       "multi_candidate_lead_mode": false,
       "user_facing": false
@@ -95,6 +103,7 @@
     "searcher": {
       "file": "searcher.md",
       "title": "只读调研",
+      "summary": "只读调研：查阅源码、文档或一手资料，返回可核查事实与出处",
       "headed_only": true,
       "multi_candidate_lead_mode": false,
       "user_facing": false
@@ -102,6 +111,7 @@
     "designer": {
       "file": "designer.md",
       "title": "设计",
+      "summary": "设计：结合业务目标与视觉规范产出交互/视觉方案与设计产物",
       "headed_only": true,
       "multi_candidate_lead_mode": false,
       "user_facing": false
@@ -109,6 +119,7 @@
     "translator": {
       "file": "translator.md",
       "title": "翻译转达",
+      "summary": "翻译转达：用户点名后逐字转译指定席位的问题与答复，不替拍板",
       "headed_only": true,
       "multi_candidate_lead_mode": false,
       "user_facing": true

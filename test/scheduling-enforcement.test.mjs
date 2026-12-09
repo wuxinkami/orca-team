@@ -1974,9 +1974,29 @@ test("setup form lists all configurable items (default global scope, per-pack in
   assert.match(md, /`true`（不复用/);
   assert.match(md, /本策略默认审查组合（`default_review`）/);
   assert.match(md, /\| 身份 \| 默认状态 \| Agent \| 模型 \| 思考等级 \| 载体（来源） \| 默认启用 Skill \| 说明 \|/);
-  assert.match(md, /\| `backend` \| 按需动态启用 \|.*\| tdd \|/);
-  assert.match(md, /\| `searcher` \| 已禁用 \|/);
+  assert.match(md, /\| `pm\(主\)` \| 默认激活 \|.*最少1主0副，可以多副，主角色接管副角色统一汇总报告 \|/);
+  assert.match(md, /\| `reviewer\(主\)` \| 按需动态启用 \| `antigravity` \|.*最少1主0副，可以多副，主角色接管副角色统一汇总报告 \|/);
+  assert.match(md, /\| `reviewer\(副\)` \| 按需动态启用 \| `codex` \|.*副角色/);
+  assert.ok(md.indexOf("| `reviewer(主)` |") < md.indexOf("| `reviewer(副)` |"), "reviewer(主) must appear before reviewer(副)");
+  assert.doesNotMatch(md, /reviewer\s*\(`?(?:codex|agy)`?\)/, "candidate IDs must not appear in identity column");
+  assert.match(md, /\| `backend` \| 按需动态启用 \|.*\| tdd \| 后端开发：/);
+  assert.match(md, /\| `searcher` \| 已禁用 \|.*\| 只读调研：/);
   assert.match(md, /最终确认项/);
+
+  // Adding a deputy PM shows pm(主) + pm(副) cleanly without candidate IDs, in BOTH setup form AND kickoff-plan!
+  runCli(["setup", "set-role", "--scope", "global", "--pack", "default", "--role", "pm", "--candidate", "co_claude", "--agent", "claude", "--apply"], baseEnv);
+  const pmDeputyMd = runCli(["setup", "form", "--workspace", wsDir, "--pack", "default"], baseEnv).result.markdown_form;
+  assert.match(pmDeputyMd, /\| `pm\(主\)` \| 默认激活 \| `codex` \|.*最少1主0副，可以多副，主角色接管副角色统一汇总报告 \|/);
+  assert.match(pmDeputyMd, /\| `pm\(副\)` \| 默认激活 \| `claude` \|.*副角色/);
+  assert.doesNotMatch(pmDeputyMd, /pm\s*\(`?(?:codex|co_claude)`?\)/);
+
+  const kickoffMd = runCli(["roster", "kickoff-plan", "--workspace", wsDir, "--pack", "default"], baseEnv).result.markdown_plan;
+  assert.match(kickoffMd, /\| 身份 \| Agent \| 模型 \| 思考等级 \| 载体（来源） \| 默认启用 Skill \| 当前在线 \| 说明 \|/);
+  assert.match(kickoffMd, /\| `pm\(主\)` \| `codex` \|.*最少1主0副，可以多副，主角色接管副角色统一汇总报告 \|/);
+  assert.match(kickoffMd, /\| `pm\(副\)` \| `claude` \|.*副角色/);
+  assert.match(kickoffMd, /\| `reviewer\(主\)` \| `antigravity` \|.*最少1主0副，可以多副，主角色接管副角色统一汇总报告 \|/);
+  assert.match(kickoffMd, /\| `reviewer\(副\)` \| `codex` \|.*副角色/);
+  assert.doesNotMatch(kickoffMd, /reviewer\s*\(`?(?:codex|agy)`?\)/);
 });
 
 test("all orca-team config and runtime files stay strictly under .agents/orca-team/ and deleting it cleanly resets everything", (t) => {

@@ -14,6 +14,7 @@ const policyKeys = [
   "dev_phase_issuer_role", "allow_pm_delegation"
 ];
 const roleKeys = ["file", "title", "headed_only", "multi_candidate_lead_mode", "user_facing"];
+const optionalRoleKeys = ["summary", "primary_deputy_mode"];
 const reservedNames = new Set([
   "__proto__", "constructor", "argv", "args", "env", "environment", "host", "shell",
   "command", "cmd", "bin", "executable", "sandbox", "permissions", "approval", "approvals",
@@ -87,12 +88,14 @@ export function validatePackManifest(manifest, expectedId = manifest?.pack_id) {
   for (const [name, role] of Object.entries(manifest.roles)) {
     const field = `roles.${name}`;
     check(isRoleName(name), field, "invalid role name");
-    record(role, field, roleKeys);
+    record(role, field, roleKeys, optionalRoleKeys);
     check(role.file === `${name}.md`, `${field}.file`, "expected the role's Markdown basename");
     textField(role.title, `${field}.title`);
     check(role.headed_only === true, `${field}.headed_only`, "a visible member is required");
     bool(role.multi_candidate_lead_mode, `${field}.multi_candidate_lead_mode`);
     bool(role.user_facing, `${field}.user_facing`);
+    if (role.summary !== undefined) textField(role.summary, `${field}.summary`);
+    if (role.primary_deputy_mode !== undefined) bool(role.primary_deputy_mode, `${field}.primary_deputy_mode`);
   }
   nameList(manifest.user_entry_roles, "user_entry_roles", knownRole);
   nameList(manifest.default_active_roles, "default_active_roles", knownRole);

@@ -34,6 +34,56 @@ function configSourceLabel(source) {
   return map[source] || source || "默认";
 }
 
+const PRIMARY_DEPUTY_RULE = "最少1主0副，可以多副，主角色接管副角色统一汇总报告";
+
+function isPrimaryDeputyRole(roleRow) {
+  if (roleRow?.primary_deputy_mode === true) return true;
+  return roleRow?.role === "pm" || roleRow?.role === "reviewer";
+}
+
+function orderCandidatesPrimaryFirst(roleRow, cands) {
+  if (!isPrimaryDeputyRole(roleRow) || cands.length <= 1) return cands;
+  const dr = roleRow.default_review || roleRow.default_dual_review;
+  const primaryId =
+    (dr?.lead && cands.some((c) => c.candidate_id === dr.lead) ? dr.lead : null) ||
+    (roleRow.default_candidate && cands.some((c) => c.candidate_id === roleRow.default_candidate) ? roleRow.default_candidate : null) ||
+    cands[0]?.candidate_id;
+  return [
+    ...cands.filter((c) => c.candidate_id === primaryId),
+    ...cands.filter((c) => c.candidate_id !== primaryId)
+  ];
+}
+
+function expandRoleDisplayRows(roleRow) {
+  const baseCands = roleRow.candidates && roleRow.candidates.length > 0
+    ? roleRow.candidates
+    : [{ candidate_id: null, agent: "未配置", model: null, effort: null, surface: null, surface_source: null }];
+  const primaryDeputy = isPrimaryDeputyRole(roleRow);
+  const ordered = orderCandidatesPrimaryFirst(roleRow, baseCands);
+  const purpose = roleRow.summary || roleRow.title || roleRow.role;
+  return ordered.map((c, idx) => {
+    if (primaryDeputy) {
+      const isPrimary = idx === 0;
+      const displayRole = isPrimary ? `${roleRow.role}(主)` : `${roleRow.role}(副)`;
+      const description = isPrimary
+        ? `${purpose}；${PRIMARY_DEPUTY_RULE}`
+        : `${roleRow.title || roleRow.role}（副角色）：独立协作与提交意见，由主角色接管并统一汇总报告`;
+      return {
+        candidate: c,
+        tier: isPrimary ? "primary" : "deputy",
+        displayRole,
+        description
+      };
+    }
+    return {
+      candidate: c,
+      tier: null,
+      displayRole: roleRow.role,
+      description: purpose
+    };
+  });
+}
+
 function formatActivationTag(roleRow) {
   if (roleRow.role === "secretary") return "当前会话";
   if (roleRow.enabled === false) return "已禁用";
@@ -75,7 +125,18 @@ function renderSetupMarkdownForm({
     : `\`false\`（默认复用，来源：${configSourceLabel(freshWorkerPerTaskSource)}；如创建 \`后端-01\` 后持续复用）`;
   const reviewSummaries = roles
     .filter((r) => r.default_review && Array.isArray(r.default_review.participants) && r.default_review.participants.length > 0)
-    .map((r) => `\`${r.role}\`：主审 \`${r.default_review.lead || r.default_review.participants[0]}\`，参与 ${r.default_review.participants.map((p) => `\`${p}\``).join(" + ")}`);
+    .map((r) => {
+      const candById = new Map((r.candidates || []).map((c) => [c.candidate_id, c]));
+      const leadId = r.default_review.lead || r.default_review.participants[0];
+      const leadAgent = candById.get(leadId)?.agent || leadId;
+      const deputyAgents = r.default_review.participants
+        .filter((pid) => pid !== leadId)
+        .map((pid) => candById.get(pid)?.agent || pid);
+      const deputyText = deputyAgents.length > 0
+        ? `，副角色 ${deputyAgents.map((a) => `\`${a}\``).join(" + ")}`
+        : "，0 名副角色";
+      return `\`${r.role}(主)\` \`${leadAgent}\`${deputyText}（共 ${r.default_review.participants.length} 人）`;
+    });
 
   lines.push("**全部可配置项总览（最终写入前须由用户确认）：**");
   lines.push(
@@ -109,22 +170,12 @@ function renderSetupMarkdownForm({
   lines.push("|---|---|---|---|---|---|---|---|");
 
   for (const r of roles) {
-    const label = r.title;
-    const dr = r.default_review || r.default_dual_review;
-    const cands = r.candidates && r.candidates.length > 0
-      ? r.candidates
-      : [{ candidate_id: "-", agent: "-", model: null, effort: null, surface: null, surface_source: null }];
-    const multiCand = cands.length > 1;
     const actTag = formatActivationTag(r);
     const skillsText = r.default_skills?.length ? r.default_skills.join(", ") : "无";
-    for (const c of cands) {
-      const roleCol = multiCand ? `\`${r.role}\` (\`${c.candidate_id}\`)` : `\`${r.role}\``;
-      const notes = [label];
-      if (r.default_candidate === c.candidate_id && multiCand) notes.push("单审默认");
-      if (dr && dr.lead === c.candidate_id) notes.push(`联合审查主审（组合: ${dr.participants.join(" + ")}）`);
-      else if (dr && dr.participants.includes(c.candidate_id)) notes.push("联合审查成员");
+    for (const row of expandRoleDisplayRows(r)) {
+      const c = row.candidate;
       lines.push(
-        `| ${roleCol} | ${actTag} | \`${c.agent}\` | ${c.model ? `\`${c.model}\`` : "CLI 默认"} | ${c.effort ? `\`${c.effort}\`` : "默认"} | ${surfaceLabel(c.surface, c.surface_source)} | ${skillsText} | ${notes.join("；")} |`
+        `| \`${row.displayRole}\` | ${actTag} | \`${c.agent}\` | ${c.model ? `\`${c.model}\`` : "CLI 默认"} | ${c.effort ? `\`${c.effort}\`` : "默认"} | ${surfaceLabel(c.surface, c.surface_source)} | ${skillsText} | ${row.description} |`
       );
     }
   }
@@ -225,9 +276,13 @@ export async function setupForm({
     const defaultReview = roleCfg.default_review || roleCfg.default_dual_review || null;
     const defaultActive =
       roleCfg.default_active !== undefined ? Boolean(roleCfg.default_active) : pack.manifest.default_active_roles.includes(roleName);
-    roleRows.push({
+    const manifestRole = pack.roles[roleName] || {};
+    const primaryDeputyMode = manifestRole.primary_deputy_mode === true || roleName === "pm" || roleName === "reviewer";
+    const rowObj = {
       role: roleName,
-      title: pack.roles[roleName]?.title || roleName,
+      title: manifestRole.title || roleName,
+      summary: manifestRole.summary || manifestRole.title || roleName,
+      primary_deputy_mode: primaryDeputyMode,
       enabled: roleCfg.enabled !== false,
       default_active: defaultActive,
       source: roleCfg.source || (usedTemplateFallback ? "template_default" : "unknown"),
@@ -236,6 +291,14 @@ export async function setupForm({
       default_dual_review: defaultReview,
       default_skills: roleCfg.default_skills || [],
       candidates
+    };
+    const orderedCands = orderCandidatesPrimaryFirst(rowObj, candidates).map((c, idx) => ({
+      ...c,
+      ...(primaryDeputyMode ? { tier: idx === 0 ? "primary" : "deputy", display_role: idx === 0 ? `${roleName}(主)` : `${roleName}(副)` } : { display_role: roleName })
+    }));
+    roleRows.push({
+      ...rowObj,
+      candidates: orderedCands
     });
   }
 
@@ -413,23 +476,18 @@ export async function buildKickoffPlan({
     "",
     "**本次默认激活的岗位**",
     "",
-    "| 身份 | Agent | 模型 | 思考等级 | 载体（来源） | 默认技能 | 当前在线 |",
-    "|---|---|---|---|---|---|---|"
+    "| 身份 | Agent | 模型 | 思考等级 | 载体（来源） | 默认启用 Skill | 当前在线 | 说明 |",
+    "|---|---|---|---|---|---|---|---|"
   ];
 
   const pushRoleRows = (list) => {
     for (const r of list) {
-      const cands = r.candidates.length ? r.candidates : [{ candidate_id: null, agent: "未配置", surface: null, surface_source: null }];
-      const multi = cands.length > 1;
-      const dr = r.default_review || r.default_dual_review;
       const skillsText = r.default_skills?.length ? r.default_skills.join(", ") : "无";
       const liveText = r.live_seats?.length ? r.live_seats.join("; ") : "未启动";
-      for (const c of cands) {
-        let roleCol = multi ? `\`${r.role}\` (\`${c.candidate_id}\`)` : `\`${r.role}\``;
-        if (dr && dr.lead === c.candidate_id) roleCol += " [主审]";
-        if (!r.enabled) roleCol += " [已禁用]";
+      for (const row of expandRoleDisplayRows(r)) {
+        const c = row.candidate;
         lines.push(
-          `| ${roleCol} | \`${c.agent}\` | ${c.model ? `\`${c.model}\`` : "CLI 默认"} | ${c.effort ? `\`${c.effort}\`` : "默认"} | ${surfaceLabel(c.surface, c.surface_source)} | ${skillsText} | ${liveText} |`
+          `| \`${row.displayRole}\` | \`${c.agent}\` | ${c.model ? `\`${c.model}\`` : "CLI 默认"} | ${c.effort ? `\`${c.effort}\`` : "默认"} | ${surfaceLabel(c.surface, c.surface_source)} | ${skillsText} | ${liveText} | ${row.description} |`
         );
       }
     }
@@ -441,8 +499,8 @@ export async function buildKickoffPlan({
     "",
     "**按需开启的岗位**",
     "",
-    "| 身份 | Agent | 模型 | 思考等级 | 载体（来源） | 默认技能 | 当前在线 |",
-    "|---|---|---|---|---|---|---|"
+    "| 身份 | Agent | 模型 | 思考等级 | 载体（来源） | 默认启用 Skill | 当前在线 | 说明 |",
+    "|---|---|---|---|---|---|---|---|"
   );
   pushRoleRows(onDemandRoles);
 
@@ -451,8 +509,8 @@ export async function buildKickoffPlan({
       "",
       "**已禁用的岗位**",
       "",
-      "| 身份 | Agent | 模型 | 思考等级 | 载体（来源） | 默认技能 | 当前在线 |",
-      "|---|---|---|---|---|---|---|"
+      "| 身份 | Agent | 模型 | 思考等级 | 载体（来源） | 默认启用 Skill | 当前在线 | 说明 |",
+      "|---|---|---|---|---|---|---|---|"
     );
     pushRoleRows(disabledRoles);
   }
