@@ -4,8 +4,10 @@ import { readJsonIfExists } from "../core/lock-store.mjs";
 import { sessionRefsMatch } from "../orca/identity.mjs";
 import { readPendingOps } from "../runtime/intents.mjs";
 import { readWriteClaims } from "../runtime/claim-store.mjs";
+import { readRoster } from "../runtime/roster-store.mjs";
+import { getPackKickoffConfirmation } from "./kickoff.mjs";
 import { listRoster } from "./roster.mjs";
-import { listBuiltinPacks } from "../packs/registry.mjs";
+import { listPresetPacks, listRunnablePacks } from "../packs/registry.mjs";
 import { listRounds } from "./rounds.mjs";
 
 function activeRecords(runtimeDir, directory, suffix, include) {
@@ -34,17 +36,40 @@ function syncState(member, verified) {
   return "synced";
 }
 
-export async function teamStatus({ workspace, runtimeDir, orcaClient, pack, activePackSource = null }) {
-  const live = await listRoster({ workspace, runtimeDir, orcaClient });
+export async function teamStatus({ workspace, runtimeDir, orcaClient, pack, activePackSource = null, homeDir = null }) {
+  const live = await listRoster({ workspace, runtimeDir, orcaClient, pack });
+  const stored = readRoster(runtimeDir);
   const { active_round_id, rounds } = listRounds({ runtimeDir });
   const activeRound = rounds.find(round => round.round_id === active_round_id) || null;
+  const runnablePacks = listRunnablePacks({ homeDir: homeDir || undefined, workspaceRoot: workspace?.workspaceRoot || null });
+  const presetTemplates = listPresetPacks();
+  const activePackId = pack?.pack_id || activeRound?.pack_id || null;
+  const sessionSchedule = activePackId ? getPackKickoffConfirmation(stored, activePackId) : null;
   return {
     workspace_key: workspace.key,
-    active_pack: pack.pack_id,
+    active_pack: activePackId,
     active_pack_source: activePackSource ?? activeRound?.pack_source ?? "config",
+    active_pack_dir: pack?.pack_dir || null,
+    active_pack_orchestration_path: pack?.orchestration_path || null,
+    active_pack_configured: pack ? !pack.is_preset_template : false,
     active_round: activeRound,
     session_log_path: activeRound?.session_log_path ?? null,
-    available_packs: listBuiltinPacks(),
+    session_schedule: sessionSchedule
+      ? {
+          confirmation_id: sessionSchedule.confirmation_id,
+          pack_id: sessionSchedule.pack_id || activePackId,
+          round_id: sessionSchedule.round_id || active_round_id,
+          plan_hash: sessionSchedule.plan_hash,
+          confirmed_phases: sessionSchedule.confirmed_phases || [],
+          fresh_worker_per_task: Boolean(sessionSchedule.fresh_worker_per_task),
+          confirmed_at: sessionSchedule.confirmed_at,
+          roles: sessionSchedule.approved_schedule?.roles || {}
+        }
+      : null,
+    available_packs: runnablePacks,
+    preset_templates: presetTemplates,
+    secretary_status: live.secretary_status,
+    secretary_address: live.secretary_address,
     secretary: live.secretary,
     seats: live.seats.map(seat => ({ ...seat, sync_status: syncState(seat.current_member, live.host_verified) })),
     unmanaged: live.unmanaged,

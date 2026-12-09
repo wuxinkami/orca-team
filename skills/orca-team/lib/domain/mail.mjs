@@ -12,7 +12,7 @@ import { normalizeWorkspacePath, pathCovers, safeJoinUnder, validateSafeId } fro
 import { callerMatchesRecord, sessionRefsMatch } from "../orca/identity.mjs";
 import { assertRuntimeConsistent, beginPendingOp, finishPendingOp, readPendingOps } from "../runtime/intents.mjs";
 import { isRoleName } from "../packs/manifest.mjs";
-import { loadBuiltinPack, normalizePackRole } from "../packs/registry.mjs";
+import { loadPackForPreview, normalizePackRole } from "../packs/registry.mjs";
 import { parsePacket } from "../protocol/packet.mjs";
 import { readImmutablePacketSnapshot } from "../protocol/snapshots.mjs";
 import { requiredSkillsForVerification, verifySkillEvidenceReceipt } from "../protocol/skills.mjs";
@@ -617,7 +617,7 @@ export function resolveMailTarget(view, target, pack = null) {
   let matches = entries.filter(member => member.member_id === target || member.seat_id === target || mailAddressMatchesRecord(target, member));
   if (!matches.length && isRoleName(target)) {
     // Ordinary mail needs no routing file. Both packs treat merge and merger as the same role.
-    const rolePack = pack ?? loadBuiltinPack("default");
+    const rolePack = pack ?? loadPackForPreview("default");
     const role = normalizePackRole(rolePack, target).role;
     matches = entries.filter(member => isRoleName(member.role) && normalizePackRole(rolePack, member.role).role === role);
   }

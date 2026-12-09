@@ -31,6 +31,6 @@ export async function roundCommand({ sub, flags, homeDir, context }) {
   if (disabled_orchestrations.includes(pack.pack_id)) {
     throw new OrcaTeamError("ERR_ORCHESTRATION_DISABLED", `The selected pack "${pack.pack_id}" is disabled.`);
   }
-  return startRound({ runtimeDir: ctx.runtimeDir, caller: ctx.caller, pack,
+  return startRound({ runtimeDir: ctx.runtimeDir, workspace: ctx.workspace, caller: ctx.caller, pack,
     packSource: flags.pack !== undefined ? "round" : "config", title: flags.title || null, homeDir });
 }

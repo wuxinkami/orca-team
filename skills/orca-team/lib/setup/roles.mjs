@@ -1,5 +1,5 @@
 import fs from "node:fs";
-import { readExistingPackRoutingRaw, withRoutingLock } from "./routing-file.mjs";
+import { ensureStrategyDocsMaterialized, readExistingPackRoutingRaw, withRoutingLock } from "./routing-file.mjs";
 import os from "node:os";
 import path from "node:path";
 import { OrcaTeamError } from "../core/errors.mjs";
@@ -285,6 +285,7 @@ function updateRoles({
       assertInsideDir(workspaceRoot, targetDir, "ERR_PROJECT_SECURITY_VIOLATION");
       assertInsideDir(workspaceRoot, targetFile, "ERR_PROJECT_SECURITY_VIOLATION");
     }
+    ensureStrategyDocsMaterialized(target, { sourcePack: target.pack });
     atomicWriteJson(targetFile, nextRaw);
     if (scope === "global" && Object.keys(nextRaw.roles || {}).length > 0 && !fs.existsSync(configFile)) {
       try {

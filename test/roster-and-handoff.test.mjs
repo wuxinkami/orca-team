@@ -2098,7 +2098,8 @@ test("the ledger follows a seat through sync, close and handoff in its original 
   assert.equal(status.active_pack_source, "round");
   assert.equal(status.active_round.round_id, active_round_id);
   assert.equal(status.session_log_path, secondFile);
-  assert.ok(status.available_packs.some(candidate => candidate.pack_id === "mattpocock"));
+  assert.deepEqual(status.available_packs, []);
+  assert.ok(status.preset_templates.some(candidate => candidate.pack_id === "mattpocock"));
   assert.equal(fs.readdirSync(getSessionLogDir(homeDir)).length, 2);
 });
 

@@ -1,111 +1,107 @@
 ---
 name: orca-team-setup
-description: 配置本机的 Orca 团队技能。用于检查 CLI 与已装 Agent、为每套蜂群策略独立初始化或修改 routing.json、选择默认激活策略、设置执行者复用开关、配置岗位工具/模型/思考等级/载体与技能，以及安装技能入口的软链。
+description: 配置与创作本机的 Orca 团队编排策略。用于将出厂预装模板落盘为可运行策略、在无倒计时本地网页配置台中新建或编辑完整编排策略（含 orchestration.md、各角色职责 .md 与本机模型/思考等级/载体/技能路由），并由 Agent 核查补全后交用户审核发布到全局或项目的 .agents/orca-team/orchestrations/ 目录。
 ---
 
-# Orca 团队配置
+# Orca 团队策略配置与创作
 
-`team_cli` 是[命令脚本](../orca-team/scripts/orca-team.mjs)的绝对路径，`workspace` 是当前项目根目录。配置不要求先绑定秘书。
+`team_cli` 是[命令脚本](../orca-team/scripts/orca-team.mjs)的绝对路径，`workspace` 是当前项目根目录。配置与创作策略不要求先绑定秘书。
 
-**核心原则**：每套蜂群策略（如 `default`、`mattpocock`）拥有**各自独立的 `packs/<策略>/routing.json`**，互不共享、互不覆盖；**只有已独立配置过 `routing.json` 的蜂群策略，才能被 `orca-team` 使用或设为默认激活策略**。
+**核心原则**：
+- 技能自带的 `skills/orca-team/orchestrations/`（`default`、`mattpocock`）仅是**只读出厂预装模板，严禁直接运行**。
+- **一个文件夹 = 一套完整可运行策略**：每套策略必须落盘到 `.agents/orca-team/orchestrations/<策略>/`（同时包含 `manifest.json`、`orchestration.md`、`roles/*.md` 与 `routing.json`），支持写入**全局** `~/.agents/orca-team/orchestrations/<策略>/`（默认）或**当前项目** `<workspace>/.agents/orca-team/orchestrations/<策略>/`。
+- **同名项目优先**：运行时优先采用当前项目的 `.agents/orca-team/orchestrations/<策略>/`，项目没有再用全局；手动删除 `.agents/orca-team/orchestrations/` 即清空可运行策略（不会从出厂模板或旧版 `packs/` 自动复活）。
 
-## 配置流程（未获最终确认前不落盘）
+## 配置与创作流程（未获最终审核确认前不落盘）
 
-支持**两种交互方式**：优先使用**临时可视化配置页（推荐，方便多策略切换与一键增删副角色）**，也支持纯对话表格确认。**无论哪种方式，最终正式写入 `.agents/orca-team/` 均须经 Agent 检验并获用户确认后执行。**
+支持**两种交互方式**：优先使用**临时本地网页策略配置台（推荐，支持无倒计时编辑整套策略与角色 `.md`）**，也支持纯对话表格确认。
 
-### 方式 A：临时本地可视化配置页（推荐）
+### 方式 A：临时本地网页策略配置台（推荐）
 
-1. **启动临时配置页（自动打开系统默认浏览器）**
+1. **启动临时配置台（自动在系统默认浏览器打开，无倒计时自动关闭）**
    ```bash
    node "$team_cli" setup ui --workspace "$workspace" --json
    ```
-   - 该命令启动一个仅监听 `127.0.0.1` 的临时 Node 页面（带一次性 token 与自动超时关闭），默认调用系统默认浏览器（如 Edge / Chrome / Safari）打开，无桌面打开器时回退输出本机 URL。
-   - 向用户发回配置页链接并提示：在页面中可选择**全局（默认）或当前项目**、勾选启用要独立配置的蜂群策略（`default`、`mattpocock` 等）、切换默认激活策略、开关 `fresh_worker_per_task`、点「+ 添加副角色」为 `grill` / `pm` / `reviewer` 增删副角色、按需点「查模型」拉取本机真实模型。**改完点击「暂存草稿并关闭服务」**后回到本会话回复（网页绝不直接修改正式 `routing.json`，点击后临时 Node 端口立即自动关闭）。
+   - 该命令启动一个仅监听 `127.0.0.1` 的临时 Node 页面（带一次性 token），默认调用系统默认浏览器（Edge / Chrome / Safari 等）打开，**默认不设倒计时自动关闭**（只在用户点击暂存/取消或 Agent 执行 `setup ui-stop` 时关闭）。
+   - 向用户发回配置页链接并提示：在网页内可以：
+     - 选择保存作用域：**全局（默认）** 或 **当前项目**（均为完整 `orchestrations/<策略>/` 文件夹）；
+     - 从出厂模板（`default`、`mattpocock`）启用配置、编辑已有策略，或点 **「+ 新建自定义编排策略」** 创作全新蜂群模式（不要求有秘书、PM 或写单角色）；
+     - 在同一页面完整编辑策略元数据、开关 `fresh_worker_per_task` 与开工确认门槛、编辑 **`orchestration.md`**、增删岗位、为 `grill`/`pm`/`reviewer` 或自定义主副角色增删副角色、打开抽屉编辑每个岗位的 **`roles/<岗位>.md`**（也可只写简述交由 Agent 补全），并按需点「查模型」拉取本机真实模型与本机已装 Skill。
+   - **改完点击「暂存草稿并关闭服务」**后回到会话回复（网页绝不直接修改正式策略目录，点击后临时端口立即自动关闭）。
 
-2. **用户回到会话回复后，读取并检验草稿**
+2. **用户回到会话回复后，读取草稿、核查并按需代写补全**
    ```bash
    node "$team_cli" setup ui-draft --workspace "$workspace" --draft "$draft_file" --json
    ```
-   - 草稿保存在 `~/.agents/orca-team/.setup-drafts/draft_*.json`（仍严格位于 `.agents/orca-team/` 内）。
-   - 仔细核查 `errors`、`warnings` 和 `draft` 中的每个字段（如用户手写拼错 Agent 名为 `codez`、填写了本机未装 Agent、无模型却选了思考等级、技能名拼错、或 `active_pack` 未包含在已配置策略内）。
-   - 若有错误或可疑项：向用户指出问题并确认修改方案（或用 `setup ui --workspace "$workspace" --draft "$draft_file" --json` 重新载入草稿让用户修改），**绝不直接强行写入错误配置**。
+   - 草稿保存在 `~/.agents/orca-team/.setup-drafts/draft_*.json`。
+   - 仔细核查 `errors`、`warnings` 和每套启用策略的完整内容（`manifest`、`orchestration_md`、`roles_md`、Agent 拼写、思考等级/模型匹配、秘书技能隔离、`active_pack` 合法性等）。
+   - **若用户对新策略或角色只写了简述**：由 Agent 依据简述与 `orca-team` 底座规范代为补全完整的 `manifest.json`、`orchestration.md` 与 `roles/*.md`（写单签发或阶段确认等权限意图不明时先向用户追问，绝不凭空扩大写权）。
+   - **补全或修正后必须交由用户审核**（在会话展示完整摘要/差异，或把补全后的草稿回载进 `setup ui --workspace "$workspace" --draft "$draft_file" --json` 让用户在网页审阅修改）。
 
-3. **检验无误后，由 Agent 按确认范围正式落盘并清理草稿**
-   - 按用户草稿确认的 `scope`（全局统一 `--scope global` / `--global`；当前项目统一 `--scope workspace --workspace "$workspace"`），逐套策略执行正式 `setup init`、`setup set-policy`、`setup set-role`、`setup bind-skill` 与 `setup pack use` 写入 `.agents/orca-team/`。
-   - 正式落盘成功后，关闭可能残留的临时进程并清理草稿文件：
-     ```bash
-     node "$team_cli" setup ui-stop --draft "$draft_file" --clean-draft --json
-     ```
-   - 最后对已配置策略运行 `setup form --workspace "$workspace" --pack "$pack" --markdown` 回显落盘后的完整 8 列配置表。
+3. **用户审核确认后，原子发布到目标 `orchestrations/<策略>/` 并清理草稿**
+   ```bash
+   node "$team_cli" setup pack publish --scope "$scope" --workspace "$workspace" --draft "$draft_file" --apply --json
+   node "$team_cli" setup ui-stop --draft "$draft_file" --clean-draft --json
+   ```
+   - 仅当 `--scope workspace` 时传 `--workspace "$workspace"`；全局发布使用 `--scope global`。
+   - 也可以通过 `--from-json <strategy_bundle.json>` 发布 Agent 补全并经用户审核定稿的完整策略 JSON。
+   - 发布完成后对已配置策略运行 `setup form --workspace "$workspace" --pack "$pack" --markdown` 回显最终生效配置表。
 
 ### 方式 B：纯对话表格配置
 
-1. **探查现状并生成各策略的全量配置表（只读）**
-   运行以下只读命令收集环境、各蜂群策略配置状态与岗位表（需要查询某款 Agent 的可选模型时，再按需调用 `orca-ide agent models --agent <id> --json`）：
+1. **探查现状并预览模板或已配置策略（只读）**
    ```bash
    node "$team_cli" setup doctor --json
    node "$team_cli" setup pack list --workspace "$workspace" --json
    node "$team_cli" setup form --workspace "$workspace" --pack default --markdown
    node "$team_cli" setup form --workspace "$workspace" --pack mattpocock --markdown
    ```
-   若有其他内置蜂群策略，按同样方式用 `--pack <id>` 预览。此阶段不传 `--apply`，也不运行 `setup pack use`。
+   此阶段不传 `--apply`，也不运行 `setup pack use`。
 
 2. **展示全部可配置项并请用户最终确认**
-   向用户一次性完整列出全部可配置项（若用户已提出改动意图，先整理为**拟落盘的完整最终配置**再请确认）：
-   - **保存位置（必确认，默认全局）**：全局 `~/.agents/orca-team/`（**默认**）还是当前项目 `<workspace>/.agents/orca-team/`；
-   - **各蜂群策略独立配置状态**：列明 `default`、`mattpocock` 等全部策略当前是否已独立配置 `packs/<策略>/routing.json`（明确提示未配置策略不可被 `orca-team` 使用），并确认本次要配置哪一套或哪几套策略；
-   - **默认激活的蜂群策略（`config.json` 中的 `active_pack`）**：从已配置（或本次一并配置）的策略中确认默认激活项；
-   - **每套拟配置策略的执行 Agent 复用开关（`fresh_worker_per_task`）**：按策略独立配置（`false` 默认持续复用，如创建 `后端-01` 后一直复用；`true` 开启不复用，执行成员完成单次任务并释放写权后关闭/退役，下个任务新开窗口）；
-   - **每套拟配置策略的岗位配置（必须原样保留 `setup form --markdown` 的完整 8 列 Markdown 表格，严禁删减 `说明` 列或改写身份列）**：
-     - 8 列依次为：`身份 | 默认状态 | Agent | 模型 | 思考等级 | 载体（来源） | 默认启用 Skill | 说明`；
-     - **`pm`、`reviewer` 与 `grill` 均为主副模式**：身份列必须显示为 `pm(主)` / `pm(副)`、`reviewer(主)` / `reviewer(副)`、`grill(主)` / `grill(副)`（**严禁在身份列拼接 `codex`/`agy` 等候选 ID**）；主身份的 `说明` 列须注明「最少1主0副，可以多副，主角色接管副角色统一汇总报告」；
-     - 每个身份的 `说明` 列都必须保留该身份的简述用途。
-
-   **完成标准**：用户已明确确认**保存位置（全局或当前项目）**、要配置的策略、默认激活策略以及每套策略的全部配置项。
+   向用户一次性完整列出全部可配置项（保存范围全局/当前项目、要配置或新建的策略列表、默认激活策略 `active_pack`、`fresh_worker_per_task`、`setup form --markdown` 完整 8 列岗位表含主副标记与 `说明` 列）。
 
 3. **按确认范围统一落盘并复核**
-   - 确认写入**全局（默认）**：所有写入命令统一使用 `--scope global`（`setup pack use` 使用 `--global`），只写 `~/.agents/orca-team/packs/<策略>/routing.json` 与 `~/.agents/orca-team/config.json`。
-   - 确认写入**当前项目**：所有写入命令统一使用 `--scope workspace --workspace "$workspace"`（`setup pack use` 使用 `--workspace "$workspace"`），只写 `<workspace>/.agents/orca-team/packs/<策略>/routing.json` 与 `<workspace>/.agents/orca-team/config.json`。
-   - 同一轮确认的所有修改必须落入用户指定的同一范围，不跨层混写，且每条命令显式传 `--pack "$pack"` 防止写错策略。落盘完成后对已配置策略重新运行 `setup form --workspace "$workspace" --pack "$pack" --markdown` 回显最终生效配置。
+   - 全局（默认）：所有写入命令统一使用 `--scope global`（`setup pack use` 使用 `--global`），只写 `~/.agents/orca-team/orchestrations/<策略>/` 与 `~/.agents/orca-team/config.json`。
+   - 当前项目：统一使用 `--scope workspace --workspace "$workspace"`，写 `<workspace>/.agents/orca-team/orchestrations/<策略>/` 与 `<workspace>/.agents/orca-team/config.json`。
 
 ## 目录隔离约定
 
-- 全局配置与全部运行态**全部且仅存放在 `~/.agents/orca-team/`**：
+- 全局全部资产与运行态**仅存放在 `~/.agents/orca-team/`**：
   - `config.json`（默认激活策略 `active_pack`）
-  - `packs/<策略>/routing.json`（每套蜂群策略各自独立的路由配置，如 `packs/default/routing.json`、`packs/mattpocock/routing.json`）
-  - `host.json`（本机 Orca CLI 路径，固定仅存于全局）
-  - `runtime/`（全部工作区运行态）与 `session/`（轮次台账）
-- 项目级覆盖配置**仅存放在 `<workspace>/.agents/orca-team/`**（可选 `config.json` 与 `packs/<策略>/routing.json`）；
-- 所有配置与运行态文件严格限制在 `.agents/orca-team/` 文件夹内，不写入其他任何位置；手动删除该文件夹即可彻底清理配置与运行态并重新初始化。
+  - `orchestrations/<策略>/`（完整策略目录：`manifest.json`、`orchestration.md`、`roles/*.md`、`routing.json`）
+  - `host.json`（本机 Orca CLI 路径，仅存于全局）
+  - `runtime/`（工作区运行态）、`session/`（轮次台账）与 `.setup-drafts/`（临时草稿）
+- 项目级覆盖**仅存放在 `<workspace>/.agents/orca-team/`**（`config.json` 与完整 `orchestrations/<策略>/` 目录）。
+- 旧版 `packs/<策略>/routing.json` 与 v1 平铺 `routing.json` 仅在 `setup` 时作为预填参考读取，不再作为运行时入口；手动删除 `.agents/orca-team/` 即可彻底清理重来。
 
 ## 命令参考（默认全局）
 
-以下命令示例均按**全局（默认）**给出；若用户确认写入**当前项目**，统一把 `--scope global` 替换为 `--scope workspace --workspace "$workspace"`，把 `setup pack use ... --global` 替换为 `setup pack use ... --workspace "$workspace"`。
-
 ```bash
-# 1. 为指定策略独立初始化 packs/<pack>/routing.json（不加 --apply 只预览；不自动初始化其他策略）
+# 1. 从出厂模板落盘完整策略文件夹到 ~/.agents/orca-team/orchestrations/<pack>/
 node "$team_cli" setup init --scope global --pack "$pack" --apply --json
 
-# 2. 为指定策略设置执行 Agent 复用开关（false 持续复用 / true 单任务新开；项目层传 inherit 恢复继承全局）
+# 2. 原子发布完整自定义或修改后的策略（支持 --draft 或 --from-json）
+node "$team_cli" setup pack publish --scope global --draft "$draft_file" --apply --json
+
+# 3. 修改指定策略的执行 Agent 复用开关（false 持续复用 / true 单任务新开）
 node "$team_cli" setup set-policy --scope global --pack "$pack" --fresh-worker-per-task false --apply --json
 
-# 3. 为指定策略配置岗位工具、模型、思考等级、载体与默认审查组合（多岗位可用 --from-json）
+# 4. 修改指定策略的岗位工具、模型、思考等级、载体与默认审查组合
 node "$team_cli" setup set-role --scope global --pack "$pack" \
   --role "$role" --candidate codex --agent codex --model default --surface auto --set-default --apply --json
 
-# 4. 为指定策略配置岗位默认启用的 Skill（只改列表，不安装技能）
+# 5. 修改指定策略的岗位默认 Skill
 node "$team_cli" setup bind-skill --scope global --pack "$pack" --role "$role" --add "$skill_name" --apply --json
 
-# 5. 设置默认激活的蜂群策略（写入 config.json；仅允许激活已配置过的策略，立即保存且不关闭已有窗口）
+# 6. 设置默认激活策略（仅允许激活已落盘的可运行策略）
 node "$team_cli" setup pack use "$active_pack" --global --json
+
+# 7. 启动/核查/停止临时本地网页策略配置台（无倒计时）
+node "$team_cli" setup ui --workspace "$workspace" --json
+node "$team_cli" setup ui-draft --workspace "$workspace" --draft "$draft_file" --json
+node "$team_cli" setup ui-stop --draft "$draft_file" --clean-draft --json
+
+# 8. 为本机已装 Agent 工具建立技能入口软链
+node "$team_cli" setup link --apply --json
 ```
-
-- 项目 `.agents/orca-team/packs/<pack>/routing.json` 仅覆盖全局同策略的 `routing.json`，策略之间完全隔离。岗位别名由所选包声明；同层别名与规范名冲突时先核对差异再保留一份。
-- 候选未设 `surface` 时跟随 Orca 的聊天或终端偏好；`--surface chat|terminal|auto` 分别指定聊天、终端或恢复跟随（`cli` 等同 `terminal`，`default` 等同 `auto`）。已有全局载体时，项目层设 `auto` 才会清除继承；编辑其他选项时省略该参数会保留现值。
-- `--model default` 沿用本机默认模型；指定 `--effort` 时须同时指定兼容模型。用 `--review-lead` 与 `--review-participant` 配置默认审查组合，用 `--enabled true|false` 与 `--default-active true|false` 调整岗位启用状态。
-- 仅为一轮切换蜂群策略时，由当值秘书执行 `round start --workspace "$workspace" --pack <pack>`（仅允许切到已配置过的策略，不改 `config.json`）。流程与岗位说明均从 [orchestrations/](../orca-team/orchestrations/) 读取。
-
-## 安装技能入口
-
-- 常规安装与升级：运行 `npx github:wuxinkami/orca-team install`（安装技能本身到各 CLI 的 skills 目录，与 `.agents/orca-team/` 配置/运行态目录分离）。
-- 本地源码仓库开发软链：运行 `node "$team_cli" setup link --target codex --apply --json`（可重复 `--target`），建立 `orca-team` 与 `orca-team-setup` 软链，不覆盖同名文件。

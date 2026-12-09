@@ -389,7 +389,7 @@ function verifyReleaseEvidenceMessage({ runtimeDir = null, claim, recipientMembe
   };
 }
 
-function claimEvidenceContext({ runtimeDir, caller, packetId, pack }, authorize) {
+function claimEvidenceContext({ runtimeDir, caller, packetId, pack, packUnavailable = false }, authorize) {
   validateSafeId(packetId, "packet_id");
   assertRuntimeConsistent(runtimeDir);
   const roster = readRoster(runtimeDir);
@@ -398,7 +398,7 @@ function claimEvidenceContext({ runtimeDir, caller, packetId, pack }, authorize)
   if (!claim) throw new OrcaTeamError("ERR_CLAIM_NOT_FOUND", `Write claim "${packetId}" not found.`);
   if (claim.status === "handoff_locked") throw new OrcaTeamError("ERR_CLAIM_HANDOFF_LOCKED", "Complete the handoff instead of releasing a locked claim.");
   if (claim.status !== "active") throw new OrcaTeamError("ERR_CLAIM_NOT_ACTIVE", `Write claim "${packetId}" is ${claim.status}.`);
-  const callerRecord = authorize({ pack, roster, pending: readPendingOps(runtimeDir), caller, claim });
+  const callerRecord = authorize({ pack, packUnavailable, roster, pending: readPendingOps(runtimeDir), caller, claim });
   return { claimsDoc, claim, callerRecord, recipientMember: roster.members?.[claim.recipient_member_id] };
 }
 
@@ -451,11 +451,11 @@ function verifiedReceipt({ runtimeDir, packetId, reason, evidenceMsgId, verified
 }
 
 export function recordVerifiedReceipt({ runtimeDir, caller, packetId, evidenceMsgId, verifiedMessage,
-  liveRecipientInstance = null, pack = null, lockOptions = {} } = {}) {
+  liveRecipientInstance = null, pack = null, packUnavailable = false, lockOptions = {} } = {}) {
   if (!evidenceMsgId || !verifiedMessage) throw new OrcaTeamError("ERR_MISSING_RELEASE_EVIDENCE", "Record an actual message from the current inbox.");
   const lock = acquireWorkspaceLock(runtimeDir, lockOptions);
   try {
-    const context = claimEvidenceContext({ runtimeDir, caller, packetId, pack }, authorizeReceiptRecording);
+    const context = claimEvidenceContext({ runtimeDir, caller, packetId, pack, packUnavailable }, authorizeReceiptRecording);
     const receipt = verifiedReceipt({ runtimeDir, packetId, evidenceMsgId, verifiedMessage, liveRecipientInstance }, context);
     return { packet_id: packetId, receipt_path: receiptPath(runtimeDir, packetId), receipt };
   } finally {
@@ -464,11 +464,11 @@ export function recordVerifiedReceipt({ runtimeDir, caller, packetId, evidenceMs
 }
 
 export function releaseWriteClaim({ runtimeDir, caller, packetId, reason, evidenceMsgId = null,
-  verifiedMessage = null, liveRecipientInstance = null, pack = null, lockOptions = {} } = {}) {
+  verifiedMessage = null, liveRecipientInstance = null, pack = null, packUnavailable = false, lockOptions = {} } = {}) {
   if (reason !== "completed" && reason !== "cancelled") throw new OrcaTeamError("ERR_INVALID_RELEASE_REASON", "Use completed or cancelled.");
   const lock = acquireWorkspaceLock(runtimeDir, lockOptions);
   try {
-    const context = claimEvidenceContext({ runtimeDir, caller, packetId, pack }, authorizeClaimRelease);
+    const context = claimEvidenceContext({ runtimeDir, caller, packetId, pack, packUnavailable }, authorizeClaimRelease);
     const receipt = verifiedReceipt({ runtimeDir, packetId, reason, evidenceMsgId, verifiedMessage, liveRecipientInstance }, context);
     const { claimsDoc, claim, callerRecord } = context;
     claim.status = "released";

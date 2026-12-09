@@ -1,6 +1,6 @@
 import fs from "node:fs";
 import { OrcaTeamError } from "../errors.mjs";
-import { assertOnDutySecretary, readRoster } from "../roster.mjs";
+import { assertControlCaller, readRoster } from "../roster.mjs";
 import { resolveContext } from "./context.mjs";
 
 function parseBoundWorktreeApprovalRef(rawRef) {
@@ -19,7 +19,7 @@ export async function worktreeCommand({ sub, flags, homeDir }) {
   const ctx = await resolveContext(flags, { homeDir, requireCaller: true });
   if (sub === "create") {
     const roster = readRoster(ctx.runtimeDir);
-    assertOnDutySecretary(roster, ctx.caller);
+    assertControlCaller(roster, ctx.caller, { action: "roster_manage" });
     const reqBranch = flags.branch || null;
     const reqBase = flags["base-branch"] || null;
     const reqNoParent = Boolean(flags["no-parent"]);

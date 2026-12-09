@@ -6,7 +6,7 @@ import { acquireWorkspaceLock, atomicWriteJson, readJsonIfExists } from "../core
 import { safeJoinUnder } from "../core/paths.mjs";
 import { computeSessionRef, inspectTerminalInstance, rowBelongsToWorkspace, sessionRefsMatch } from "../orca/identity.mjs";
 import { assertRuntimeConsistent, beginPendingOp, finishPendingOp } from "../runtime/intents.mjs";
-import { assertOnDutySecretary, readRoster } from "../runtime/roster-store.mjs";
+import { assertControlCaller, readRoster } from "../runtime/roster-store.mjs";
 import { memberRoundIds, saveRosterWithSessionLogs, withSessionLogWarning } from "./rounds.mjs";
 import { readWriteClaims } from "../runtime/claim-store.mjs";
 
@@ -122,7 +122,7 @@ export async function syncMemberSessionFromHost({
 } = {}) {
   const preRoster = readRoster(runtimeDir);
   if (!preRoster) throw new OrcaTeamError("ERR_ROSTER_NOT_INITIALIZED", "Workspace roster is not initialized.");
-  assertOnDutySecretary(preRoster, caller);
+  assertControlCaller(preRoster, caller, { action: "roster_manage" });
   const preMem = preRoster.members?.[memberId];
   if (!preMem || preMem.surface !== "terminal") {
     throw new OrcaTeamError("ERR_MEMBER_NOT_FOUND", `Managed terminal member "${memberId}" not found.`);
@@ -136,14 +136,14 @@ export async function syncMemberSessionFromHost({
   try {
     assertRuntimeConsistent(runtimeDir);
     const roster = readRoster(runtimeDir);
-    assertOnDutySecretary(roster, caller);
+    assertControlCaller(roster, caller, { action: "roster_manage" });
     const mem = roster.members?.[memberId];
     if (!mem) throw new OrcaTeamError("ERR_MEMBER_NOT_FOUND", `Member "${memberId}" not found.`);
     const claimsDoc = readWriteClaims(runtimeDir);
     const res = verifyAndPinMemberLiveInstance({ member: mem, liveInst, workspace, claimsDoc });
     // The current tenure has its own identity record. A secretary bound
     // before its first session report must be able to sync that record too.
-    const tenurePinned = roster.secretary.member_id === memberId &&
+    const tenurePinned = Boolean(roster.secretary && roster.secretary.member_id === memberId) &&
       verifyAndPinMemberLiveInstance({ member: roster.secretary, liveInst, workspace }).pinned;
     const reviewUpdates = [];
     const reviewsDir = path.join(runtimeDir, "reviews");

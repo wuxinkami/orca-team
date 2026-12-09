@@ -1,20 +1,26 @@
 import { OrcaTeamError } from "../core/errors.mjs";
 
-const topKeys = [
-  "schema_version", "pack_id", "title", "description", "orchestration_file", "roles_dir",
-  "allow_multi_pm", "single_pm_scope", "user_entry_roles", "default_active_roles",
-  "role_aliases", "claim_policy", "roles"
+const requiredTopKeys = [
+  "schema_version", "pack_id", "title", "description", "orchestration_file", "roles_dir", "roles"
 ];
-const optionalTopKeys = ["action_skills", "phases", "worker_roles"];
+const optionalTopKeys = [
+  "allow_multi_pm", "single_pm_scope", "user_entry_roles", "default_active_roles",
+  "role_aliases", "claim_policy", "action_skills", "phases", "worker_roles",
+  "require_kickoff_confirmation"
+];
 const actionSkillKeys = ["recommended_skills", "required_skills", "verify_mode"];
 const phaseKeys = ["roles", "requires_phase_confirmation"];
 const VALID_VERIFY_MODES = new Set(["none", "report", "if_installed", "required"]);
+const VALID_WRITE_CLAIM_MODES = new Set(["none", "design_artifacts", "all"]);
 const policyKeys = [
   "design_phase_issuer_role", "design_phase_requires_lead", "design_artifact_allowlist",
   "dev_phase_issuer_role", "allow_pm_delegation"
 ];
-const roleKeys = ["file", "title", "headed_only", "multi_candidate_lead_mode", "user_facing"];
-const optionalRoleKeys = ["summary", "primary_deputy_mode"];
+const requiredRoleKeys = ["file", "title"];
+const optionalRoleKeys = [
+  "headed_only", "multi_candidate_lead_mode", "user_facing",
+  "summary", "primary_deputy_mode", "write_claim_mode"
+];
 const reservedNames = new Set([
   "__proto__", "constructor", "argv", "args", "env", "environment", "host", "shell",
   "command", "cmd", "bin", "executable", "sandbox", "permissions", "approval", "approvals",
@@ -73,44 +79,128 @@ function optionalNameList(value, field, validate) {
 }
 
 export function validatePackManifest(manifest, expectedId = manifest?.pack_id) {
-  record(manifest, "manifest", topKeys, optionalTopKeys);
-  check(manifest.schema_version === 1, "schema_version", "expected version 1");
+  record(manifest, "manifest", requiredTopKeys, optionalTopKeys);
+  check(manifest.schema_version === 1 || manifest.schema_version === 2, "schema_version", "expected version 1 or 2");
   check(isPackId(expectedId) && manifest.pack_id === expectedId, "pack_id", "expected the pack directory's identifier");
   textField(manifest.title, "title");
   textField(manifest.description, "description");
   check(manifest.orchestration_file === "orchestration.md", "orchestration_file", "expected orchestration.md");
   check(manifest.roles_dir === "roles", "roles_dir", "expected roles");
-  bool(manifest.allow_multi_pm, "allow_multi_pm");
-  check(manifest.single_pm_scope === (manifest.allow_multi_pm ? null : "workspace"), "single_pm_scope", "inconsistent PM scope");
 
   record(manifest.roles, "roles");
+  const roleEntries = Object.entries(manifest.roles);
+  check(roleEntries.length > 0, "roles", "expected at least one role");
   const knownRole = role => isRoleName(role) && Object.hasOwn(manifest.roles, role);
-  for (const [name, role] of Object.entries(manifest.roles)) {
+  const normalizedRoles = {};
+  for (const [name, role] of roleEntries) {
     const field = `roles.${name}`;
     check(isRoleName(name), field, "invalid role name");
-    record(role, field, roleKeys, optionalRoleKeys);
+    record(role, field, requiredRoleKeys, optionalRoleKeys);
     check(role.file === `${name}.md`, `${field}.file`, "expected the role's Markdown basename");
     textField(role.title, `${field}.title`);
-    check(role.headed_only === true, `${field}.headed_only`, "a visible member is required");
-    bool(role.multi_candidate_lead_mode, `${field}.multi_candidate_lead_mode`);
-    bool(role.user_facing, `${field}.user_facing`);
+    if (role.headed_only !== undefined) {
+      check(role.headed_only === true, `${field}.headed_only`, "a visible member is required");
+    }
+    if (role.multi_candidate_lead_mode !== undefined) bool(role.multi_candidate_lead_mode, `${field}.multi_candidate_lead_mode`);
+    if (role.user_facing !== undefined) bool(role.user_facing, `${field}.user_facing`);
     if (role.summary !== undefined) textField(role.summary, `${field}.summary`);
     if (role.primary_deputy_mode !== undefined) bool(role.primary_deputy_mode, `${field}.primary_deputy_mode`);
+    if (role.write_claim_mode !== undefined) {
+      check(VALID_WRITE_CLAIM_MODES.has(role.write_claim_mode), `${field}.write_claim_mode`, "expected none, design_artifacts, or all");
+    }
+    normalizedRoles[name] = {
+      ...role,
+      headed_only: true,
+      multi_candidate_lead_mode: Boolean(role.multi_candidate_lead_mode),
+      user_facing: Boolean(role.user_facing),
+      primary_deputy_mode: Boolean(role.primary_deputy_mode)
+    };
   }
-  nameList(manifest.user_entry_roles, "user_entry_roles", knownRole);
-  nameList(manifest.default_active_roles, "default_active_roles", knownRole);
-  record(manifest.role_aliases, "role_aliases");
-  for (const [alias, target] of Object.entries(manifest.role_aliases)) {
-    check(isRoleName(alias) && !knownRole(alias) && knownRole(target), `role_aliases.${alias}`, "invalid or ambiguous alias");
+
+  let userEntryRoles;
+  if (manifest.user_entry_roles !== undefined) {
+    nameList(manifest.user_entry_roles, "user_entry_roles", knownRole);
+    userEntryRoles = [...manifest.user_entry_roles];
+  } else {
+    const facing = Object.keys(normalizedRoles).filter(r => r !== "secretary" && normalizedRoles[r].user_facing);
+    userEntryRoles = facing.length > 0 ? facing : [Object.keys(normalizedRoles)[0]];
   }
-  const policy = manifest.claim_policy;
-  record(policy, "claim_policy", policyKeys);
-  check(policy.design_phase_issuer_role === null || knownRole(policy.design_phase_issuer_role),
-    "claim_policy.design_phase_issuer_role", "unknown role");
-  check(knownRole(policy.dev_phase_issuer_role), "claim_policy.dev_phase_issuer_role", "unknown role");
-  bool(policy.design_phase_requires_lead, "claim_policy.design_phase_requires_lead");
-  bool(policy.allow_pm_delegation, "claim_policy.allow_pm_delegation");
-  nameList(policy.design_artifact_allowlist, "claim_policy.design_artifact_allowlist", artifactPath);
+
+  let defaultActiveRoles;
+  if (manifest.default_active_roles !== undefined) {
+    optionalNameList(manifest.default_active_roles, "default_active_roles", knownRole);
+    defaultActiveRoles = [...manifest.default_active_roles];
+  } else {
+    defaultActiveRoles = [];
+  }
+
+  const roleAliases = {};
+  if (manifest.role_aliases !== undefined) {
+    record(manifest.role_aliases, "role_aliases");
+    for (const [alias, target] of Object.entries(manifest.role_aliases)) {
+      check(isRoleName(alias) && !knownRole(alias) && knownRole(target), `role_aliases.${alias}`, "invalid or ambiguous alias");
+      roleAliases[alias] = target;
+    }
+  }
+
+  let normalizedPolicy = {
+    design_phase_issuer_role: null,
+    design_phase_requires_lead: true,
+    design_artifact_allowlist: [],
+    dev_phase_issuer_role: null,
+    allow_pm_delegation: false
+  };
+  if (manifest.claim_policy !== undefined && manifest.claim_policy !== null) {
+    const policy = manifest.claim_policy;
+    record(policy, "claim_policy", [], policyKeys);
+    if (policy.design_phase_issuer_role !== undefined && policy.design_phase_issuer_role !== null) {
+      check(knownRole(policy.design_phase_issuer_role), "claim_policy.design_phase_issuer_role", "unknown role");
+    }
+    if (policy.dev_phase_issuer_role !== undefined && policy.dev_phase_issuer_role !== null) {
+      check(knownRole(policy.dev_phase_issuer_role), "claim_policy.dev_phase_issuer_role", "unknown role");
+    }
+    if (policy.design_phase_requires_lead !== undefined) {
+      bool(policy.design_phase_requires_lead, "claim_policy.design_phase_requires_lead");
+    }
+    if (policy.allow_pm_delegation !== undefined) {
+      bool(policy.allow_pm_delegation, "claim_policy.allow_pm_delegation");
+    }
+    if (policy.design_artifact_allowlist !== undefined) {
+      if (policy.design_phase_issuer_role) {
+        nameList(policy.design_artifact_allowlist, "claim_policy.design_artifact_allowlist", artifactPath);
+      } else {
+        optionalNameList(policy.design_artifact_allowlist, "claim_policy.design_artifact_allowlist", artifactPath);
+      }
+    } else if (policy.design_phase_issuer_role) {
+      throw invalidManifest("claim_policy.design_artifact_allowlist", "missing design artifact allowlist for design issuer");
+    }
+    normalizedPolicy = {
+      design_phase_issuer_role: policy.design_phase_issuer_role ?? null,
+      design_phase_requires_lead: policy.design_phase_requires_lead !== undefined ? policy.design_phase_requires_lead : true,
+      design_artifact_allowlist: Array.isArray(policy.design_artifact_allowlist) ? [...policy.design_artifact_allowlist] : [],
+      dev_phase_issuer_role: policy.dev_phase_issuer_role ?? null,
+      allow_pm_delegation: Boolean(policy.allow_pm_delegation)
+    };
+  }
+
+  const allowMultiPm = manifest.allow_multi_pm !== undefined ? manifest.allow_multi_pm : false;
+  if (manifest.allow_multi_pm !== undefined) bool(manifest.allow_multi_pm, "allow_multi_pm");
+  const expectedSingleScope = (!allowMultiPm && normalizedPolicy.dev_phase_issuer_role) ? "workspace" : null;
+  if (manifest.single_pm_scope !== undefined) {
+    if (normalizedPolicy.dev_phase_issuer_role) {
+      check(manifest.single_pm_scope === expectedSingleScope, "single_pm_scope", "inconsistent PM scope");
+    } else {
+      check(manifest.single_pm_scope === null, "single_pm_scope", "must be null when no dev_phase_issuer_role is declared");
+    }
+  }
+  const singlePmScope = manifest.single_pm_scope !== undefined ? manifest.single_pm_scope : expectedSingleScope;
+
+  if (manifest.require_kickoff_confirmation !== undefined) {
+    bool(manifest.require_kickoff_confirmation, "require_kickoff_confirmation");
+  }
+  const requireKickoffConfirmation = manifest.require_kickoff_confirmation !== undefined
+    ? manifest.require_kickoff_confirmation
+    : true;
 
   if (manifest.action_skills !== undefined) {
     record(manifest.action_skills, "action_skills");
@@ -142,7 +232,18 @@ export function validatePackManifest(manifest, expectedId = manifest?.pack_id) {
   if (manifest.worker_roles !== undefined) {
     optionalNameList(manifest.worker_roles, "worker_roles", knownRole);
   }
-  return manifest;
+
+  return {
+    ...manifest,
+    allow_multi_pm: allowMultiPm,
+    single_pm_scope: singlePmScope,
+    user_entry_roles: userEntryRoles,
+    default_active_roles: defaultActiveRoles,
+    role_aliases: roleAliases,
+    claim_policy: normalizedPolicy,
+    require_kickoff_confirmation: requireKickoffConfirmation,
+    roles: normalizedRoles
+  };
 }
 
 export function getPackActionSkillSpec(pack, actionId) {

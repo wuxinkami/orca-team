@@ -282,9 +282,9 @@ test("kickoff confirmation hard-blocks unconfirmed/stale/mismatched/phase-gated 
   assert.equal(confirmed.result.fresh_worker_per_task, true);
   assert.ok(confirmed.result.session_log_path);
 
-  // Verify ~/.agents/orca-team/session/<round>.md records the confirmed schedule table
+  // Verify ~/.agents/orca-team/session/<round>.md records the confirmed Session Schedule table
   const sessionDoc = fs.readFileSync(confirmed.result.session_log_path, "utf8");
-  assert.match(sessionDoc, /## 本次已确认调度模型配置/);
+  assert.match(sessionDoc, /## 本轮已确认会话分工表/);
   assert.match(sessionDoc, /gpt-6\.2-astra/);
   assert.match(sessionDoc, /gpt-6\.1-sol/);
   assert.match(sessionDoc, /gemini-4-hydrogen/);
@@ -306,15 +306,20 @@ test("kickoff confirmation hard-blocks unconfirmed/stale/mismatched/phase-gated 
   const mismatch = runCli(["secretary", "open", "--workspace", wsDir, "--role", "backend", "--surface", "chat", "--json"], baseEnv, { expectOk: false });
   assert.equal(mismatch.error.code, "ERR_KICKOFF_PLAN_MISMATCH");
 
-  // 5. Mutating disk routing.json for backend after confirmation MUST trigger ERR_KICKOFF_PLAN_STALE
+  // 5. Per ADR 0006: mutating disk routing.json mid-round updates defaults for future rounds / next kickoff-plan
+  //    and NEVER silently mutates the active round's confirmed Session Schedule!
   const patchFile = path.join(root, "mutate-backend.json");
   fs.writeFileSync(patchFile, JSON.stringify({
     backend: { default_candidate: "primary", candidates: { primary: { agent: "codex", model: "o3", enabled: true } } }
   }));
   runCli(["setup", "set-role", "--scope", "workspace", "--workspace", wsDir, "--from-json", patchFile, "--apply"], baseEnv);
-  const stale = runCli(["secretary", "open", "--workspace", wsDir, "--role", "backend", "--json"], baseEnv, { expectOk: false });
-  assert.equal(stale.error.code, "ERR_KICKOFF_PLAN_STALE");
-  assert.match(stale.error.details.markdown_plan, /o3/);
+  const openedBe = runCli(["secretary", "open", "--workspace", wsDir, "--role", "backend", "--json"], baseEnv).result;
+  assert.equal(openedBe.opened_count, 1);
+  assert.equal(openedBe.opened[0].member.model, "gpt-6.1-sol", "active round MUST obey confirmed Session Schedule, not mid-round disk edit");
+  const unapprovedDiskCand = runCli(["secretary", "open", "--workspace", wsDir, "--role", "backend", "--candidate", "primary", "--json"], baseEnv, { expectOk: false });
+  assert.ok(["ERR_CANDIDATE_NOT_FOUND", "ERR_KICKOFF_PLAN_MISMATCH"].includes(unapprovedDiskCand.error.code));
+  const refreshedPlan = runCli(["roster", "kickoff-plan", "--workspace", wsDir], baseEnv).result;
+  assert.match(refreshedPlan.markdown_plan, /o3/);
 
   // 6. mattpocock must be independently configured before use, and then enforces phase confirmation gate:
   const mpUnconfigured = runCli(["roster", "kickoff-plan", "--workspace", wsDir, "--pack", "mattpocock"], baseEnv, { expectOk: false });
@@ -657,7 +662,7 @@ test("fresh_worker_per_task policy configures global/workspace routing, injects 
   const setGlobal = runCli(["setup", "set-policy", "--scope", "global", "--fresh-worker-per-task", "true", "--apply"], baseEnv).result;
   assert.equal(setGlobal.applied, true);
   assert.equal(setGlobal.after_fresh_worker_per_task, true);
-  const globalRouting = JSON.parse(fs.readFileSync(path.join(homeDir, ".agents", "orca-team", "packs", "default", "routing.json"), "utf8"));
+  const globalRouting = JSON.parse(fs.readFileSync(path.join(homeDir, ".agents", "orca-team", "orchestrations", "default", "routing.json"), "utf8"));
   assert.equal(globalRouting.fresh_worker_per_task, true);
 
   const setWsFalse = runCli(["setup", "set-policy", "--scope", "workspace", "--workspace", wsDir, "--fresh-worker-per-task", "false", "--apply"], baseEnv).result;
@@ -666,8 +671,8 @@ test("fresh_worker_per_task policy configures global/workspace routing, injects 
   assert.equal(planFalse.fresh_worker_per_task, false);
   assert.equal(planFalse.fresh_worker_per_task_source, "workspace");
 
-  // Inherit removes workspace override -> falls back to global true
-  runCli(["setup", "set-policy", "--scope", "workspace", "--workspace", wsDir, "--fresh-worker-per-task", "inherit", "--apply"], baseEnv);
+  // Deleting workspace strategy folder falls back cleanly to global complete strategy (fresh_worker_per_task=true)
+  fs.rmSync(path.join(wsDir, ".agents", "orca-team", "orchestrations", "default"), { recursive: true, force: true });
   const planTrue = runCli(["roster", "kickoff-plan", "--workspace", wsDir], baseEnv).result;
   assert.equal(planTrue.fresh_worker_per_task, true);
   assert.equal(planTrue.fresh_worker_per_task_source, "global");
@@ -1115,7 +1120,7 @@ test("roster reset closes standby terminals, guards PM-issued/recipient claims a
 
 test("Astra P1-1 & P1-2: failed kickoff-confirm --save-scope leaves routing untouched, default_skills persist, whole-table does not unlock gated phase, and in-session selections survive phase confirmation", (t) => {
   const { homeDir, wsDir, statePath, baseEnv } = createCliFixture(t);
-  const wsRoutingPath = path.join(wsDir, ".agents", "orca-team", "packs", "default", "routing.json");
+  const wsRoutingPath = path.join(wsDir, ".agents", "orca-team", "orchestrations", "default", "routing.json");
 
   // 1. Unauthorized caller attempting kickoff-confirm --save-scope MUST fail with ZERO routing/roster side effects!
   const st = readState(statePath);
@@ -1156,7 +1161,7 @@ test("Astra P1-1 & P1-2: failed kickoff-confirm --save-scope leaves routing unto
 
   // 3. Invalid phase with --save-scope MUST fail with ZERO routing side effects!
   runCli(["setup", "init", "--scope", "global", "--pack", "mattpocock", "--apply"], baseEnv);
-  const wsMattRoutingPath = path.join(wsDir, ".agents", "orca-team", "packs", "mattpocock", "routing.json");
+  const wsMattRoutingPath = path.join(wsDir, ".agents", "orca-team", "orchestrations", "mattpocock", "routing.json");
   const badPhase = runCli([
     "roster", "kickoff-confirm",
     "--workspace", wsDir,
@@ -1186,10 +1191,12 @@ test("Astra P1-1 & P1-2: failed kickoff-confirm --save-scope leaves routing unto
   const feOpened = runCli(["secretary", "open", "--workspace", wsDir, "--role", "frontend", "--json"], baseEnv).result;
   assert.equal(feOpened.opened_count, 1);
 
-  // 5. Mutating ONLY fresh_worker_per_task on disk MUST trigger ERR_KICKOFF_PLAN_STALE on next launch!
+  // 5. Per ADR 0006: mutating fresh_worker_per_task on disk updates kickoff-plan defaults without mutating active round's Session Schedule!
   runCli(["setup", "set-policy", "--scope", "workspace", "--workspace", wsDir, "--fresh-worker-per-task", "false", "--apply"], baseEnv);
-  const policyDrift = runCli(["secretary", "open", "--workspace", wsDir, "--role", "backend", "--json"], baseEnv, { expectOk: false });
-  assert.equal(policyDrift.error.code, "ERR_KICKOFF_PLAN_STALE");
+  const planAfterPolicy = runCli(["roster", "kickoff-plan", "--workspace", wsDir], baseEnv).result;
+  assert.equal(planAfterPolicy.fresh_worker_per_task, false);
+  const beOpened = runCli(["secretary", "open", "--workspace", wsDir, "--role", "backend", "--json"], baseEnv).result;
+  assert.equal(beOpened.opened_count, 1);
 
   // 6. mattpocock whole-table --schedule-json mentioning pm MUST NOT auto-confirm implementation phase,
   //    AND subsequent --phase implementation confirmation MUST preserve earlier in-session model selections!
@@ -1589,7 +1596,7 @@ test("Astra P1-4 & P1-6 domain checks: chat successor hostId mismatch rejected a
 test("Astra Round-2 P1-1, P1-2, P1-7, P1-8 & P2-1: preview hash equals committed hash, save-scope default_candidate & rollback, partial reset preserves active worker policy, default handoff request retry/stage safety, and cross-pack quick-send", (t) => {
   const { homeDir, wsDir, statePath, baseEnv, bind } = createCliFixture(t);
   const runtimeDir = getRuntimeDir(bind.result.workspace_key, { homeDir });
-  const wsRoutingPath = path.join(wsDir, ".agents", "orca-team", "packs", "default", "routing.json");
+  const wsRoutingPath = path.join(wsDir, ".agents", "orca-team", "orchestrations", "default", "routing.json");
   runCli(["setup", "init", "--scope", "global", "--pack", "mattpocock", "--apply"], baseEnv);
 
   // 1. Round-2 P1-1: Preview table & plan_hash in kickoff-plan MUST include in-session overrides and match committed plan_hash 100%!
@@ -1912,7 +1919,7 @@ test("setup form lists all configurable items (default global scope, per-pack in
   assert.equal(runCli(["setup", "pack", "use", "mattpocock", "--scope", "global"], baseEnv, { expectOk: false }).error.code, "ERR_PACK_NOT_CONFIGURED");
 
   // Now independently configure mattpocock with DIFFERENT settings from default (delete policy stub & init cleanly)
-  fs.rmSync(path.join(homeDir, ".agents", "orca-team", "packs", "mattpocock", "routing.json"), { force: true });
+  fs.rmSync(path.join(homeDir, ".agents", "orca-team", "orchestrations", "mattpocock"), { recursive: true, force: true });
   runCli(["setup", "init", "--scope", "global", "--pack", "mattpocock", "--apply"], baseEnv);
   runCli(["setup", "set-policy", "--scope", "global", "--pack", "mattpocock", "--fresh-worker-per-task", "false", "--apply"], baseEnv);
   runCli(["setup", "set-role", "--scope", "global", "--pack", "mattpocock", "--role", "backend", "--candidate", "claude", "--agent", "claude", "--model", "deepseek-v4.1-flash", "--set-default", "--apply"], baseEnv);
@@ -1963,10 +1970,10 @@ test("setup form lists all configurable items (default global scope, per-pack in
 
   const md = form.markdown_form;
   assert.match(md, /保存范围（默认全局）/);
-  assert.match(md, /~\/\.agents\/orca-team\/packs\/default\/routing\.json/);
+  assert.match(md, /~\/\.agents\/orca-team\/orchestrations\/default\//);
   assert.match(md, /存储目录约定/);
   assert.match(md, /\.agents\/orca-team\//);
-  assert.match(md, /各蜂群策略独立配置状态/);
+  assert.match(md, /各编排策略配置状态/);
   assert.match(md, /默认激活的蜂群策略（`config\.json` 中的 `active_pack`）/);
   assert.match(md, /`default`/);
   assert.match(md, /`mattpocock`/);
@@ -2051,8 +2058,9 @@ test("all orca-team config and runtime files stay strictly under .agents/orca-te
       `Unexpected file written outside ~/.agents/orca-team/: ${f}`
     );
   }
-  assert.ok(allHomeFiles.some((f) => f.endsWith(`${path.sep}packs${path.sep}default${path.sep}routing.json`)), "Expected packs/default/routing.json");
-  assert.ok(allHomeFiles.some((f) => f.endsWith(`${path.sep}packs${path.sep}mattpocock${path.sep}routing.json`)), "Expected packs/mattpocock/routing.json");
+  assert.ok(allHomeFiles.some((f) => f.endsWith(`${path.sep}orchestrations${path.sep}default${path.sep}routing.json`)), "Expected orchestrations/default/routing.json");
+  assert.ok(allHomeFiles.some((f) => f.endsWith(`${path.sep}orchestrations${path.sep}default${path.sep}manifest.json`)), "Expected orchestrations/default/manifest.json");
+  assert.ok(allHomeFiles.some((f) => f.endsWith(`${path.sep}orchestrations${path.sep}mattpocock${path.sep}routing.json`)), "Expected orchestrations/mattpocock/routing.json");
   assert.ok(allHomeFiles.some((f) => f.endsWith(`${path.sep}config.json`)), "Expected config.json");
   assert.ok(allHomeFiles.some((f) => f.includes(`${path.sep}runtime${path.sep}`)), "Expected runtime files under ~/.agents/orca-team/runtime/");
   assert.ok(allHomeFiles.some((f) => f.includes(`${path.sep}session${path.sep}`)), "Expected session md under ~/.agents/orca-team/session/");
@@ -2080,8 +2088,11 @@ test("all orca-team config and runtime files stay strictly under .agents/orca-te
   assert.equal(runCli(["secretary", "bind", "--workspace", wsDir], baseEnv, { expectOk: false }).error.code, "ERR_CONFIG_NOT_INITIALIZED");
 
   const reinit = runCli(["setup", "init", "--scope", "global", "--apply"], baseEnv);
-  assert.equal(reinit.result.written.length, 2);
-  assert.equal(fs.realpathSync(reinit.result.target_file), fs.realpathSync(path.join(homeDir, ".agents", "orca-team", "packs", "default", "routing.json")));
+  assert.ok(reinit.result.written.some((p) => p.endsWith(`${path.sep}manifest.json`)));
+  assert.ok(reinit.result.written.some((p) => p.endsWith(`${path.sep}orchestration.md`)));
+  assert.ok(reinit.result.written.some((p) => p.endsWith(`${path.sep}routing.json`)));
+  assert.ok(reinit.result.written.some((p) => p.endsWith(`${path.sep}config.json`)));
+  assert.equal(fs.realpathSync(reinit.result.target_file), fs.realpathSync(path.join(homeDir, ".agents", "orca-team", "orchestrations", "default", "routing.json")));
 });
 
 test("openSetupUrl opens the system default browser across platforms without using Orca embedded tabs", async () => {
@@ -2127,9 +2138,9 @@ test("setup ui opens temporary loopback configurator without Orca tab, writes dr
   });
 
   // Record formal routing bytes before UI session to verify web UI NEVER mutates formal config directly
-  const formalDefaultPath = path.join(homeDir, ".agents", "orca-team", "packs", "default", "routing.json");
+  const formalDefaultPath = path.join(homeDir, ".agents", "orca-team", "orchestrations", "default", "routing.json");
   const formalDefaultBefore = fs.readFileSync(formalDefaultPath, "utf8");
-  const formalMattPath = path.join(homeDir, ".agents", "orca-team", "packs", "mattpocock", "routing.json");
+  const formalMattPath = path.join(homeDir, ".agents", "orca-team", "orchestrations", "mattpocock", "routing.json");
   assert.equal(fs.existsSync(formalMattPath), false);
 
   // 1. Launch temporary setup UI in background mode (--no-open in test to avoid popping a real desktop browser)
@@ -2170,7 +2181,7 @@ test("setup ui opens temporary loopback configurator without Orca tab, writes dr
   const htmlRes = await fetch(started.url);
   assert.equal(htmlRes.status, 200);
   const htmlText = await htmlRes.text();
-  assert.match(htmlText, /Orca Team 配置台/);
+  assert.match(htmlText, /Orca Team 编排策略配置台/);
   assert.match(htmlText, /暂存草稿并关闭服务/);
   assert.match(htmlText, /启用 <code>/);
   assert.match(htmlText, /开启后每个小步任务都会新开 Agent，从而保证会话干净的上下文。/);

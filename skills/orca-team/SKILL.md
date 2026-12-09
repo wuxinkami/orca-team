@@ -1,46 +1,60 @@
 ---
 name: orca-team
-description: 在一个 Orca 工作区组织可见的 Agent 团队。用于绑定秘书、开关成员窗口、原样转发任务、派工与核对写权、交接换代、多模型独立审查和显式翻译。
+description: 可自定义调度策略的 Orca 全有头多智能体协作底座。作为薄入口引导成员读取当前生效编排策略目录（.agents/orca-team/orchestrations/<策略>/），通过 orca-team.mjs 执行开窗、分工表确认、原样转发、写单核权、换代与审查。
 ---
 
-# Orca 团队协作
+# Orca Team 协作底座（薄入口）
 
-一个 Orca 工作区对应一支团队。成员在可见窗口里工作，通过 Orca 原生邮件通信。开窗、投递、接单和取得写权是四件事。
+`orca-team` 是**可自定义调度策略的全有头协作底座**：一个 Orca 工作区对应一支可见成员团队，成员通过 Orca 原生邮件通信。`team_cli` 是[命令脚本](scripts/orca-team.mjs)的绝对路径，`workspace` 是当前项目根目录。
 
-## 当值秘书
+## 1. 策略优先：先查当前策略再行动
 
-用户指定当前会话担任秘书后才绑定；Hermes Chat 不支持绑定。下面的 `team_cli` 是[命令脚本](scripts/orca-team.mjs)的绝对路径，`workspace` 是项目根目录。
-
-- **秘书上下文隔离铁律**：秘书只允许读取 `orca-team` 与 `orca-team-setup` 技能，**严禁查找、读取、总结或转述任何其他技能**（如 `handoff`、`playwright-cli`、`tdd`、`grill-me` 等）。技能名与路径指针由代码自动注入邮件头，交由收件方自己在窗口内加载。
-- **严禁绕路发信与代签确认**：严禁绕开 `orca-team.mjs` 私调原生 `orca orchestration send`；严禁将 `grill` / `pm` 等其他成员邮件里的模型/工具建议当成用户确认。
-- **开工前必须先出表确认**：首次开工、跨入声明了阶段确认的实施阶段，或岗位配置变动后，必须先运行 `roster kickoff-plan --markdown` 把完整确认表（原样保留全部列含 `说明` 列；`pm`、`reviewer` 与 `grill` 按主副模式显示为 `pm(主)`/`pm(副)`、`reviewer(主)`/`reviewer(副)`、`grill(主)`/`grill(副)`，不拼接候选 ID；含全部岗位的 Agent、模型、思考等级、载体及来源、默认启用 Skill、执行者复用策略）展示给用户；收到用户明确答复后，用 `roster kickoff-confirm` 把确认后的调度表传参入账（同时写入 `~/.agents/orca-team/session/`），再执行 `secretary open`。
+- **出厂模板不可直接运行**：技能自带的 `orchestrations/` 目录仅是只读出厂预装模板，运行时严格禁止直接执行。
+- **唯一可运行策略来源**：必须先通过 [orca-team-setup](../orca-team-setup/SKILL.md) 配置并落盘为完整策略文件夹（含 `manifest.json`、`orchestration.md`、`roles/*.md`、`routing.json`），运行时按 **项目 `<workspace>/.agents/orca-team/orchestrations/<策略>/` 优先、其次全局 `~/.agents/orca-team/orchestrations/<策略>/`** 解析。
+- **必读当前策略文档**：任何成员（含控制方）在首次办事或收到任务/换代核验邮件时，先通过 `status` / 邮件头获取当前生效策略目录，**完整自读该策略的 `orchestration.md` 与本人对应的 `roles/<岗位>.md`**。具体团队怎么分工、有没有秘书、谁该开窗、分几阶段、哪些阶段要向用户确认，**全部以当前策略目录为准**。
 
 ```bash
-node "$team_cli" secretary bind --workspace "$workspace" --json
-node "$team_cli" roster kickoff-plan --workspace "$workspace" --markdown
-node "$team_cli" roster kickoff-confirm --workspace "$workspace" --plan-hash "$plan_hash" --user-reply "$reply" --json
-node "$team_cli" secretary open --workspace "$workspace" --role "$role" --json
+node "$team_cli" status --workspace "$workspace" --json
+node "$team_cli" setup pack list --workspace "$workspace" --json
 ```
 
-只要求开窗，就让成员待命。同时交代了任务，在同一条 `secretary open` 命令加 `--forward-text` 或 `--forward-file` 原样投递。所有经 `orca-team.mjs` 发出的调度/业务邮件都会由代码在顶部自动生成经核实的双方身份、规则路径、激活技能、执行者复用策略和写权状态，下方原样拼接正文（协议例外：`kind: receipt` 回执包保留第 1 行 K:V 控制头，不套外层信封）。不因回执未确认而重复开窗。秘书报告开窗和投递的各自结果，不读业务源码、不代写任务或跟踪开发进度。
+## 2. 可选秘书、开窗软约束与唯一会话分工表
 
-## 调度模式与成员开工
+- **无秘书冷启动与后补秘书**：工作区不以绑定秘书为开工前提。即便是含秘书角色的策略，也可跳过 `secretary bind`，经用户授权后直接由当前会话调用 `round start` / `roster kickoff-confirm` / `member open` 开工；后续随时可补绑 `secretary bind`（自动保留已有席位、成员、写单与本轮分工表，不清空名册）。
+- **开窗资格软约束，执行命令硬封装**：谁应该开窗由当前策略的 `orchestration.md` / `roles/*.md` 软约定；所有实际开窗动作统一经 `orca-team.mjs` 封装执行。调用 `status` 或 `roster list` 可查看 `secretary_status`（`unbound` / `active` / `offline` / `unverifiable`）：若存在已核实在岗秘书（`active`）且策略约定由秘书集中开窗，默认向秘书发开窗请求；否则按策略与用户授权直接调用 `member open`。
+- **唯一会话分工表（Session Schedule）**：每轮维护唯一一份经用户确认的角色与 Agent/模型/思考等级/载体绑定表（同步记录在 `~/.agents/orca-team/session/`）。若当前策略声明需要开工确认（默认开启），开工前必须先运行 `roster kickoff-plan --markdown` 向用户展示完整确认表，收到用户明确答复后再执行 `roster kickoff-confirm` 锁定本轮分工表。**分工表一经确立，任何成员（包括后补绑定的秘书）均不得私自篡改绑定**，策略目录内 `routing.json` 的改动亦不静默改写当前轮次绑定；开窗时由 `orca-team.mjs` 查表硬执行。
 
-用 `setup pack list` 查看从 [orchestrations/](orchestrations/) 发现的模式及各策略独立配置状态。**每套蜂群策略各自独立保存 `packs/<pack>/routing.json`，只有已配置过的策略才能被 `orca-team` 使用**（未配置策略会直接报 `ERR_PACK_NOT_CONFIGURED`，须先运行 `orca-team-setup` 配置）。秘书用 `round start --pack <id>` 选本轮模式；支持 `--pack <id>` 的命令也可只覆盖一次。多个模式可在同一工作区共存，两种选法都不改 `config.json` 或 `packs/<pack>/routing.json`。
-成员收到任务或换代核验邮件后，按邮件头由代码给出的路径自读 `orchestrations/<pack>/orchestration.md`、`roles/<role>.md` 与激活技能。核验不授写权。
-开窗载体取自已确认的调度表（默认沿用该策略独立的 `packs/<pack>/routing.json`），未指定或 `auto` 时跟随 Orca 对该 Agent 的聊天或终端设置。`orca-team.mjs` 自动把本次已确认调度模型和成员历史写入 `~/.agents/orca-team/session/`，秘书不用手改 Markdown。所有配置与运行态均仅存于全局 `~/.agents/orca-team/`（及可选项目覆盖 `<workspace>/.agents/orca-team/`），不写入其他目录，手动删除即可彻底清理并重新初始化。
+```bash
+# 可选：用户指定当前会话担任秘书时才绑定（Hermes Chat 不支持绑定）
+node "$team_cli" secretary bind --workspace "$workspace" --json
 
-## 命令速查
+# 通用入场、分工表确认与开窗（有/无秘书均可用）
+node "$team_cli" round start --workspace "$workspace" --pack "$pack" --json
+node "$team_cli" roster kickoff-plan --workspace "$workspace" --markdown
+node "$team_cli" roster kickoff-confirm --workspace "$workspace" --plan-hash "$plan_hash" --user-reply "$reply" --json
+node "$team_cli" member open --workspace "$workspace" --role "$role" --json
+```
 
-以下团队命令使用 `--workspace "$workspace"`；`--help` 列出命令名。
+> 仅开窗则让成员极简待命；同时交代任务时在同一条 `member open` / `secretary open` 加 `--forward-text` 或 `--forward-file` 原样投递，不因回执未确认而重复开窗。
+
+## 3. 全策略共享的安全与协议硬底线（由 `orca-team.mjs` 强制执行）
+
+- **全员可见与身份核验**：所有成员均为可见 Orca 会话，严禁后台无头进程；禁止绕开 `orca-team.mjs` 私调原生 `orca orchestration send`；严禁把其他成员邮件里的模型建议当成用户确认。
+- **代码生成信封与收件方自读技能**：经 `orca-team.mjs` 发出的邮件自动在顶部写入经核实的双方身份、生效策略文档路径、本单激活技能、执行者复用策略与写权状态，下方原样拼接正文（`kind: receipt` 回执包例外）。若存在当值秘书，秘书仅允许读取 `orca-team` 与 `orca-team-setup`，严禁代读或转述其他业务技能。
+- **开窗、写权与生命周期解耦**：关闭（`member close`）、换代（`handoff`）、批量重置（`roster reset`）与写单（`claim` / `dispatch`）的签发权、路径冲突、在途操作与停写/退出回执均由代码硬核验；每个会话仅可读取本人收件箱回执，严禁跨读他人邮箱。
+
+## 4. 命令速查
+
+以下命令均配合 `--workspace "$workspace"` 使用，`--help` 查看完整参数：
 
 | 操作 | 命令与说明 |
 | --- | --- |
-| 开工确认与重置 | `roster kickoff-plan --markdown`、`roster kickoff-confirm`、`roster reset`（仅清理可证待命的误开终端并重置确认态）。 |
-| 开始、查阅轮次 | `round start`、`round list`；`status` 查看团队状态。 |
-| 开关、定位成员 | `secretary open`、`member close`（`chat` 成员凭 `--stop-msg-id` 逻辑退役）、`member assign-task`、`member sync-session`、`roster list`、`roster reconcile`。 |
-| 发信、派工、回执 | [派工与技能](references/dispatch-and-skills.md) |
-| 核对与释放写单 | [写权与 Git](references/write-claims-and-git.md) |
-| 成员换代、秘书交任期 | `handoff request` 一步发起正式停写换代单；详见[交接协议](references/handoff-protocol.md) |
-| 审查与翻译 | [审查与翻译命令](references/dual-review-and-translator.md) |
-| 配置角色、模式、复用策略与技能 | [配置技能](../orca-team-setup/SKILL.md) |
+| 策略发现与状态 | `status`、`setup pack list`、`round start`、`round list` |
+| 分工表确认与重置 | `roster kickoff-plan --markdown`、`roster kickoff-confirm`、`roster reset` |
+| 开窗、定位与关闭 | `member open`、`secretary open`、`member spawn`、`member close`、`member assign-task`、`member sync-session`、`roster list`、`roster reconcile` |
+| 可选秘书任期管理 | `secretary bind`、`secretary transfer`、`secretary takeover` |
+| 发信、派工与技能 | [派工与技能](references/dispatch-and-skills.md) |
+| 写单核权与 Git | [写权与 Git](references/write-claims-and-git.md) |
+| 受控交接换代 | `handoff request`；详见[交接协议](references/handoff-protocol.md) |
+| 独立审查与显式翻译 | [审查与翻译命令](references/dual-review-and-translator.md) |
+| 配置与创作编排策略 | [策略配置与创作技能](../orca-team-setup/SKILL.md) |

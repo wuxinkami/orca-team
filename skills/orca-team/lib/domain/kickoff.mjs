@@ -8,8 +8,8 @@ import { canonicalRoutingRoles, loadEffectiveConfig, normalizeRoleKey } from "..
 import { normalizeSurface, validateLaunchPreferences } from "../orca/capabilities.mjs";
 import { validateSkillName } from "../protocol/skills.mjs";
 import { getRolePhase, listOtherPackExclusiveRoles } from "../packs/registry.mjs";
-import { assertOnDutySecretary, readRoster } from "../runtime/roster-store.mjs";
-import { ensureActiveRoundInRoster, saveRosterWithSessionLogs, withSessionLogWarning } from "./rounds.mjs";
+import { assertControlCaller, readRoster } from "../runtime/roster-store.mjs";
+import { buildColdStartRoster, ensureActiveRoundInRoster, saveRosterWithSessionLogs, withSessionLogWarning } from "./rounds.mjs";
 
 function sha256Json(value) {
   return crypto.createHash("sha256").update(JSON.stringify(value), "utf8").digest("hex");
@@ -128,7 +128,6 @@ function computeDiskRoleHash(packId, roleName, roleObj) {
     default_skills: roleObj.default_skills,
     candidates: Object.fromEntries(
       Object.entries(roleObj.candidates || {})
-        .filter(([, c]) => c.enabled !== false)
         .map(([cid, c]) => [cid, {
           enabled: c.enabled, agent: c.agent, model: c.model, effort: c.effort, surface: c.surface
         }])
@@ -165,7 +164,7 @@ export function buildCanonicalSchedule({ effective, pack = effective.pack, sched
     diskRoles[roleName] = diskRole;
     diskRoleHashes[roleName] = computeDiskRoleHash(pack.pack_id, roleName, diskRole);
 
-    // Preserve earlier in-session confirmed overrides for roles whose disk configuration has not drifted.
+    // Preserve earlier in-round confirmed overrides for roles whose disk configuration has not drifted.
     const priorApproved = priorConfirmation?.approved_schedule?.roles?.[roleName];
     const priorDiskHash = priorConfirmation?.source_disk_role_hashes?.[roleName];
     if (priorApproved && priorDiskHash === diskRoleHashes[roleName]) {
@@ -244,7 +243,6 @@ function inferConfirmedPhases(pack, explicitPhase, previousPhases = []) {
   if (!phases || typeof phases !== "object") {
     return Array.from(result).sort();
   }
-  // Always confirm phases that do not require an explicit phase gate (e.g. design).
   for (const [phaseId, spec] of Object.entries(phases)) {
     if (!spec.requires_phase_confirmation) result.add(phaseId);
   }
@@ -260,12 +258,41 @@ function inferConfirmedPhases(pack, explicitPhase, previousPhases = []) {
     }
     result.add(explicitPhase);
   }
-  // Never auto-confirm a gated phase (requires_phase_confirmation=true) merely because a whole schedule table mentioned its roles.
   return Array.from(result).sort();
+}
+
+function selectTargetRoundForPack(roster, packId) {
+  const activeRound = ensureActiveRoundInRoster(roster, { packId });
+  if (!activeRound.pack_id || activeRound.pack_id === packId) return activeRound;
+  const matching = Object.values(roster.rounds || {})
+    .filter((r) => r.pack_id === packId)
+    .sort((a, b) => String(b.started_at || "").localeCompare(String(a.started_at || "")));
+  return matching[0] || activeRound;
+}
+
+export function getPackKickoffConfirmation(roster, packId, { roundId = null } = {}) {
+  if (!roster) return null;
+  const activeRoundId = roundId || roster.active_round_id || null;
+  const round = activeRoundId ? roster.rounds?.[activeRoundId] : null;
+  // 1. Prefer round-scoped Session Schedule matching the requested pack (ADR 0006)
+  if (round?.kickoff_confirmation && round.kickoff_confirmation.pack_id === packId) {
+    return round.kickoff_confirmation;
+  }
+  // 2. Fallback to pack-keyed confirmation if it belongs to the active round or a legacy workspace without round_id
+  const byPack = roster.kickoff_confirmations && Object.hasOwn(roster.kickoff_confirmations, packId)
+    ? roster.kickoff_confirmations[packId]
+    : (roster.kickoff_confirmation?.pack_id === packId ? roster.kickoff_confirmation : null);
+  if (!byPack) return null;
+  if (activeRoundId && byPack.round_id && byPack.round_id !== activeRoundId && round?.pack_id === packId) {
+    // A brand-new round for the same pack starts with a clean Session Schedule until confirmed
+    return null;
+  }
+  return byPack;
 }
 
 export function confirmKickoffSchedule({
   runtimeDir,
+  workspace = null,
   homeDir = null,
   sessionDir = null,
   caller,
@@ -281,15 +308,21 @@ export function confirmKickoffSchedule({
   const lock = acquireWorkspaceLock(runtimeDir, lockOptions);
   try {
     assertRuntimeConsistent(runtimeDir);
-    const roster = readRoster(runtimeDir);
-    const sec = assertOnDutySecretary(roster, caller);
+    let roster = readRoster(runtimeDir);
+    if (!roster) {
+      if (!workspace) {
+        throw new OrcaTeamError("ERR_ROSTER_NOT_INITIALIZED", "No roster exists for this workspace and workspace metadata was not provided.");
+      }
+      roster = buildColdStartRoster({ workspace, caller, pack, packId: pack.pack_id });
+    }
+    const ctrl = assertControlCaller(roster, caller, { action: "kickoff" });
+    const round = selectTargetRoundForPack(roster, pack.pack_id);
 
-    const prev = roster.kickoff_confirmations?.[pack.pack_id] ||
-      (roster.kickoff_confirmation?.pack_id === pack.pack_id ? roster.kickoff_confirmation : null);
-    const sameTenureAndPack = Boolean(prev && prev.tenure_id === sec.tenure_id && prev.pack_id === pack.pack_id);
-    const priorConfirmation = sameTenureAndPack ? prev : null;
+    const prev = getPackKickoffConfirmation(roster, pack.pack_id, { roundId: round.round_id });
+    const sameRoundAndPack = Boolean(prev && prev.pack_id === pack.pack_id && (!prev.round_id || prev.round_id === round.round_id));
+    const priorConfirmation = sameRoundAndPack ? prev : null;
 
-    // Preview baseline MUST match buildKickoffPlan 100% (disk + non-drifted same-tenure overrides).
+    // Preview baseline MUST match buildKickoffPlan 100% (disk + non-drifted same-round overrides).
     const previewBaseline = buildCanonicalSchedule({ effective, pack, priorConfirmation });
     if (planHash && planHash !== previewBaseline.plan_hash) {
       throw new OrcaTeamError(
@@ -303,21 +336,19 @@ export function confirmKickoffSchedule({
     const confirmedPhases = inferConfirmedPhases(
       pack,
       explicitPhase,
-      sameTenureAndPack ? (prev.confirmed_phases || []) : []
+      sameRoundAndPack ? (prev.confirmed_phases || []) : []
     );
 
-    // Validate full proposed schedule BEFORE any optional disk persistence!
     let canonical = scheduleInput
       ? buildCanonicalSchedule({ effective, pack, scheduleInput, priorConfirmation })
       : previewBaseline;
 
     let rollbackSave = null;
     if (typeof onValidatedBeforeWrite === "function") {
-      const saveOutcome = onValidatedBeforeWrite({ canonical, confirmedPhases, roster, sec });
+      const saveOutcome = onValidatedBeforeWrite({ canonical, confirmedPhases, roster, sec: ctrl });
       const postSaveEffective = saveOutcome?.postSaveEffective ?? saveOutcome ?? null;
       rollbackSave = typeof saveOutcome?.rollback === "function" ? saveOutcome.rollback : null;
       if (postSaveEffective) {
-        // Recompute disk baseline hashes from the freshly saved routing config while preserving the exact confirmed schedule!
         const postDisk = buildCanonicalSchedule({ effective: postSaveEffective, pack });
         canonical = {
           ...canonical,
@@ -327,20 +358,14 @@ export function confirmKickoffSchedule({
       }
     }
 
-    const activeRound = ensureActiveRoundInRoster(roster, { packId: pack.pack_id });
-    let round = activeRound;
-    if (activeRound.pack_id && activeRound.pack_id !== pack.pack_id) {
-      const matching = Object.values(roster.rounds || {})
-        .filter((r) => r.pack_id === pack.pack_id)
-        .sort((a, b) => String(b.started_at || "").localeCompare(String(a.started_at || "")));
-      if (matching.length > 0) round = matching[0];
-    }
     const now = new Date().toISOString();
     const record = {
       confirmation_id: `kcf_${Date.now().toString(36)}_${crypto.randomBytes(3).toString("hex")}`,
-      recorded_by: "secretary_record",
+      recorded_by: ctrl.is_secretary ? "secretary_record" : "workspace_session",
+      recorded_by_address: ctrl.address || null,
+      recorded_by_role: ctrl.role || null,
       workspace_key: roster.workspace_key,
-      tenure_id: sec.tenure_id,
+      tenure_id: ctrl.tenure_id || null,
       pack_id: pack.pack_id,
       round_id: round.round_id,
       plan_hash: canonical.plan_hash,
@@ -362,16 +387,7 @@ export function confirmKickoffSchedule({
       updated_at: now
     };
     if (!round.pack_id || round.pack_id === pack.pack_id) {
-      round.kickoff_confirmation = {
-        confirmation_id: record.confirmation_id,
-        recorded_by: record.recorded_by,
-        plan_hash: record.plan_hash,
-        confirmed_phases: record.confirmed_phases,
-        fresh_worker_per_task: record.fresh_worker_per_task,
-        note: record.note,
-        confirmed_at: record.confirmed_at,
-        approved_schedule: record.approved_schedule
-      };
+      round.kickoff_confirmation = { ...record };
       round.updated_at = now;
     }
 
@@ -407,15 +423,6 @@ export function reloadDiskEffectiveIfApplicable({ effective, homeDir = null, wor
   });
 }
 
-export function getPackKickoffConfirmation(roster, packId) {
-  if (!roster) return null;
-  if (roster.kickoff_confirmations && Object.hasOwn(roster.kickoff_confirmations, packId)) {
-    return roster.kickoff_confirmations[packId];
-  }
-  if (roster.kickoff_confirmation?.pack_id === packId) return roster.kickoff_confirmation;
-  return null;
-}
-
 export function assertKickoffApprovedForLaunch({
   roster,
   pack,
@@ -430,17 +437,27 @@ export function assertKickoffApprovedForLaunch({
   if (effective && effective.pack_configured === false) {
     throw new OrcaTeamError(
       "ERR_PACK_NOT_CONFIGURED",
-      `Pack "${pack.pack_id}" is not configured (missing configured packs/${pack.pack_id}/routing.json). Only configured packs may be used by orca-team.`,
+      `Strategy "${pack.pack_id}" is not materialized under .agents/orca-team/orchestrations/${pack.pack_id}/. Built-in presets cannot run directly; run orca-team-setup first.`,
       { packId: pack.pack_id, role: canonicalRole }
     );
   }
 
   const conf = getPackKickoffConfirmation(roster, pack.pack_id);
-  const secTenure = roster?.secretary?.tenure_id || null;
-  if (!conf || (secTenure && conf.tenure_id !== secTenure) || conf.pack_id !== pack.pack_id) {
+  const requireConfirmation = pack?.manifest?.require_kickoff_confirmation !== false;
+
+  // Optional opt-out for strategies that explicitly declare require_kickoff_confirmation: false
+  // when no explicit Session Schedule has been pinned yet for this round.
+  if (!conf && !requireConfirmation) {
+    const rolePhase = getRolePhase(pack, canonicalRole);
+    if (!rolePhase.requires_phase_confirmation) {
+      return { approved: true, confirmation: null, approvedRole: null, approvedCandidate: candidate };
+    }
+  }
+
+  if (!conf || conf.pack_id !== pack.pack_id) {
     throw new OrcaTeamError(
       "ERR_KICKOFF_CONFIRMATION_REQUIRED",
-      `Kickoff schedule for pack "${pack.pack_id}" has not been confirmed in this workspace tenure. Run "roster kickoff-plan --markdown", show the full role/tool/model/effort/surface/skills table to the user, and run "roster kickoff-confirm" before opening members.`,
+      `Session Schedule for strategy "${pack.pack_id}" has not been confirmed in this round. Run "roster kickoff-plan --markdown", show the full role/tool/model/effort/surface/skills table to the user, and run "roster kickoff-confirm" before opening members.`,
       { packId: pack.pack_id, role: canonicalRole }
     );
   }
@@ -454,37 +471,15 @@ export function assertKickoffApprovedForLaunch({
     );
   }
 
-  // If routing.json on disk was mutated for this role or fresh_worker_per_task policy after confirmation, reject as stale until re-confirmed.
-  if (effective && conf.source_disk_fresh_worker_per_task !== undefined) {
-    if (Boolean(effective.fresh_worker_per_task) !== Boolean(conf.source_disk_fresh_worker_per_task)) {
-      throw new OrcaTeamError(
-        "ERR_KICKOFF_PLAN_STALE",
-        "The fresh_worker_per_task policy changed on disk after kickoff confirmation; show updated \"roster kickoff-plan --markdown\" to the user and re-confirm before opening.",
-        {
-          packId: pack.pack_id,
-          role: canonicalRole,
-          confirmedDiskPolicy: Boolean(conf.source_disk_fresh_worker_per_task),
-          currentDiskPolicy: Boolean(effective.fresh_worker_per_task)
-        }
-      );
-    }
-  }
-  if (effective && conf.source_disk_role_hashes && Object.hasOwn(conf.source_disk_role_hashes, canonicalRole)) {
-    const currentDisk = buildCanonicalSchedule({ effective, pack }).disk_role_hashes[canonicalRole];
-    if (currentDisk !== conf.source_disk_role_hashes[canonicalRole]) {
-      throw new OrcaTeamError(
-        "ERR_KICKOFF_PLAN_STALE",
-        `Configuration for role "${canonicalRole}" changed on disk after kickoff confirmation; show updated "roster kickoff-plan --markdown" to the user and re-confirm before opening.`,
-        { packId: pack.pack_id, role: canonicalRole }
-      );
-    }
-  }
-
+  // ADR 0006: Once the round's Session Schedule is confirmed, it is the single authoritative binding table
+  // for this round. Editing strategy routing.json on disk updates defaults for future rounds and NEVER
+  // silently alters the active round's bindings; any role/candidate not in the confirmed Session Schedule
+  // is rejected below until the user explicitly re-confirms.
   const approvedRole = conf.approved_schedule?.roles?.[canonicalRole];
   if (!approvedRole || !approvedRole.enabled) {
     throw new OrcaTeamError(
       "ERR_KICKOFF_ROLE_UNAPPROVED",
-      `Role "${canonicalRole}" is not enabled/approved in the confirmed kickoff schedule; re-confirm with the user first.`,
+      `Role "${canonicalRole}" is not enabled/approved in the active round's Session Schedule; re-confirm with the user first.`,
       { packId: pack.pack_id, role: canonicalRole }
     );
   }
@@ -503,7 +498,7 @@ export function assertKickoffApprovedForLaunch({
   if (!matched) {
     throw new OrcaTeamError(
       "ERR_KICKOFF_PLAN_MISMATCH",
-      `Launch parameters for role "${canonicalRole}" (${candidate?.agent || "unknown"} / ${launchModel || "CLI default"} / ${launchEffort || "default"} / ${launchSurface || "auto"}) do not match the confirmed kickoff schedule. Show the updated table to the user and run "roster kickoff-confirm".`,
+      `Launch parameters for role "${canonicalRole}" (${candidate?.agent || "unknown"} / ${launchModel || "CLI default"} / ${launchEffort || "default"} / ${launchSurface || "auto"}) do not match the confirmed Session Schedule. Show the updated table to the user and run "roster kickoff-confirm".`,
       {
         packId: pack.pack_id,
         role: canonicalRole,
@@ -525,16 +520,13 @@ export function resolveEffectiveRoleFromSchedule({ roster, effective, pack, role
   const canonicalRole = normalizeRoleKey(role, pack);
   const diskRole = effective?.roles?.[canonicalRole] || null;
   const conf = getPackKickoffConfirmation(roster, pack.pack_id);
-  const secTenure = roster?.secretary?.tenure_id || null;
-  if (conf && conf.pack_id === pack.pack_id && (!secTenure || conf.tenure_id === secTenure)) {
+  if (conf && conf.pack_id === pack.pack_id) {
     const approvedRole = conf.approved_schedule?.roles?.[canonicalRole];
     if (approvedRole) {
+      // Strictly use the active round's confirmed Session Schedule candidates (never silently pull unconfirmed disk edits).
       return {
         ...approvedRole,
-        candidates: {
-          ...(diskRole?.candidates || {}),
-          ...(approvedRole.candidates || {})
-        },
+        candidates: { ...(approvedRole.candidates || {}) },
         from_confirmed_schedule: true
       };
     }

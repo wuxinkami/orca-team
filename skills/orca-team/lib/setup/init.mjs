@@ -1,9 +1,10 @@
 import fs from "node:fs";
 import { writeExclusiveFile } from "../core/lock-store.mjs";
-import { initialRouting, withRoutingLock } from "./routing-file.mjs";
+import { ensureStrategyDocsMaterialized, initialRouting, withRoutingLock } from "./routing-file.mjs";
 
 export function setupInit({ skillRoot, homeDir, workspaceRoot, scope = "global", packId = null, apply = false } = {}) {
-  return withRoutingLock({ homeDir, workspaceRoot, scope, packId, skillRoot, apply }, ({ baseDir, dir, file, configFile, pack, packId: resolvedPackId }) => {
+  return withRoutingLock({ homeDir, workspaceRoot, scope, packId, skillRoot, apply }, (target) => {
+    const { baseDir, dir, file, configFile, pack, packId: resolvedPackId } = target;
     const result = {
       scope,
       pack_id: resolvedPackId,
@@ -17,7 +18,13 @@ export function setupInit({ skillRoot, homeDir, workspaceRoot, scope = "global",
       skipped_existing: []
     };
 
+    const manifestFile = `${dir}/manifest.json`;
+    const docsExist = fs.existsSync(manifestFile);
     const routingExists = fs.existsSync(file);
+
+    if (!docsExist) {
+      result.planned_writes.push(manifestFile);
+    }
     if (routingExists) {
       result.skipped_existing.push(file);
     } else {
@@ -30,8 +37,11 @@ export function setupInit({ skillRoot, homeDir, workspaceRoot, scope = "global",
     }
 
     if (apply) {
+      const docWrites = ensureStrategyDocsMaterialized(target, { sourcePack: pack });
+      result.written.push(...docWrites);
+
       if (!routingExists) {
-        const routing = initialRouting({ homeDir, scope, pack, skillRoot });
+        const routing = initialRouting({ homeDir, workspaceRoot, scope, pack, skillRoot });
         try {
           writeExclusiveFile(file, JSON.stringify(routing, null, 2) + "\n");
           result.written.push(file);

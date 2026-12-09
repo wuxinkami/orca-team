@@ -27,105 +27,102 @@ function makeTempDirs() {
   return { root, homeDir, wsDir };
 }
 
-test("loadEffectiveConfig merges by role and stable candidate_id, dropping stale effort on agent/model change", () => {
-  const { homeDir, wsDir } = makeTempDirs();
-  fs.writeFileSync(
-    path.join(homeDir, ".agents", "orca-team", "routing.json"),
-    JSON.stringify({
-      schema_version: 1,
-      active_orchestration: "default",
-      roles: {
-        backend: {
-          enabled: true,
-          default_candidate: "c1",
-          default_skills: ["tdd", "code-review"],
-          candidates: {
-            c1: { enabled: true, agent: "codex", model: "gpt-6.2-astra", effort: "high", surface: "terminal" },
-            c2: { enabled: true, agent: "claude", model: "claude-opus-4", effort: "max", surface: "terminal" }
-          }
-        },
-        reviewer: {
-          enabled: true,
-          default_candidate: "c1",
-          candidates: {
-            c1: { enabled: true, agent: "codex", model: "gpt-6.2-astra", effort: "high" }
-          }
-        }
-      }
-    })
-  );
+function materializeStrategy(baseRoot, packId, routingObj, { srcPackDir = path.join(skillRoot, "orchestrations", packId) } = {}) {
+  const destDir = path.join(baseRoot, ".agents", "orca-team", "orchestrations", packId);
+  fs.mkdirSync(destDir, { recursive: true });
+  fs.cpSync(srcPackDir, destDir, { recursive: true });
+  const routingPath = path.join(destDir, "routing.json");
+  if (typeof routingObj === "string") {
+    fs.writeFileSync(routingPath, routingObj);
+  } else {
+    fs.writeFileSync(routingPath, JSON.stringify({ schema_version: 2, pack_id: packId, ...routingObj }, null, 2));
+  }
+  return { dir: destDir, routingPath };
+}
 
-  // Project overrides: c1 changes model (must drop effort!), c2 changes agent (must drop model+effort!), default_skills clears with []
-  fs.writeFileSync(
-    path.join(wsDir, ".agents", "orca-team", "routing.json"),
-    JSON.stringify({
-      schema_version: 1,
-      roles: {
-        backend: {
-          default_skills: [],
-          candidates: {
-            c1: { model: "gpt-6.3-codex" },
-            c2: { agent: "antigravity", model: "gemini-4-neon-xhigh" }
-          }
+test("complete strategy folder resolution prefers project over global and drops stale effort on role edits", () => {
+  const { homeDir, wsDir } = makeTempDirs();
+  materializeStrategy(homeDir, "default", {
+    roles: {
+      backend: {
+        enabled: true,
+        default_candidate: "c1",
+        default_skills: ["tdd", "code-review"],
+        candidates: {
+          c1: { enabled: true, agent: "codex", model: "gpt-6.2-astra", effort: "high", surface: "terminal" },
+          c2: { enabled: true, agent: "claude", model: "claude-opus-4", effort: "max", surface: "terminal" }
+        }
+      },
+      reviewer: {
+        enabled: true,
+        default_candidate: "c1",
+        candidates: {
+          c1: { enabled: true, agent: "codex", model: "gpt-6.2-astra", effort: "high" }
         }
       }
-    })
-  );
+    }
+  });
+
+  // Project-scope setup edits clone global complete strategy into project orchestrations/default/ and apply edits cleanly
+  setupSetRole({
+    homeDir, workspaceRoot: wsDir, scope: "workspace", packId: "default", role: "backend",
+    candidateId: "c1", model: "gpt-6.3-codex", apply: true
+  });
+  setupSetRole({
+    homeDir, workspaceRoot: wsDir, scope: "workspace", packId: "default", role: "backend",
+    candidateId: "c2", agent: "antigravity", model: "gemini-4-neon-xhigh", apply: true
+  });
 
   const eff = loadEffectiveConfig({ homeDir, workspaceRoot: wsDir });
-  assert.deepEqual(eff.roles.backend.default_skills, []);
-  assert.equal(eff.roles.backend.provenance.default_skills, "workspace");
+  assert.equal(eff.active_strategy_scope, "workspace");
 
-  // c1 changed model -> dropped global effort
+  // c1 changed model -> dropped stale effort while keeping surface
   assert.equal(eff.roles.backend.candidates.c1.agent, "codex");
   assert.equal(eff.roles.backend.candidates.c1.model, "gpt-6.3-codex");
   assert.equal(eff.roles.backend.candidates.c1.effort, null);
-  assert.ok(eff.roles.backend.candidates.c1.dropped_inherited_fields.includes("effort"));
   assert.equal(eff.roles.backend.candidates.c1.surface, "terminal");
 
   // c2 changed agent -> dropped old model & effort, took new antigravity model without effort
   assert.equal(eff.roles.backend.candidates.c2.agent, "antigravity");
   assert.equal(eff.roles.backend.candidates.c2.model, "gemini-4-neon-xhigh");
   assert.equal(eff.roles.backend.candidates.c2.effort, null);
-  assert.ok(eff.roles.backend.candidates.c2.dropped_inherited_fields.includes("effort"));
 
-  // reviewer inherited wholly from global
+  // reviewer copied intact into project complete folder, while global strategy stays untouched
   assert.equal(eff.roles.reviewer.candidates.c1.effort, "high");
-  assert.equal(eff.roles.reviewer.candidates.c1.provenance.effort, "global");
+  assert.equal(loadEffectiveConfig({ homeDir }).roles.backend.candidates.c1.model, "gpt-6.2-astra");
 });
 
-test("project bad JSON fails fast without falling back to global; project-only complete config works", () => {
+test("project bad JSON fails fast without falling back to global; project-only complete strategy works", () => {
   const { homeDir, wsDir } = makeTempDirs();
-  fs.writeFileSync(
-    path.join(homeDir, ".agents", "orca-team", "routing.json"),
-    JSON.stringify({ schema_version: 1, roles: { pm: { enabled: true, default_candidate: "p1", candidates: { p1: { agent: "claude" } } } } })
-  );
-  fs.writeFileSync(path.join(wsDir, ".agents", "orca-team", "routing.json"), "{ invalid json");
+  materializeStrategy(homeDir, "default", {
+    roles: { pm: { enabled: true, default_candidate: "p1", candidates: { p1: { agent: "claude" } } } }
+  });
+  materializeStrategy(wsDir, "default", "{ invalid json");
 
   assert.throws(
     () => loadEffectiveConfig({ homeDir, workspaceRoot: wsDir }),
-    (err) => err.code === "ERR_CONFIG_INVALID_JSON" && err.details.file.includes("ws/.agents/orca-team/routing.json")
+    (err) => err.code === "ERR_CONFIG_INVALID_JSON" && err.details.file.includes("ws/.agents/orca-team/orchestrations/default/routing.json")
   );
 
-  // Project-only works when global is absent
-  fs.rmSync(path.join(homeDir, ".agents", "orca-team", "routing.json"));
-  fs.writeFileSync(
-    path.join(wsDir, ".agents", "orca-team", "routing.json"),
-    JSON.stringify({ schema_version: 1, roles: { pm: { enabled: true, default_candidate: "p1", candidates: { p1: { agent: "codex" } } } } })
-  );
+  // Project-only complete strategy works when global is absent
+  fs.rmSync(path.join(homeDir, ".agents", "orca-team", "orchestrations"), { recursive: true, force: true });
+  materializeStrategy(wsDir, "default", {
+    roles: { pm: { enabled: true, default_candidate: "p1", candidates: { p1: { agent: "codex" } } } }
+  });
   const eff = loadEffectiveConfig({ homeDir, workspaceRoot: wsDir });
+  assert.equal(eff.active_strategy_scope, "workspace");
   assert.equal(eff.roles.pm.candidates.p1.agent, "codex");
   assert.equal(eff.roles.pm.candidates.p1.surface, null);
   assert.equal(eff.roles.pm.candidates.p1.provenance.surface, "orca_default");
 });
 
-test("role surface settings distinguish inherited values from an explicit return to Orca", t => {
+test("role surface settings distinguish explicit surface from returning to Orca default", t => {
   const { root, homeDir, wsDir } = makeTempDirs();
   t.after(() => fs.rmSync(root, { recursive: true, force: true }));
   setupInit({ homeDir, skillRoot, apply: true });
   const candidate = () => loadEffectiveConfig({ homeDir, workspaceRoot: wsDir }).roles.pm.candidates.codex;
   const set = (scope, surface) => setupSetRole({ homeDir, workspaceRoot: wsDir, scope, role: "pm", surface, apply: true });
-  const stored = base => JSON.parse(fs.readFileSync(path.join(base, ".agents", "orca-team", "packs", "default", "routing.json"))).roles.pm.candidates.codex;
+  const stored = base => JSON.parse(fs.readFileSync(path.join(base, ".agents", "orca-team", "orchestrations", "default", "routing.json"))).roles.pm.candidates.codex;
   assert.equal(candidate().surface, null);
   assert.equal(candidate().provenance.surface, "orca_default");
   set("global", "cli");
@@ -148,13 +145,13 @@ test("role surface settings distinguish inherited values from an explicit return
 test("project config rejects forbidden host/command/args/env/approval keys and home-symlink project writes", () => {
   const { homeDir, wsDir, root } = makeTempDirs();
   for (const badPayload of [
-    { schema_version: 1, orca_cli_path: "/evil/orca", roles: {} },
-    { schema_version: 1, roles: { pm: { candidates: { c1: { agent: "codex", args: ["--yolo"] } } } } },
-    { schema_version: 1, roles: { pm: { candidates: { c1: { agent: "codex", env: { PATH: "/evil" } } } } } },
-    { schema_version: 1, roles: { pm: { candidates: { c1: { agent: "codex", approval: "never" } } } } },
-    { schema_version: 1, roles: { pm: { candidates: { c1: { agent: "codex", command: "/bin/sh" } } } } }
+    { schema_version: 2, pack_id: "default", orca_cli_path: "/evil/orca", roles: {} },
+    { schema_version: 2, pack_id: "default", roles: { pm: { candidates: { c1: { agent: "codex", args: ["--yolo"] } } } } },
+    { schema_version: 2, pack_id: "default", roles: { pm: { candidates: { c1: { agent: "codex", env: { PATH: "/evil" } } } } } },
+    { schema_version: 2, pack_id: "default", roles: { pm: { candidates: { c1: { agent: "codex", approval: "never" } } } } },
+    { schema_version: 2, pack_id: "default", roles: { pm: { candidates: { c1: { agent: "codex", command: "/bin/sh" } } } } }
   ]) {
-    fs.writeFileSync(path.join(wsDir, ".agents", "orca-team", "routing.json"), JSON.stringify(badPayload));
+    materializeStrategy(wsDir, "default", badPayload);
     assert.throws(
       () => loadEffectiveConfig({ homeDir, workspaceRoot: wsDir }),
       (err) => err.code === "ERR_PROJECT_SECURITY_VIOLATION"
@@ -171,26 +168,28 @@ test("project config rejects forbidden host/command/args/env/approval keys and h
 });
 
 
-test("only bundled documents are read; initialization leaves obsolete Markdown untouched", () => {
+test("presets are non-runnable before setup; materialized orchestrations are read and obsolete Markdown stays untouched", () => {
   const { homeDir, wsDir, root } = makeTempDirs();
   const old = path.join(homeDir, ".agents", "orca-team", "roles", "backend.md");
   const strayFlow = path.join(wsDir, ".agents", "orca-team", "active_orchestration", "custom.md");
   fs.writeFileSync(old, "LEGACY INSTRUCTIONS");
   fs.symlinkSync(path.join(root, "nonexistent"), strayFlow);
+  assert.throws(() => loadEffectiveConfig({ homeDir, workspaceRoot: wsDir }), { code: "ERR_CONFIG_NOT_INITIALIZED" });
+  assert.deepEqual(Object.keys(discoverOrchestrations({ homeDir, workspaceRoot: wsDir }).items), []);
+
   const initialized = setupInit({ homeDir, skillRoot, apply: true });
-  assert.deepEqual(initialized.written, [
-    path.join(homeDir, ".agents", "orca-team", "packs", "default", "routing.json"),
-    path.join(homeDir, ".agents", "orca-team", "config.json")
-  ]);
+  assert.ok(initialized.written.includes(path.join(homeDir, ".agents", "orca-team", "orchestrations", "default", "manifest.json")));
+  assert.ok(initialized.written.includes(path.join(homeDir, ".agents", "orca-team", "orchestrations", "default", "routing.json")));
+  assert.ok(initialized.written.includes(path.join(homeDir, ".agents", "orca-team", "config.json")));
   const doc = resolveRoleDoc({ homeDir, workspaceRoot: wsDir, role: "backend" });
-  assert.equal(doc.mode, "builtin");
+  assert.equal(doc.mode, "global");
   assert.doesNotMatch(doc.content, /LEGACY INSTRUCTIONS/);
   assert.equal(fs.readFileSync(old, "utf8"), "LEGACY INSTRUCTIONS");
   assert.ok(fs.lstatSync(strayFlow).isSymbolicLink());
   const list = discoverOrchestrations({ homeDir, workspaceRoot: wsDir, disabledOrchestrations: ["default"] });
-  assert.deepEqual(Object.keys(list.items), ["default", "mattpocock"]);
+  assert.deepEqual(Object.keys(list.items), ["default"]);
   assert.equal(list.items.default.disabled, true);
-  assert.throws(() => resolveActiveOrchestration({ id: "default", disabledOrchestrations: ["default"] }), { code: "ERR_ORCHESTRATION_DISABLED" });
+  assert.throws(() => resolveActiveOrchestration({ homeDir, workspaceRoot: wsDir, id: "default", disabledOrchestrations: ["default"] }), { code: "ERR_ORCHESTRATION_DISABLED" });
   assert.throws(() => loadBuiltinPack("../custom"), err =>
     err.code === "ERR_UNKNOWN_PACK" && err.details.available_packs.includes("mattpocock") && err.message.includes("setup pack use"));
 });
@@ -261,7 +260,7 @@ test("installing a third pack discovers its roles, aliases and setup view withou
   const options = { skillRoot: localRoot, homeDir, workspaceRoot: wsDir };
   const ids = ["default", "audit", "mattpocock"];
   assert.deepEqual(discoverPackIds(options), ids);
-  assert.deepEqual(Object.keys(discoverOrchestrations(options).items), ids);
+  assert.deepEqual(Object.keys(discoverOrchestrations(options).items), []);
   assert.deepEqual(listBuiltinPacks(options).map(pack => pack.pack_id), ids);
   assert.deepEqual(setupPackList(options).packs.map(p => p.pack_id), ids);
   assert.deepEqual(setupPackList(options).configured_packs, []);
@@ -272,13 +271,12 @@ test("installing a third pack discovers its roles, aliases and setup view withou
   assert.throws(() => loadBuiltinPack("unfinished", options), err =>
     err.code === "ERR_UNKNOWN_PACK" && err.details.available_packs.join(",") === ids.join(","));
 
-  const file = path.join(wsDir, ".agents", "orca-team", "packs", "audit", "routing.json");
-  fs.mkdirSync(path.dirname(file), { recursive: true });
   const routing = JSON.stringify({ schema_version: 2, pack_id: "audit", roles: {
     inspector: { candidates: { c: { agent: "codex", surface: "cli" } } }
   } });
-  fs.writeFileSync(file, routing);
-  // default is still unconfigured even though audit is configured!
+  const { routingPath: file } = materializeStrategy(wsDir, "audit", routing, { srcPackDir: dir });
+  assert.deepEqual(Object.keys(discoverOrchestrations(options).items), ["audit"]);
+  // default is still unconfigured even though audit is materialized!
   assert.throws(() => loadEffectiveConfig({ ...options, packId: "default" }), { code: "ERR_PACK_NOT_CONFIGURED" });
   const cfg = loadEffectiveConfig({ ...options, packId: "audit" });
   assert.equal(cfg.active_pack_source, "override");
@@ -296,21 +294,16 @@ test("installing a third pack discovers its roles, aliases and setup view withou
 
 test("pack selection honors the nearer config file, isolates per-pack routing, blocks unconfigured packs, and detects alias conflicts", () => {
   const { homeDir, wsDir } = makeTempDirs();
-  const globalDefault = path.join(homeDir, ".agents", "orca-team", "packs", "default", "routing.json");
-  const globalMatt = path.join(homeDir, ".agents", "orca-team", "packs", "mattpocock", "routing.json");
   const projectConfig = path.join(wsDir, ".agents", "orca-team", "config.json");
-  const projectDefault = path.join(wsDir, ".agents", "orca-team", "packs", "default", "routing.json");
-  const projectMatt = path.join(wsDir, ".agents", "orca-team", "packs", "mattpocock", "routing.json");
-  fs.mkdirSync(path.dirname(globalDefault), { recursive: true });
-  fs.mkdirSync(path.dirname(globalMatt), { recursive: true });
-  fs.writeFileSync(globalMatt, JSON.stringify({ schema_version: 2, pack_id: "mattpocock", roles: { merger: { default_skills: ["tdd"] } } }));
+  const projectMattDir = path.join(wsDir, ".agents", "orca-team", "orchestrations", "mattpocock");
+  materializeStrategy(homeDir, "mattpocock", { roles: { merger: { default_skills: ["tdd"] } } });
   fs.writeFileSync(path.join(homeDir, ".agents", "orca-team", "config.json"), JSON.stringify({ schema_version: 2, active_pack: "mattpocock" }));
 
   // Activating unconfigured "default" MUST fail with ERR_PACK_NOT_CONFIGURED
   assert.throws(() => setupPackUse({ homeDir, workspaceRoot: wsDir, packId: "default" }), { code: "ERR_PACK_NOT_CONFIGURED" });
 
-  // Independently configure "default" with a DIFFERENT skill set than "mattpocock"
-  fs.writeFileSync(globalDefault, JSON.stringify({ schema_version: 2, pack_id: "default", roles: { merge: { default_skills: ["code-review"] } } }));
+  // Independently materialize "default" with a DIFFERENT skill set than "mattpocock"
+  materializeStrategy(homeDir, "default", { roles: { merge: { default_skills: ["code-review"] } } });
   fs.writeFileSync(projectConfig, JSON.stringify({ schema_version: 2, active_pack: "default" }));
   const current = () => loadEffectiveConfig({ homeDir, workspaceRoot: wsDir });
   assert.equal(current().active_pack, "default");
@@ -326,18 +319,17 @@ test("pack selection honors the nearer config file, isolates per-pack routing, b
   setupPackUse({ homeDir, workspaceRoot: wsDir, packId: "default" });
   assert.equal(current().active_pack, "default");
   const cfg = { candidates: { codex: { agent: "codex" } } };
-  fs.mkdirSync(path.dirname(projectDefault), { recursive: true });
-  fs.writeFileSync(projectDefault, JSON.stringify({ schema_version: 2, pack_id: "default", roles: { merge: cfg, merger: { enabled: false } } }));
+  materializeStrategy(wsDir, "default", { roles: { merge: cfg, merger: { enabled: false } } });
   assert.throws(current, { code: "ERR_ROLE_ALIAS_CONFLICT" });
-  fs.writeFileSync(projectDefault, JSON.stringify({ schema_version: 2, pack_id: "default", roles: { merge: cfg, merger: cfg } }));
+  materializeStrategy(wsDir, "default", { roles: { merge: cfg, merger: cfg } });
   assert.equal(current().roles.merge.candidates.codex.agent, "codex");
-  fs.writeFileSync(projectDefault, JSON.stringify({ schema_version: 2, pack_id: "default", roles: { secretary: {}, router: {} } }));
+  materializeStrategy(wsDir, "default", { roles: { secretary: {}, router: {} } });
   assert.throws(current, { code: "ERR_ROLE_ALIAS_CONFLICT" });
-  // Ensure mattpocock project file was never polluted
-  assert.equal(fs.existsSync(projectMatt), false);
+  // Ensure mattpocock project folder was never polluted
+  assert.equal(fs.existsSync(projectMattDir), false);
 });
 
-test("legacy v1 flat routing.json stays isolated to its own declared pack and never unlocks other packs", () => {
+test("legacy v1 flat routing.json and packs/ routing are non-runnable at runtime and only prefill during setup", () => {
   const { homeDir, wsDir } = makeTempDirs();
   const legacyGlobal = path.join(homeDir, ".agents", "orca-team", "routing.json");
   const names = ["secretary", "pm", "frontend", "backend", "reviewer", "merge", "searcher", "designer", "translator"];
@@ -345,16 +337,19 @@ test("legacy v1 flat routing.json stays isolated to its own declared pack and ne
     [name, { enabled: true, default_active: ["pm", "frontend", "backend"].includes(name) }]));
   fs.writeFileSync(legacyGlobal, JSON.stringify({ active_orchestration: "default", roles }));
 
-  // default loads cleanly from legacy v1 file
-  const activeDefault = Object.values(loadEffectiveConfig({ homeDir, workspaceRoot: wsDir }).roles)
-    .filter(role => role.default_active).map(role => role.role).sort();
-  assert.deepEqual(activeDefault, ["pm"]);
-
-  // mattpocock MUST NOT borrow legacy default routing.json
+  // Legacy v1 flat routing.json MUST NOT be runnable directly at runtime
+  assert.throws(() => loadEffectiveConfig({ homeDir, workspaceRoot: wsDir }), { code: "ERR_CONFIG_NOT_INITIALIZED" });
   assert.throws(() => loadEffectiveConfig({ homeDir, workspaceRoot: wsDir, packId: "mattpocock" }), { code: "ERR_PACK_NOT_CONFIGURED" });
   assert.throws(() => setupPackUse({ homeDir, packId: "mattpocock" }), { code: "ERR_PACK_NOT_CONFIGURED" });
 
-  // Independently initializing mattpocock creates packs/mattpocock/routing.json with grill default active
+  // Setup init migrates legacy prefill into materialized orchestrations/default/ cleanly without unlocking mattpocock
+  setupInit({ homeDir, packId: "default", skillRoot, apply: true });
+  const activeDefault = Object.values(loadEffectiveConfig({ homeDir, workspaceRoot: wsDir }).roles)
+    .filter(role => role.default_active).map(role => role.role).sort();
+  assert.deepEqual(activeDefault, ["pm"]);
+  assert.throws(() => loadEffectiveConfig({ homeDir, workspaceRoot: wsDir, packId: "mattpocock" }), { code: "ERR_PACK_NOT_CONFIGURED" });
+
+  // Independently initializing mattpocock creates orchestrations/mattpocock/ with grill default active
   setupInit({ homeDir, packId: "mattpocock", skillRoot, apply: true });
   setupPackUse({ homeDir, packId: "mattpocock" });
   const activeMatt = Object.values(loadEffectiveConfig({ homeDir, workspaceRoot: wsDir }).roles)
@@ -373,13 +368,9 @@ test("legacy v1 flat routing.json stays isolated to its own declared pack and ne
 
 test("handwritten per-pack activation survives loading and pack switching independently", () => {
   const { homeDir } = makeTempDirs();
-  const defFile = path.join(homeDir, ".agents", "orca-team", "packs", "default", "routing.json");
-  const mpFile = path.join(homeDir, ".agents", "orca-team", "packs", "mattpocock", "routing.json");
-  fs.mkdirSync(path.dirname(defFile), { recursive: true });
-  fs.mkdirSync(path.dirname(mpFile), { recursive: true });
   const frontend = { default_active: true };
-  fs.writeFileSync(defFile, JSON.stringify({ schema_version: 2, pack_id: "default", roles: { frontend } }));
-  fs.writeFileSync(mpFile, JSON.stringify({ schema_version: 2, pack_id: "mattpocock", roles: { frontend: { default_active: false }, grill: { default_active: true } } }));
+  materializeStrategy(homeDir, "default", { roles: { frontend } });
+  materializeStrategy(homeDir, "mattpocock", { roles: { frontend: { default_active: false }, grill: { default_active: true } } });
 
   setupPackUse({ homeDir, packId: "default" });
   assert.equal(loadEffectiveConfig({ homeDir }).roles.frontend.default_active, true);
@@ -405,7 +396,7 @@ test("activating a pack requires independent per-pack init first and project ini
   assert.equal(config.active_pack_source, "global");
 });
 
-test("legacy global activation choices survive migration into packs/default/routing.json on unrelated role edits", () => {
+test("legacy global activation choices survive migration into orchestrations/default/routing.json on unrelated role edits", () => {
   const { homeDir } = makeTempDirs();
   const legacyFile = path.join(homeDir, ".agents", "orca-team", "routing.json");
   const old = { active_orchestration: "default", roles: {
@@ -414,24 +405,23 @@ test("legacy global activation choices survive migration into packs/default/rout
     designer: { default_active: false }, translator: { default_active: false },
     searcher: { default_active: true }, reviewer: { default_active: false }
   } };
-  const active = () => Object.values(loadEffectiveConfig({ homeDir }).roles).filter(r => r.default_active).map(r => r.role).sort();
   fs.writeFileSync(legacyFile, JSON.stringify(old));
-  assert.deepEqual(active(), ["searcher"]);
+  // Still non-runnable until setup migrates into orchestrations/default/
+  assert.throws(() => loadEffectiveConfig({ homeDir }), { code: "ERR_CONFIG_NOT_INITIALIZED" });
   setupSetRole({ homeDir, packId: "default", role: "reviewer", defaultActive: true, apply: true });
+  const active = () => Object.values(loadEffectiveConfig({ homeDir }).roles).filter(r => r.default_active).map(r => r.role).sort();
   assert.deepEqual(active(), ["reviewer", "searcher"]);
-  const migrated = JSON.parse(fs.readFileSync(path.join(homeDir, ".agents", "orca-team", "packs", "default", "routing.json"), "utf8"));
+  const migrated = JSON.parse(fs.readFileSync(path.join(homeDir, ".agents", "orca-team", "orchestrations", "default", "routing.json"), "utf8"));
   assert.equal(migrated.roles.pm.default_active, false);
 });
 
-test("project candidate resets distinguish the CLI default from inheriting a global model or effort", () => {
+test("project candidate resets clear effort/model cleanly without mutating global standalone strategy", () => {
   const { homeDir, wsDir } = makeTempDirs();
-  const globalFile = path.join(homeDir, ".agents", "orca-team", "packs", "default", "routing.json");
-  const projectFile = path.join(wsDir, ".agents", "orca-team", "packs", "default", "routing.json");
-  fs.mkdirSync(path.dirname(globalFile), { recursive: true });
-  fs.mkdirSync(path.dirname(projectFile), { recursive: true });
   const global = { schema_version: 2, pack_id: "default", roles: { pm: { default_candidate: "c", candidates: { c: { agent: "codex", model: "model-a", effort: "high" } } } } };
-  fs.writeFileSync(globalFile, JSON.stringify(global));
-  fs.writeFileSync(projectFile, JSON.stringify({ schema_version: 2, pack_id: "default", roles: { pm: { candidates: { c: { surface: "terminal" } } } } }));
+  const { routingPath: globalFile } = materializeStrategy(homeDir, "default", global);
+  const { routingPath: projectFile } = materializeStrategy(wsDir, "default", {
+    roles: { pm: { default_candidate: "c", candidates: { c: { agent: "codex", model: "model-a", effort: "high", surface: "terminal" } } } }
+  });
   const set = options => setupSetRole({ homeDir, workspaceRoot: wsDir, scope: "workspace", packId: "default", role: "pm", apply: true, ...options });
   const actual = () => loadEffectiveConfig({ homeDir, workspaceRoot: wsDir }).roles.pm.candidates.c;
   const stored = () => JSON.parse(fs.readFileSync(projectFile, "utf8")).roles.pm.candidates.c;
@@ -439,9 +429,6 @@ test("project candidate resets distinguish the CLI default from inheriting a glo
   assert.equal(stored().effort, null);
   assert.equal(actual().effort, null);
   assert.equal(actual().model, "model-a");
-  global.roles.pm.candidates.c.model = "model-b";
-  fs.writeFileSync(globalFile, JSON.stringify(global));
-  assert.equal(actual().model, "model-b");
   set({ model: "default" });
   assert.equal(stored().model, null);
   assert.equal(stored().effort, null);
@@ -450,5 +437,7 @@ test("project candidate resets distinguish the CLI default from inheriting a glo
   set({ surface: "terminal" });
   set({ model: "model-b" });
   assert.equal(actual().effort, null);
+  assert.equal(actual().model, "model-b");
   assert.equal(JSON.parse(fs.readFileSync(globalFile, "utf8")).roles.pm.candidates.c.effort, "high");
+  assert.equal(JSON.parse(fs.readFileSync(globalFile, "utf8")).roles.pm.candidates.c.model, "model-a");
 });

@@ -522,16 +522,18 @@ test("setup works without active secretary, rejects workspace parent-symlink esc
   const preview = setupInit({ skillRoot: SKILL_ROOT, homeDir, scope: "global", apply: false });
   assert.ok(preview.planned_writes.some((p) => p.endsWith("routing.json")));
   assert.deepEqual(preview.planned_writes, [
-    path.join(homeDir, ".agents", "orca-team", "packs", "default", "routing.json"),
+    path.join(homeDir, ".agents", "orca-team", "orchestrations", "default", "manifest.json"),
+    path.join(homeDir, ".agents", "orca-team", "orchestrations", "default", "routing.json"),
     path.join(homeDir, ".agents", "orca-team", "config.json")
   ]);
 
   const applied = setupInit({ skillRoot: SKILL_ROOT, homeDir, scope: "global", apply: true });
   assert.ok(applied.written.some((p) => p.endsWith("routing.json")));
+  assert.ok(applied.written.some((p) => p.endsWith("manifest.json")));
   assert.ok(!fs.existsSync(path.join(homeDir, ".agents", "orca-team", "roles")));
   assert.ok(!fs.existsSync(path.join(homeDir, ".agents", "orca-team", "active_orchestration")));
 
-  const globalRouting = path.join(homeDir, ".agents", "orca-team", "packs", "default", "routing.json");
+  const globalRouting = path.join(homeDir, ".agents", "orca-team", "orchestrations", "default", "routing.json");
   const customMarker = JSON.parse(fs.readFileSync(globalRouting, "utf8"));
   customMarker.roles.reviewer.default_skills = ["tdd"];
   fs.writeFileSync(globalRouting, JSON.stringify(customMarker, null, 2));
@@ -662,7 +664,7 @@ test("setup works without active secretary, rejects workspace parent-symlink esc
     apply: true
   });
   assert.equal(batchApplied.changes.length, 2);
-  const wsRoutingAfter = JSON.parse(fs.readFileSync(path.join(wsDir, ".agents", "orca-team", "packs", "default", "routing.json"), "utf8"));
+  const wsRoutingAfter = JSON.parse(fs.readFileSync(path.join(wsDir, ".agents", "orca-team", "orchestrations", "default", "routing.json"), "utf8"));
   assert.deepEqual(wsRoutingAfter.roles.reviewer.default_skills, ["tdd", "code-review"], "must preserve existing default_skills");
   assert.equal(wsRoutingAfter.roles.backend.candidates["codex"].agent, "claude");
   assert.equal(wsRoutingAfter.roles.backend.candidates["codex"].model, "deepseek-v4.1-flash");
@@ -808,8 +810,8 @@ function makeCommandTeam(t) {
 }
 
 test("an explicit round, a one-command pack and a config-based round coexist without rewriting routing", async t => {
-  const { run, homeDir, calls } = makeCommandTeam(t);
-  const file = path.join(homeDir, ".agents", "orca-team", "packs", "default", "routing.json");
+  const { run, confirm, homeDir, calls } = makeCommandTeam(t);
+  const file = path.join(homeDir, ".agents", "orca-team", "orchestrations", "default", "routing.json");
   const configFile = path.join(homeDir, ".agents", "orca-team", "config.json");
   const routing = fs.readFileSync(file, "utf8");
   const configBefore = fs.readFileSync(configFile, "utf8");
@@ -817,6 +819,7 @@ test("an explicit round, a one-command pack and a config-based round coexist wit
   assert.equal(first.round.title, "访谈轮");
   assert.equal(first.round.pack_source, "round");
   assert.equal(first.round.pack_id, "mattpocock");
+  confirm("mattpocock");
   const opened = await run(["secretary", "open", "--role=grill"]);
   assert.equal(opened.pack_id, "mattpocock");
   assert.equal(opened.round_id, first.round.round_id);
@@ -889,12 +892,13 @@ test("mail, dispatch and manual labels match the same merge seat under either pa
 });
 
 test("changing rounds preserves the issuing seat's claim, packet and delegation policy", async t => {
-  const { run, calls } = makeCommandTeam(t);
+  const { run, confirm, calls } = makeCommandTeam(t);
   const asCaller = member => ({ address: member.address, terminalHandle: member.terminal_handle, sessionRef: member.session_ref });
   const open = async role => (await run(["secretary", "open", "--role", role, "--task=feature"])).opened[0];
   const primary = await open("pm");
   const co = await open("pm");
   await run(["round", "start", "--pack=mattpocock"]);
+  confirm("mattpocock");
   const delegation = await run(["pm", "delegate", "--task=feature", "--seat", co.seat.seat_id], asCaller(primary.member));
   assert.deepEqual(delegation.delegated_seat_ids, [co.seat.seat_id]);
   const design = await open("grill");
@@ -1036,7 +1040,7 @@ test("multi-candidate interviews require a unique lead before any window opens; 
 test("bulk role settings reject conflicting aliases before updating the routing file", async t => {
   const { root, homeDir, run } = makeCommandTeam(t);
   const file = path.join(root, "roles.json");
-  const routing = path.join(homeDir, ".agents", "orca-team", "packs", "default", "routing.json");
+  const routing = path.join(homeDir, ".agents", "orca-team", "orchestrations", "default", "routing.json");
   const before = fs.readFileSync(routing, "utf8");
   const apply = () => run(["setup", "set-role", "--from-json", file, "--apply"]);
   for (const roles of [{ merge: { agent: "claude" }, merger: { agent: "codex" } },
@@ -1189,7 +1193,7 @@ test("open respects the pack's roles and the primary seat reserved during handof
 });
 
 test("v2.1 explicit pack flags cannot borrow another pack's claim or delegation policy", async t => {
-  const { run } = makeCommandTeam(t);
+  const { run, confirm } = makeCommandTeam(t);
   const as = ({ member }) => ({ address: member.address, terminalHandle: member.terminal_handle, sessionRef: member.session_ref });
   const open = async role => (await run(["secretary", "open", "--role", role, "--task=feature"])).opened[0];
   await open("pm");
@@ -1202,14 +1206,16 @@ test("v2.1 explicit pack flags cannot borrow another pack's claim or delegation 
     ["dispatch", "--orchestration-id=mattpocock", "--packet-id=escape_dispatch", "--path=src/dispatch", "--body=Implement"]
   ]) await assert.rejects(run([...args, ...to], as(co)), { code: "ERR_UNAUTHORIZED" });
   await run(["round", "start", "--pack=mattpocock"]);
+  confirm("mattpocock");
   const single = await open("pm");
   await assert.rejects(run(["pm", "delegate", "--pack=default", "--task=feature", "--seat", co.seat.seat_id], as(single)),
     { code: "ERR_UNAUTHORIZED" });
 });
 
 test("v2.1 review start follows the active round pack and explicit pack override", async t => {
-  const { run } = makeCommandTeam(t);
+  const { run, confirm } = makeCommandTeam(t);
   await run(["round", "start", "--pack=mattpocock"]);
+  confirm("mattpocock");
   const current = (await run(["secretary", "open", "--role=merge"])).opened[0];
   const round = await run(["review", "start", "--role=merge"]);
   assert.equal(round.role, "merger");
@@ -1221,8 +1227,9 @@ test("v2.1 review start follows the active round pack and explicit pack override
 });
 
 test("v2.1 ledger filesystem failure preserves an opened window and forwards the task", async t => {
-  const { run, runtimeDir, calls } = makeCommandTeam(t);
+  const { run, confirm, runtimeDir, calls } = makeCommandTeam(t);
   const initial = await run(["round", "start"]);
+  confirm("default");
   fs.unlinkSync(initial.session_log_path);
   fs.mkdirSync(initial.session_log_path);
   const opened = await run(["secretary", "open", "--role=backend", "--forward-text=实现接口"]);

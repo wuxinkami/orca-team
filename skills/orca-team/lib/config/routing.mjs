@@ -5,7 +5,15 @@ import { isDeepStrictEqual } from "node:util";
 import { safeRealpath } from "../core/paths.mjs";
 import { OrcaTeamError } from "../core/errors.mjs";
 import { normalizeSurface, validateLaunchPreferences } from "../orca/capabilities.mjs";
-import { discoverPackIds, listOtherPackExclusiveRoles, loadBuiltinPack, normalizePackRole } from "../packs/registry.mjs";
+import {
+  BUILTIN_SKILL_ROOT,
+  discoverAllKnownPackIds,
+  discoverUserPackIds,
+  listOtherPackExclusiveRoles,
+  loadPackForPreview,
+  loadUserPackInScope,
+  normalizePackRole
+} from "../packs/registry.mjs";
 
 export const CORE_ROLES = Object.freeze(["secretary", "pm", "frontend", "backend", "reviewer", "merge"]);
 export const OPTIONAL_ROLES = Object.freeze(["searcher", "designer", "translator"]);
@@ -101,11 +109,25 @@ export function getConfigIndexPath(baseDir) {
   return path.join(baseDir, "config.json");
 }
 
+export function getOrchestrationsDir(baseDir) {
+  return path.join(baseDir, "orchestrations");
+}
+
+export function getStrategyDir(baseDir, packId) {
+  return path.join(baseDir, "orchestrations", packId);
+}
+
+// Unified path: routing.json lives inside orchestrations/<packId>/routing.json
 export function getPackRoutingDir(baseDir, packId) {
-  return path.join(baseDir, "packs", packId);
+  return getStrategyDir(baseDir, packId);
 }
 
 export function getPackRoutingPath(baseDir, packId) {
+  return path.join(getStrategyDir(baseDir, packId), "routing.json");
+}
+
+// Legacy paths (read-only migration prefill for setup ONLY; NEVER runnable at runtime)
+export function getLegacyPackRoutingPath(baseDir, packId) {
   return path.join(baseDir, "packs", packId, "routing.json");
 }
 
@@ -130,7 +152,7 @@ export function loadHostConfig({ homeDir = os.homedir() } = {}) {
   }
 }
 
-function scanForbiddenProjectKeys(node, file, keyPath = []) {
+export function scanForbiddenProjectKeys(node, file, keyPath = []) {
   if (!node || typeof node !== "object") return;
   if (Array.isArray(node)) {
     node.forEach((item, idx) => scanForbiddenProjectKeys(item, file, [...keyPath, String(idx)]));
@@ -286,76 +308,32 @@ const v1WebRoles = ["pm", "frontend", "backend"];
 const v1TemplateRoles = [...CORE_ROLES, ...OPTIONAL_ROLES];
 
 export function removeLegacyActivationDefaults(routing, layer) {
-  if (routing.active_pack != null || routing.active_orchestration == null) return;
+  if (!routing || routing.active_pack != null || routing.active_orchestration == null) return;
   const roles = routing.roles;
-  // The v1 global initializer wrote a boolean for each of its nine roles.
   const webTemplate = layer === "global"
     ? v1TemplateRoles.every(name => typeof roles?.[name]?.default_active === "boolean")
     : v1WebRoles.every(name => roles?.[name]?.default_active === true);
   if (!webTemplate) return;
   for (const name of v1TemplateRoles) {
-    // If both spellings are present, keep their shared explicit value; they must stay identical.
     if (name === "merge" && Object.hasOwn(roles, "merger")) continue;
     if (roles[name]?.default_active === v1WebRoles.includes(name)) delete roles[name].default_active;
   }
 }
 
-function mergeCandidate(globalCand, projCand, roleName, candId) {
-  const dropped = [];
-  const provenance = {};
-
-  const hasGlobal = Boolean(globalCand);
-  const hasProj = Boolean(projCand);
-
-  const g = globalCand || {};
-  const p = projCand || {};
-
-  let enabled = g.enabled !== undefined ? Boolean(g.enabled) : true;
-  provenance.enabled = hasGlobal && g.enabled !== undefined ? "global" : "default";
-  if (hasProj && p.enabled !== undefined) {
-    enabled = Boolean(p.enabled);
-    provenance.enabled = "workspace";
-  }
-
-  let agent = g.agent || null;
-  provenance.agent = g.agent ? "global" : "none";
-  const agentChanged = Boolean(hasProj && p.agent !== undefined && p.agent !== g.agent);
-  if (hasProj && p.agent !== undefined) {
-    agent = p.agent;
-    provenance.agent = "workspace";
-  }
-
-  let model = g.model || null;
-  provenance.model = g.model ? "global" : "none";
-  let effort = g.effort || null;
-  provenance.effort = g.effort ? "global" : "none";
-
-  if (agentChanged) {
-    if (g.model && p.model === undefined) dropped.push("model");
-    if (g.effort && p.effort === undefined) dropped.push("effort");
-    model = p.model !== undefined ? (p.model || null) : null;
-    provenance.model = p.model !== undefined ? "workspace" : "dropped";
-    effort = p.effort !== undefined ? (p.effort || null) : null;
-    provenance.effort = p.effort !== undefined ? "workspace" : "dropped";
-  } else {
-    const modelChanged = Boolean(hasProj && p.model !== undefined && p.model !== g.model);
-    if (hasProj && p.model !== undefined) {
-      model = p.model || null;
-      provenance.model = "workspace";
-    }
-    if (modelChanged) {
-      if (g.effort && p.effort === undefined) dropped.push("effort");
-      effort = p.effort !== undefined ? (p.effort || null) : null;
-      provenance.effort = p.effort !== undefined ? "workspace" : "dropped";
-    } else if (hasProj && p.effort !== undefined) {
-      effort = p.effort || null;
-      provenance.effort = "workspace";
-    }
-  }
-
-  const globalSurface = normalizeSurface(g.surface);
-  const surface = p.surface !== undefined ? normalizeSurface(p.surface) : globalSurface;
-  provenance.surface = p.surface !== undefined ? "workspace" : g.surface !== undefined ? "global" : "orca_default";
+function normalizeCandidate(rawCand, layer, roleName, candId) {
+  const c = rawCand || {};
+  const enabled = c.enabled !== undefined ? Boolean(c.enabled) : true;
+  const agent = c.agent || null;
+  const model = c.model || null;
+  const effort = c.effort || null;
+  const surface = normalizeSurface(c.surface);
+  const provenance = {
+    enabled: c.enabled !== undefined ? layer : "default",
+    agent: agent ? layer : "none",
+    model: model ? layer : "none",
+    effort: effort ? layer : "none",
+    surface: c.surface !== undefined ? layer : "orca_default"
+  };
 
   if (enabled) {
     if (!agent) {
@@ -375,7 +353,7 @@ function mergeCandidate(globalCand, projCand, roleName, candId) {
     model,
     effort,
     surface,
-    dropped_inherited_fields: dropped,
+    dropped_inherited_fields: [],
     provenance
   };
 }
@@ -385,13 +363,70 @@ function legacyDeclaredPack(layer) {
   return layer.data.pack_id ?? layer.data.active_pack ?? layer.data.active_orchestration ?? null;
 }
 
+/**
+ * Read-only helper for setup/migration prefill ONLY.
+ * Never grants runtime executability to unmaterialized legacy `packs/<id>/routing.json` or v1 `routing.json`.
+ */
+export function readLegacyRoutingPrefill({
+  homeDir = os.homedir(),
+  workspaceRoot = null,
+  scope = "global",
+  packId,
+  pack = null,
+  skillRoot = BUILTIN_SKILL_ROOT
+} = {}) {
+  const baseDir = scope === "workspace"
+    ? (workspaceRoot && !isSameDir(homeDir, workspaceRoot) ? getProjectConfigDir(workspaceRoot) : null)
+    : getGlobalConfigDir(homeDir);
+  if (!baseDir) return null;
+  const boundaryRoot = scope === "workspace" ? workspaceRoot : null;
+
+  // 1. Legacy packs/<packId>/routing.json
+  const legacyPackPath = getLegacyPackRoutingPath(baseDir, packId);
+  if (fs.existsSync(legacyPackPath)) {
+    try {
+      const parsed = readRoutingFile(legacyPackPath, scope, boundaryRoot, { expectedPackId: packId });
+      if (parsed?.data) {
+        return { file: legacyPackPath, format: "legacy_pack_v2", data: structuredClone(parsed.data) };
+      }
+    } catch {
+      return null;
+    }
+  }
+
+  // 2. Legacy v1 flat routing.json
+  const flatPath = getLegacyRoutingPath(baseDir);
+  if (fs.existsSync(flatPath)) {
+    try {
+      const parsed = readRoutingFile(flatPath, scope, boundaryRoot);
+      if (parsed?.data) {
+        const owner = legacyDeclaredPack(parsed) ?? "default";
+        if (owner === packId) {
+          const copy = structuredClone(parsed.data);
+          removeLegacyActivationDefaults(copy, scope);
+          if (pack && copy.roles) {
+            const excluded = listOtherPackExclusiveRoles(pack, { skillRoot, homeDir, workspaceRoot });
+            copy.roles = canonicalRoutingRoles(
+              Object.fromEntries(Object.entries(copy.roles).filter(([k]) => !excluded.has(k))),
+              pack
+            );
+          }
+          return { file: flatPath, format: "legacy_v1", data: copy };
+        }
+      }
+    } catch {
+      return null;
+    }
+  }
+
+  return null;
+}
+
 export function resolveConfiguredActivePack({ homeDir = os.homedir(), workspaceRoot = null } = {}) {
   const globalDir = getGlobalConfigDir(homeDir);
   const globalConfig = readConfigIndexFile(getConfigIndexPath(globalDir), "global", null);
-  const legacyGlobal = readRoutingFile(getLegacyRoutingPath(globalDir), "global", null);
 
   let workspaceConfig = null;
-  let legacyWorkspace = null;
   let workspaceIsHome = false;
   let projectDir = null;
   if (workspaceRoot) {
@@ -399,25 +434,18 @@ export function resolveConfiguredActivePack({ homeDir = os.homedir(), workspaceR
     if (!workspaceIsHome) {
       projectDir = getProjectConfigDir(workspaceRoot);
       workspaceConfig = readConfigIndexFile(getConfigIndexPath(projectDir), "workspace", workspaceRoot);
-      legacyWorkspace = readRoutingFile(getLegacyRoutingPath(projectDir), "workspace", workspaceRoot);
     }
   }
 
-  const globalPack =
-    globalConfig?.data.active_pack ??
-    globalConfig?.data.active_orchestration ??
-    legacyGlobal?.data.active_pack ??
-    legacyGlobal?.data.active_orchestration ??
-    null;
-  const workspacePack =
-    workspaceConfig?.data.active_pack ??
-    workspaceConfig?.data.active_orchestration ??
-    legacyWorkspace?.data.active_pack ??
-    legacyWorkspace?.data.active_orchestration ??
-    null;
+  const globalPack = globalConfig?.data.active_pack ?? globalConfig?.data.active_orchestration ?? null;
+  const workspacePack = workspaceConfig?.data.active_pack ?? workspaceConfig?.data.active_orchestration ?? null;
 
-  const activePack = workspacePack ?? globalPack ?? "default";
-  const source = workspacePack != null ? "workspace" : globalPack != null ? "global" : "default";
+  let activePack = workspacePack ?? globalPack ?? null;
+  let source = workspacePack != null ? "workspace" : globalPack != null ? "global" : "default";
+  if (!activePack) {
+    const runnableIds = discoverUserPackIds({ homeDir, workspaceRoot, requireRouting: true });
+    activePack = runnableIds.includes("default") ? "default" : (runnableIds[0] || "default");
+  }
 
   return {
     global_dir: globalDir,
@@ -428,95 +456,127 @@ export function resolveConfiguredActivePack({ homeDir = os.homedir(), workspaceR
     active_pack: activePack,
     source,
     global_config: globalConfig,
-    workspace_config: workspaceConfig,
-    legacy_global: legacyGlobal,
-    legacy_workspace: legacyWorkspace
+    workspace_config: workspaceConfig
   };
 }
 
-function readPackRoutingLayer({ baseDir, layer, boundaryRoot, packId, legacyLayer, fallbackLegacyOwner = "default" }) {
+function loadMaterializedStrategyInScope({ baseDir, scope, boundaryRoot, packId }) {
   if (!baseDir) return null;
-  const packFile = getPackRoutingPath(baseDir, packId);
-  const direct = readRoutingFile(packFile, layer, boundaryRoot, { expectedPackId: packId });
-  if (direct) {
-    return { ...direct, format: "pack_v2" };
+  const strategyDir = getStrategyDir(baseDir, packId);
+  if (!fs.lstatSync(strategyDir, { throwIfNoEntry: false })?.isDirectory()) return null;
+  if (scope === "workspace" && boundaryRoot) {
+    assertInsideDir(boundaryRoot, strategyDir, "ERR_PROJECT_SECURITY_VIOLATION");
   }
-  if (legacyLayer) {
-    const owner = legacyDeclaredPack(legacyLayer) ?? fallbackLegacyOwner;
-    if (owner === packId) {
-      return { ...legacyLayer, format: "legacy_v1" };
+  const manifestPath = path.join(strategyDir, "manifest.json");
+  const routingPath = path.join(strategyDir, "routing.json");
+  const hasManifest = fs.statSync(manifestPath, { throwIfNoEntry: false })?.isFile() === true;
+  const hasRouting = fs.statSync(routingPath, { throwIfNoEntry: false })?.isFile() === true;
+  if (!hasManifest && !hasRouting) return null;
+
+  // Fail fast on bad JSON or forbidden keys in project scope
+  if (scope === "workspace" && hasManifest) {
+    let rawManifest;
+    try {
+      rawManifest = JSON.parse(fs.readFileSync(manifestPath, "utf8"));
+    } catch (err) {
+      throw new OrcaTeamError("ERR_CONFIG_INVALID_JSON", `Invalid JSON in workspace manifest "${manifestPath}": ${err.message}`, {
+        file: manifestPath,
+        layer: "workspace"
+      });
     }
+    scanForbiddenProjectKeys(rawManifest, manifestPath);
   }
-  return null;
+
+  const routingLayer = hasRouting
+    ? readRoutingFile(routingPath, scope, boundaryRoot, { expectedPackId: packId })
+    : null;
+  const pack = hasManifest
+    ? loadUserPackInScope(packId, {
+        scope,
+        homeDir: scope === "global" ? path.resolve(baseDir, "..", "..") : os.homedir(),
+        workspaceRoot: scope === "workspace" ? boundaryRoot : null,
+        requireRouting: false
+      })
+    : null;
+
+  if (!pack || !routingLayer) {
+    throw new OrcaTeamError(
+      "ERR_STRATEGY_INCOMPLETE",
+      `Strategy folder "${strategyDir}" is incomplete (must contain manifest.json, orchestration.md, roles/*.md, and routing.json).`,
+      { packId, scope, strategyDir, hasManifest, hasRouting }
+    );
+  }
+  const hasRoles = Object.keys(routingLayer.data?.roles || {}).length > 0;
+  return {
+    scope,
+    pack,
+    routing_layer: { ...routingLayer, format: "strategy_v3" },
+    complete: hasRoles,
+    dir: strategyDir,
+    file: routingPath
+  };
 }
 
 export function inspectPackConfiguration({
   homeDir = os.homedir(),
   workspaceRoot = null,
   packId,
-  skillRoot,
+  skillRoot = BUILTIN_SKILL_ROOT,
   resolvedIndex = null
 } = {}) {
   const index = resolvedIndex ?? resolveConfiguredActivePack({ homeDir, workspaceRoot });
-  const pack = loadBuiltinPack(packId, { skillRoot });
-  const globalOwnerFallback = legacyDeclaredPack(index.legacy_global) ?? "default";
-  const globalLayer = readPackRoutingLayer({
-    baseDir: index.global_dir,
-    layer: "global",
-    boundaryRoot: null,
-    packId: pack.pack_id,
-    legacyLayer: index.legacy_global,
-    fallbackLegacyOwner: "default"
-  });
-  const projectLayer = index.project_dir
-    ? readPackRoutingLayer({
+  const projectMat = index.project_dir
+    ? loadMaterializedStrategyInScope({
         baseDir: index.project_dir,
-        layer: "workspace",
+        scope: "workspace",
         boundaryRoot: workspaceRoot,
-        packId: pack.pack_id,
-        legacyLayer: index.legacy_workspace,
-        fallbackLegacyOwner: index.global_pack ?? globalOwnerFallback
+        packId
       })
     : null;
+  const globalMat = loadMaterializedStrategyInScope({
+    baseDir: index.global_dir,
+    scope: "global",
+    boundaryRoot: null,
+    packId
+  });
 
-  const excluded = listOtherPackExclusiveRoles(pack, { skillRoot });
-  const filterRoles = (layer) => {
-    const raw = layer?.data?.roles || {};
-    if (layer?.format !== "legacy_v1") return raw;
-    return Object.fromEntries(Object.entries(raw).filter(([k]) => !excluded.has(k)));
-  };
-  const gRoles = filterRoles(globalLayer);
-  const pRoles = filterRoles(projectLayer);
-  const hasAnyRole = Object.keys(gRoles).length > 0 || Object.keys(pRoles).length > 0;
-  const hasRoutingFile = Boolean(globalLayer || projectLayer);
-  const configured = hasRoutingFile && hasAnyRole;
+  // Precedence: project complete strategy folder > global complete strategy folder.
+  // Preset template is loaded ONLY for preview/setup inspection (never runnable!).
+  const winningMat = projectMat || globalMat || null;
+  const pack = winningMat ? winningMat.pack : loadPackForPreview(packId, { homeDir, workspaceRoot, skillRoot });
+
   const configuredScopes = [];
-  if (globalLayer && Object.keys(gRoles).length > 0) configuredScopes.push("global");
-  if (projectLayer && (Object.keys(pRoles).length > 0 || configuredScopes.includes("global"))) configuredScopes.push("workspace");
+  if (globalMat?.complete) configuredScopes.push("global");
+  if (projectMat?.complete) configuredScopes.push("workspace");
+  const configured = Boolean(winningMat?.complete);
+  const activeScope = projectMat?.complete ? "workspace" : globalMat?.complete ? "global" : null;
 
-  const freshWorkerPerTask =
-    projectLayer?.data?.fresh_worker_per_task !== undefined
-      ? Boolean(projectLayer.data.fresh_worker_per_task)
-      : globalLayer?.data?.fresh_worker_per_task !== undefined
-        ? Boolean(globalLayer.data.fresh_worker_per_task)
-        : false;
-  const freshWorkerPerTaskSource =
-    projectLayer?.data?.fresh_worker_per_task !== undefined
-      ? "workspace"
-      : globalLayer?.data?.fresh_worker_per_task !== undefined
-        ? "global"
-        : "default";
+  const winningRouting = winningMat?.routing_layer?.data || null;
+  const freshWorkerPerTask = winningRouting?.fresh_worker_per_task !== undefined
+    ? Boolean(winningRouting.fresh_worker_per_task)
+    : false;
+  const freshWorkerPerTaskSource = winningRouting?.fresh_worker_per_task !== undefined
+    ? winningMat.scope
+    : "default";
 
   return {
     pack_id: pack.pack_id,
     pack,
     configured,
-    has_routing_file: hasRoutingFile,
+    is_preset_template: !configured && Boolean(pack.is_preset_template),
+    active_scope: activeScope,
+    has_routing_file: Boolean(winningMat),
     configured_scopes: configuredScopes,
-    global_layer: globalLayer,
-    workspace_layer: projectLayer,
-    global_routing_file: globalLayer?.file || null,
-    workspace_routing_file: projectLayer?.file || null,
+    global_materialized: globalMat,
+    workspace_materialized: projectMat,
+    global_layer: globalMat?.routing_layer || null,
+    workspace_layer: projectMat?.routing_layer || null,
+    global_pack_dir: globalMat?.dir || null,
+    workspace_pack_dir: projectMat?.dir || null,
+    global_routing_file: globalMat?.file || null,
+    workspace_routing_file: projectMat?.file || null,
+    expected_global_dir: getStrategyDir(index.global_dir, pack.pack_id),
+    expected_workspace_dir: index.project_dir ? getStrategyDir(index.project_dir, pack.pack_id) : null,
     expected_global_file: getPackRoutingPath(index.global_dir, pack.pack_id),
     expected_workspace_file: index.project_dir ? getPackRoutingPath(index.project_dir, pack.pack_id) : null,
     fresh_worker_per_task: configured ? freshWorkerPerTask : null,
@@ -524,9 +584,9 @@ export function inspectPackConfiguration({
   };
 }
 
-export function inspectAllPacks({ homeDir = os.homedir(), workspaceRoot = null, skillRoot, resolvedIndex = null } = {}) {
+export function inspectAllPacks({ homeDir = os.homedir(), workspaceRoot = null, skillRoot = BUILTIN_SKILL_ROOT, resolvedIndex = null } = {}) {
   const index = resolvedIndex ?? resolveConfiguredActivePack({ homeDir, workspaceRoot });
-  const ids = discoverPackIds({ skillRoot });
+  const ids = discoverAllKnownPackIds({ homeDir, workspaceRoot, skillRoot });
   return ids.map((id) => {
     try {
       return inspectPackConfiguration({ homeDir, workspaceRoot, packId: id, skillRoot, resolvedIndex: index });
@@ -534,10 +594,16 @@ export function inspectAllPacks({ homeDir = os.homedir(), workspaceRoot = null, 
       return {
         pack_id: id,
         configured: false,
+        is_preset_template: false,
+        active_scope: null,
         has_routing_file: false,
         configured_scopes: [],
+        global_pack_dir: null,
+        workspace_pack_dir: null,
         global_routing_file: null,
         workspace_routing_file: null,
+        expected_global_dir: getStrategyDir(index.global_dir, id),
+        expected_workspace_dir: index.project_dir ? getStrategyDir(index.project_dir, id) : null,
         expected_global_file: getPackRoutingPath(index.global_dir, id),
         expected_workspace_file: index.project_dir ? getPackRoutingPath(index.project_dir, id) : null,
         fresh_worker_per_task: null,
@@ -548,44 +614,39 @@ export function inspectAllPacks({ homeDir = os.homedir(), workspaceRoot = null, 
   });
 }
 
-export function listConfiguredPacks({ homeDir = os.homedir(), workspaceRoot = null, skillRoot, resolvedIndex = null } = {}) {
+export function listConfiguredPacks({ homeDir = os.homedir(), workspaceRoot = null, skillRoot = BUILTIN_SKILL_ROOT, resolvedIndex = null } = {}) {
   return inspectAllPacks({ homeDir, workspaceRoot, skillRoot, resolvedIndex })
     .filter((entry) => entry.configured)
     .map((entry) => entry.pack_id);
 }
 
-export function loadEffectiveConfig({ homeDir = os.homedir(), workspaceRoot = null, allowUninitialized = false, skillRoot, packId = null } = {}) {
+export function loadEffectiveConfig({
+  homeDir = os.homedir(),
+  workspaceRoot = null,
+  allowUninitialized = false,
+  skillRoot = BUILTIN_SKILL_ROOT,
+  packId = null
+} = {}) {
   const index = resolveConfiguredActivePack({ homeDir, workspaceRoot });
   const workspaceIsHome = index.workspace_is_home;
 
   const activeOrchestration = packId ?? index.active_pack;
   const activeOrchestrationSource = packId != null ? "override" : index.source;
-  const pack = loadBuiltinPack(activeOrchestration, { skillRoot });
 
   const inspected = inspectPackConfiguration({
     homeDir,
     workspaceRoot,
-    packId: pack.pack_id,
+    packId: activeOrchestration,
     skillRoot,
     resolvedIndex: index
   });
-  const globalLayer = inspected.global_layer;
-  const projectLayer = inspected.workspace_layer;
+  const pack = inspected.pack;
+  const winningMat = inspected.workspace_materialized || inspected.global_materialized || null;
+  const winningLayer = winningMat?.routing_layer || null;
+  const winningScope = winningMat?.scope || null;
 
-  const gData = globalLayer?.data ? structuredClone(globalLayer.data) : {};
-  const pData = projectLayer?.data ? structuredClone(projectLayer.data) : {};
-
-  // Drop roles belonging exclusively to other packs when reading a legacy v1 flat routing.json.
-  const excluded = listOtherPackExclusiveRoles(pack, { skillRoot });
-  if (globalLayer?.format === "legacy_v1" && gData.roles) {
-    gData.roles = Object.fromEntries(Object.entries(gData.roles).filter(([k]) => !excluded.has(k)));
-  }
-  if (projectLayer?.format === "legacy_v1" && pData.roles) {
-    pData.roles = Object.fromEntries(Object.entries(pData.roles).filter(([k]) => !excluded.has(k)));
-  }
-
-  for (const [layer, data] of [[globalLayer, gData], [projectLayer, pData]]) {
-    if (layer) validateRoleAliases(data.roles || {}, { file: layer.file, layer: layer.layer }, pack);
+  if (winningLayer) {
+    validateRoleAliases(winningLayer.data?.roles || {}, { file: winningLayer.file, layer: winningLayer.layer }, pack);
   }
 
   const configuredPacks = listConfiguredPacks({ homeDir, workspaceRoot, skillRoot, resolvedIndex: index });
@@ -594,9 +655,11 @@ export function loadEffectiveConfig({ homeDir = os.homedir(), workspaceRoot = nu
     if (configuredPacks.length === 0 && packId == null) {
       throw new OrcaTeamError(
         "ERR_CONFIG_NOT_INITIALIZED",
-        `No configured pack routing found under ~/.agents/orca-team/packs/<pack>/routing.json or .agents/orca-team/packs/<pack>/routing.json. Run orca-team-setup to initialize.`,
+        `No runnable strategy found under ~/.agents/orca-team/orchestrations/ or .agents/orca-team/orchestrations/. Built-in skill templates cannot be executed directly; run orca-team-setup to configure a strategy first.`,
         {
           packId: pack.pack_id,
+          expectedGlobalDir: inspected.expected_global_dir,
+          expectedWorkspaceDir: inspected.expected_workspace_dir,
           expectedGlobalFile: inspected.expected_global_file,
           expectedWorkspaceFile: inspected.expected_workspace_file,
           workspaceRoot
@@ -605,9 +668,11 @@ export function loadEffectiveConfig({ homeDir = os.homedir(), workspaceRoot = nu
     }
     throw new OrcaTeamError(
       "ERR_PACK_NOT_CONFIGURED",
-      `Pack "${pack.pack_id}" has not been configured yet (missing configured packs/${pack.pack_id}/routing.json). Only configured packs may be used by orca-team; run orca-team-setup to configure "${pack.pack_id}" first.`,
+      `Strategy "${pack.pack_id}" is not materialized under .agents/orca-team/orchestrations/${pack.pack_id}/. Built-in skill templates cannot be executed directly; run orca-team-setup to configure "${pack.pack_id}" first.`,
       {
         packId: pack.pack_id,
+        expectedGlobalDir: inspected.expected_global_dir,
+        expectedWorkspaceDir: inspected.expected_workspace_dir,
         expectedGlobalFile: inspected.expected_global_file,
         expectedWorkspaceFile: inspected.expected_workspace_file,
         configuredPacks
@@ -615,87 +680,53 @@ export function loadEffectiveConfig({ homeDir = os.homedir(), workspaceRoot = nu
     );
   }
 
+  const winningData = winningLayer?.data ? structuredClone(winningLayer.data) : {};
   const disabledOrchestrations = Array.from(
     new Set([
       ...(index.global_config?.data?.disabled_orchestrations || []),
       ...(index.workspace_config?.data?.disabled_orchestrations || []),
-      ...(index.legacy_global?.data?.disabled_orchestrations || []),
-      ...(index.legacy_workspace?.data?.disabled_orchestrations || []),
-      ...(gData.disabled_orchestrations || []),
-      ...(pData.disabled_orchestrations || [])
+      ...(winningData.disabled_orchestrations || [])
     ])
   );
-  const freshWorkerPerTask =
-    pData.fresh_worker_per_task !== undefined
-      ? Boolean(pData.fresh_worker_per_task)
-      : gData.fresh_worker_per_task !== undefined
-        ? Boolean(gData.fresh_worker_per_task)
-        : false;
-  const freshWorkerPerTaskSource =
-    pData.fresh_worker_per_task !== undefined
-      ? "workspace"
-      : gData.fresh_worker_per_task !== undefined
-        ? "global"
-        : "default";
+  const freshWorkerPerTask = winningData.fresh_worker_per_task !== undefined
+    ? Boolean(winningData.fresh_worker_per_task)
+    : false;
+  const freshWorkerPerTaskSource = winningData.fresh_worker_per_task !== undefined && winningScope
+    ? winningScope
+    : "default";
 
-  removeLegacyActivationDefaults(gData, "global");
-  removeLegacyActivationDefaults(pData, "workspace");
-  const gRoles = canonicalRoutingRoles(gData.roles, pack);
-  const pRoles = canonicalRoutingRoles(pData.roles, pack);
-  const allRoleNames = new Set([...Object.keys(gRoles), ...Object.keys(pRoles)]);
-  // Older routing files may predate the selected pack's entry role. Do not invent a candidate for it.
+  const canonicalRoles = canonicalRoutingRoles(winningData.roles, pack);
+  const allRoleNames = new Set(Object.keys(canonicalRoles));
   if (allRoleNames.size) {
-    for (const name of pack.manifest.default_active_roles) allRoleNames.add(name);
+    for (const name of pack.manifest.default_active_roles || []) allRoleNames.add(name);
   }
 
   const mergedRoles = {};
   for (const roleName of allRoleNames) {
-    const gr = gRoles[roleName] || {};
-    const pr = pRoles[roleName] || {};
-    const hasGr = Object.prototype.hasOwnProperty.call(gRoles, roleName);
-    const hasPr = Object.prototype.hasOwnProperty.call(pRoles, roleName);
+    const r = canonicalRoles[roleName] || {};
+    const hasRole = Object.prototype.hasOwnProperty.call(canonicalRoles, roleName);
+    const layerTag = hasRole && winningScope ? winningScope : "default";
 
-    const provenance = {};
-    const enabled = pr.enabled !== undefined ? Boolean(pr.enabled) : gr.enabled !== undefined ? Boolean(gr.enabled) : true;
-    provenance.enabled = pr.enabled !== undefined ? "workspace" : gr.enabled !== undefined ? "global" : "default";
+    const enabled = r.enabled !== undefined ? Boolean(r.enabled) : true;
+    const defaultActive = Boolean(r.default_active ?? (pack.manifest.default_active_roles || []).includes(roleName));
+    const defaultCandidate = r.default_candidate ?? null;
+    const defaultReview = r.default_review !== undefined ? r.default_review : (r.default_dual_review ?? null);
 
-    const globalActive = gr.default_active;
-    const projectActive = pr.default_active;
-    const defaultActive = Boolean(projectActive ?? globalActive ?? pack.manifest.default_active_roles.includes(roleName));
-    provenance.default_active = projectActive !== undefined ? "workspace" : globalActive !== undefined ? "global" : "default";
-
-    const defaultCandidate = pr.default_candidate !== undefined ? pr.default_candidate : gr.default_candidate ?? null;
-    provenance.default_candidate =
-      pr.default_candidate !== undefined ? "workspace" : gr.default_candidate !== undefined ? "global" : "none";
-
-    // Support both `default_review` (preferred N>=1) and backwards-compatible `default_dual_review`
-    const projReview = pr.default_review !== undefined ? pr.default_review : pr.default_dual_review;
-    const globReview = gr.default_review !== undefined ? gr.default_review : gr.default_dual_review;
-    const defaultReview = projReview !== undefined ? projReview : globReview ?? null;
-    provenance.default_review = projReview !== undefined ? "workspace" : globReview !== undefined ? "global" : "none";
-    provenance.default_dual_review = provenance.default_review;
-
-    // Project default_skills replaces global list wholesale; [] clears
-    let defaultSkills = Array.isArray(gr.default_skills) ? [...gr.default_skills] : [];
-    provenance.default_skills = Array.isArray(gr.default_skills) ? "global" : "default";
-    if (hasPr && pr.default_skills !== undefined) {
-      if (!Array.isArray(pr.default_skills)) {
+    let defaultSkills = [];
+    if (r.default_skills !== undefined) {
+      if (!Array.isArray(r.default_skills)) {
         throw new OrcaTeamError(
           "ERR_CONFIG_INVALID_SCHEMA",
           `Role "${roleName}.default_skills" must be an array of skill names.`,
           { role: roleName }
         );
       }
-      defaultSkills = [...pr.default_skills];
-      provenance.default_skills = "workspace";
+      defaultSkills = [...r.default_skills];
     }
 
-    const gCands = gr.candidates || {};
-    const pCands = pr.candidates || {};
-    const allCandIds = Array.from(new Set([...Object.keys(gCands), ...Object.keys(pCands)]));
     const mergedCandidates = {};
-    for (const cid of allCandIds) {
-      mergedCandidates[cid] = mergeCandidate(gCands[cid], pCands[cid], roleName, cid);
+    for (const [cid, cand] of Object.entries(r.candidates || {})) {
+      mergedCandidates[cid] = normalizeCandidate(cand, winningScope || "global", roleName, cid);
     }
 
     mergedRoles[roleName] = {
@@ -707,8 +738,15 @@ export function loadEffectiveConfig({ homeDir = os.homedir(), workspaceRoot = nu
       default_dual_review: defaultReview,
       default_skills: Array.from(new Set(defaultSkills)),
       candidates: mergedCandidates,
-      source: hasPr && hasGr ? "merged" : hasPr ? "workspace" : hasGr ? "global" : "unconfigured",
-      provenance
+      source: hasRole && winningScope ? winningScope : "unconfigured",
+      provenance: {
+        enabled: r.enabled !== undefined ? layerTag : "default",
+        default_active: r.default_active !== undefined ? layerTag : "default",
+        default_candidate: r.default_candidate !== undefined ? layerTag : "none",
+        default_review: defaultReview !== null ? layerTag : "none",
+        default_dual_review: defaultReview !== null ? layerTag : "none",
+        default_skills: r.default_skills !== undefined ? layerTag : "default"
+      }
     };
   }
 
@@ -716,9 +754,12 @@ export function loadEffectiveConfig({ homeDir = os.homedir(), workspaceRoot = nu
     initialized,
     pack_configured: initialized,
     configured_packs: configuredPacks,
+    active_strategy_scope: winningScope,
     sources: {
-      global: globalLayer ? globalLayer.file : null,
-      workspace: projectLayer ? projectLayer.file : null,
+      global: inspected.global_routing_file,
+      workspace: inspected.workspace_routing_file,
+      global_pack_dir: inspected.global_pack_dir,
+      workspace_pack_dir: inspected.workspace_pack_dir,
       global_config: index.global_config ? index.global_config.file : null,
       workspace_config: index.workspace_config ? index.workspace_config.file : null
     },

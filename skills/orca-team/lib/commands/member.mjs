@@ -3,12 +3,30 @@ import { OrcaTeamError } from "../errors.mjs";
 import { openConfiguredMembers } from "./open.mjs";
 import { assignPmTask, closeMember, syncMemberSessionFromHost } from "../roster.mjs";
 import { fetchInboundMessageById } from "../packet.mjs";
-import { resolveContext } from "./context.mjs";
+import { readBody, resolveContext } from "./context.mjs";
 
 export async function memberCommand({ sub, flags, multi, homeDir, context }) {
   let result;
-  const forMail = sub === "spawn" && (flags["packet-file"] !== undefined || flags.prompt !== undefined);
+  const forMail =
+    (sub === "spawn" && (flags["packet-file"] !== undefined || flags.prompt !== undefined)) ||
+    (sub === "open" && (flags["forward-text"] !== undefined || flags["forward-file"] !== undefined));
   const ctx = context ?? await resolveContext(flags, { homeDir, forMail });
+  if (sub === "open") {
+    const hasTask = flags["forward-text"] !== undefined || flags["forward-file"] !== undefined;
+    return openConfiguredMembers({
+      ctx,
+      homeDir,
+      role: flags.role,
+      requested: multi.candidate || [],
+      count: flags.count,
+      lead: flags.lead,
+      taskId: flags.task,
+      secretaryOpen: false,
+      packId: flags.pack,
+      surface: flags.surface,
+      forward: hasTask ? readBody(flags, { textKey: "forward-text", fileKey: "forward-file" }) : undefined
+    });
+  }
   if (sub === "spawn") {
     if (flags["packet-file"] !== undefined && flags.prompt !== undefined) {
       throw new OrcaTeamError("ERR_INVALID_ARG", "Use --prompt or --packet-file, not both.");

@@ -1,5 +1,5 @@
 import fs from "node:fs";
-import { readExistingPackRoutingRaw, withRoutingLock } from "./routing-file.mjs";
+import { ensureStrategyDocsMaterialized, readExistingPackRoutingRaw, withRoutingLock } from "./routing-file.mjs";
 import os from "node:os";
 import path from "node:path";
 import { OrcaTeamError } from "../core/errors.mjs";
@@ -101,6 +101,7 @@ function updateSkills({
   nextRaw.roles[canonicalRole].default_skills = afterSkills;
 
   if (apply) {
+    ensureStrategyDocsMaterialized(target, { sourcePack: target.pack });
     atomicWriteJson(targetFile, nextRaw);
   }
 

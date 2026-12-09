@@ -12,7 +12,7 @@ export async function claimCommand({ sub, flags, multi, homeDir, context }) {
     result = readWriteClaims(ctx.runtimeDir);
   } else if (sub === "acquire") {
     const packId = flags.pack ?? callerSeatPackId(ctx);
-    const { pack } = workspaceConfig(ctx, homeDir, packId, { allowUninitialized: true });
+    const { pack } = workspaceConfig(ctx, homeDir, packId, { allowUninitialized: false });
     result = acquireWriteClaim({
       runtimeDir: ctx.runtimeDir,
       workspaceRoot: ctx.workspace.workspaceRoot,
@@ -34,7 +34,14 @@ export async function claimCommand({ sub, flags, multi, homeDir, context }) {
   } else if (sub === "release" || sub === "record-receipt") {
     const targetClaim = readWriteClaims(ctx.runtimeDir).claims?.[flags["packet-id"]];
     const packId = flags.pack ?? targetClaim?.pack_id;
-    const { pack } = workspaceConfig(ctx, homeDir, packId, { allowUninitialized: true });
+    let pack = null;
+    let packUnavailable = false;
+    try {
+      pack = workspaceConfig(ctx, homeDir, packId, { allowUninitialized: false }).pack;
+    } catch {
+      pack = null;
+      packUnavailable = true;
+    }
     const verifiedMessage = (sub === "record-receipt" || flags["evidence-msg-id"]) ? await fetchInboundMessageById({
       orcaClient: ctx.orcaClient,
       callerAddress: ctx.caller.address,
@@ -52,6 +59,7 @@ export async function claimCommand({ sub, flags, multi, homeDir, context }) {
     const operation = sub === "release" ? releaseWriteClaim : recordVerifiedReceipt;
     result = operation({
       pack,
+      packUnavailable,
       runtimeDir: ctx.runtimeDir,
       caller: ctx.caller,
       packetId: flags["packet-id"],

@@ -65,7 +65,7 @@ export async function openConfiguredMembers({ ctx, homeDir, role, requested = []
     throw new OrcaTeamError("ERR_ORCHESTRATION_DISABLED", `The selected pack "${pack.pack_id}" is disabled.`);
   }
   const name = normalizeRoleKey(role, pack);
-  if (!pack.roles[name] && listOtherPackExclusiveRoles(pack).has(name)) {
+  if (!pack.roles[name] && listOtherPackExclusiveRoles(pack, { homeDir, workspaceRoot: ctx.workspace.workspaceRoot }).has(name)) {
     throw new OrcaTeamError("ERR_ROLE_NOT_IN_PACK", `Role "${name}" belongs to another pack. Use round start --pack <id> or --pack <id>.`);
   }
   if (seatTier && !["primary", "co", "lead", "member"].includes(seatTier)) {
@@ -75,12 +75,13 @@ export async function openConfiguredMembers({ ctx, homeDir, role, requested = []
   const config = resolveEffectiveRoleFromSchedule({ roster: storedRoster, effective, pack, role: name });
   if (!config?.enabled) throw new OrcaTeamError("ERR_ROLE_DISABLED", `No enabled routing configuration for "${name}".`);
   const { candidates, total } = selectCandidates(config, requested, count);
-  const isDevLead = name === pack.manifest.claim_policy.dev_phase_issuer_role;
+  const devIssuerRole = pack.manifest.claim_policy?.dev_phase_issuer_role || null;
+  const isDevLead = Boolean(devIssuerRole && name === devIssuerRole);
   if (isDevLead && total > 1 && !pack.manifest.allow_multi_pm) {
     throw new OrcaTeamError("ERR_SINGLE_PM_ONLY", `Only one "${name}" can be opened for this pack.`);
   }
 
-  const leadMode = pack.roles[name]?.multi_candidate_lead_mode;
+  const leadMode = pack.roles[name]?.multi_candidate_lead_mode || pack.roles[name]?.primary_deputy_mode;
   if (lead !== undefined && (candidates.filter(c => c.candidate_id === lead).length !== 1 ||
       (candidates.length === 1 && total > 1))) {
     throw new OrcaTeamError("ERR_INVALID_LEAD", "Select exactly one of the requested candidates as lead.");
@@ -153,7 +154,7 @@ export async function openConfiguredMembers({ ctx, homeDir, role, requested = []
         pack, effective, promptBuilder: buildMinimalLaunchPrompt, seatTier: tier, autoTier: isDevLead || leadMode,
         designArtifactPaths, taskId, specPath,
         displayName, preAllocatedPacketId, retryLaunch,
-        orchestrationMeta: { id: pack.pack_id, source: "builtin", sha256: pack.orchestration_sha256 } });
+        orchestrationMeta: { id: pack.pack_id, source: pack.source || "global", sha256: pack.orchestration_sha256 } });
       if (namedLead) leadStatus = "opened";
       opened[index] = { ...launch, delivery_status: "not_requested" };
     } catch (err) {

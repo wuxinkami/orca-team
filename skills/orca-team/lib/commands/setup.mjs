@@ -11,6 +11,7 @@ import {
   setupInit,
   setupLink,
   setupPackList,
+  setupPackPublish,
   setupPackUse,
   setupSetPolicy,
   setupSetRole,
@@ -26,6 +27,18 @@ export async function setupCommand({ sub, flags, multi, homeDir, positionals, co
     if (flags.global && flags.workspace?.trim()) throw new OrcaTeamError("ERR_INVALID_SCOPE", "Use --global or --workspace, not both.");
     if (action === "list") {
       return setupPackList({ homeDir, workspaceRoot: flags.workspace, skillRoot: SKILL_ROOT });
+    }
+    if (action === "publish") {
+      const scope = flags.scope || (flags.global ? "global" : (flags.workspace ? "workspace" : null));
+      return setupPackPublish({
+        homeDir,
+        workspaceRoot: flags.workspace ? path.resolve(flags.workspace) : null,
+        scope,
+        draftPath: flags.draft || null,
+        fromJsonPath: flags["from-json"] || null,
+        apply: Boolean(flags.apply),
+        skillRoot: SKILL_ROOT
+      });
     }
     if (flags.scope !== undefined && flags.scope !== "global" && flags.scope !== "workspace") {
       throw new OrcaTeamError("ERR_INVALID_SCOPE", "Use --scope global or --scope workspace.");
@@ -145,7 +158,7 @@ export async function setupCommand({ sub, flags, multi, homeDir, positionals, co
       try { orcaClient = getClient(homeDir); } catch { orcaClient = null; }
     }
     const workspaceRoot = flags.workspace ? path.resolve(flags.workspace) : null;
-    const timeoutSec = flags["timeout-sec"] ? Number(flags["timeout-sec"]) : undefined;
+    const timeoutSec = flags["timeout-sec"] !== undefined ? Number(flags["timeout-sec"]) : 0;
     if (flags.foreground) {
       const out = await runSetupUiServer({
         homeDir,

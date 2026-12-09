@@ -8,6 +8,7 @@ import { acquireWorkspaceLock, safeJoinUnder, writeExclusiveFile } from "../lock
 import { assertRuntimeConsistent } from "../runtime/intents.mjs";
 import { verifyPacketBeforeSend } from "../domain/mail.mjs";
 import { readRoster } from "../roster.mjs";
+import { getPackKickoffConfirmation } from "../domain/kickoff.mjs";
 import { readWriteClaims } from "../write-claims.mjs";
 import { getPackActionSkillSpec } from "../packs/registry.mjs";
 import { formatPacket, mintPacketId, parsePacket, readImmutablePacketSnapshot, saveImmutablePacketSnapshot } from "../packet.mjs";
@@ -156,8 +157,7 @@ export function preparePacket({ ctx, homeDir, flags, multi, eff, claimRef = null
   const { actionId, actionSpec } = resolvePacketAction(kind, flags.action || null, eff.pack);
   // Separate old-gen handoff stop action skills from unrelated role business defaults so they never pollute each other.
   const targetPackId = resolvedTarget.seat?.pack_id || targetMemberRec?.pack_id || eff.pack.pack_id;
-  const packConf = roster?.kickoff_confirmations?.[targetPackId] ||
-    (roster?.kickoff_confirmation?.pack_id === targetPackId ? roster.kickoff_confirmation : null);
+  const packConf = getPackKickoffConfirmation(roster, targetPackId);
   const approvedRoleSkills = roleKey ? packConf?.approved_schedule?.roles?.[roleKey]?.default_skills : null;
   const roleDefaults = kind === "handoff"
     ? []

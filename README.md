@@ -1,11 +1,11 @@
 # orca-team
 
-在 Orca 工作区里组织一个可见的多 Agent 团队。你只需像平常一样发任务，秘书会按配置帮各岗位开窗并转交原话，负责人在 Orca 原生邮件里派工，写者在改文件前先核对可改的路径。成员仅在被开窗时待命，不会擅自改代码。
+在 Orca 工作区里组织一个可见、可自定义调度策略的多 Agent 团队。技能自带的策略仅作为出厂预装模板，配置或新建完整编排策略落盘到 `.agents/orca-team/orchestrations/<策略>/` 后即可运行；支持无秘书冷启动与后补秘书，成员仅在被开窗时待命，写者在改文件前先核对可改路径。
 
 本仓库提供两个配套技能：
 
-- **`orca-team-setup`**：首次配置与日常调整用。在会话里调用它，即可完成环境检查、路由初始化、选择默认编排模式，以及为各岗位配置 Agent、模型、思考等级、载体（聊天或终端）和默认技能。
-- **`orca-team`**：日常协作用。在会话里调用它，即可绑定秘书、按需开窗和推进多角色协作；每轮的成员和会话记录会自动保存到 `~/.agents/orca-team/session/`。
+- **`orca-team-setup`**：首次配置、创作与调整策略用。在会话里调用它，即可在无倒计时临时本地网页配置台（或对话表格）中初始化出厂模板、新建自定义蜂群策略、编辑 `orchestration.md` 与各岗位 `roles/*.md`，并为各岗位配置本机 Agent、模型、思考等级、载体（聊天或终端）和默认技能，经 Agent 核查补全与用户审核后落盘到全局或项目的 `.agents/orca-team/orchestrations/<策略>/`。
+- **`orca-team`**：日常协作用。作为薄入口按当前生效策略目录（项目同名优先、其次全局）驱动协作；支持无秘书直接开工与后补秘书，每轮的唯一会话分工表（Session Schedule）与成员记录自动保存到 `~/.agents/orca-team/session/`。
 
 ## 安装
 
@@ -64,8 +64,8 @@ npx skills@latest add wuxinkami/orca-team
 
    安装完成后，在 Orca 中打开你的 Agent 会话，直接调用 **`orca-team-setup`** 技能（不同 CLI 的调用方式略有差异，例如输入 `/orca-team-setup`、`$orca-team-setup`，或直接说“用 `orca-team-setup` 帮我初始化配置”）。它会引导你：
    - 检查本机 Orca 与已安装的 Agent 是否就绪；
-   - 初始化全局路由（`~/.agents/orca-team/routing.json`）或当前项目的专属路由（`.agents/orca-team/routing.json`）；
-   - 选择默认编排模式（内置 `default` 通用协作与 `mattpocock` 访谈驱动模式），并为各岗位配置 Agent、模型、思考等级、开窗方式和默认技能。
+   - 启动无倒计时的临时本地网页策略配置台（或对话表格），基于出厂模板（`default`、`mattpocock`）初始化，或从空白/克隆新建自定义编排策略（含完整 `manifest.json`、`orchestration.md`、`roles/*.md` 与 `routing.json`）；
+   - 经 Agent 核查/补全并交你审核后，落盘到全局 `~/.agents/orca-team/orchestrations/<策略>/`（默认）或当前项目 `.agents/orca-team/orchestrations/<策略>/`（同名项目优先，手动删除目录即可彻底清理）。
 
    > 如果想先在终端里快速做环境体检，也可以运行 `npx github:wuxinkami/orca-team doctor`。
 

@@ -16,14 +16,17 @@ import {
   resolveConfiguredActivePack
 } from "../config/routing.mjs";
 import { AGENT_CAPABILITIES, normalizeSurface, validateLaunchPreferences } from "../orca/capabilities.mjs";
-import { BUILTIN_SKILL_ROOT, listBuiltinPacks, loadBuiltinPack } from "../packs/registry.mjs";
+import { isPackId, isRoleName } from "../packs/manifest.mjs";
+import { BUILTIN_SKILL_ROOT, listPresetPacks, loadPackForPreview } from "../packs/registry.mjs";
 import { SECRETARY_ALLOWED_SKILLS, validateSkillName } from "../protocol/skills.mjs";
 import { setupForm } from "./form.mjs";
+import { buildStrategySpecFromDraftPack } from "./pack.mjs";
 import { scanLocalSkillCandidates } from "./skills.mjs";
 import { renderSetupUiHtml } from "./ui-page.mjs";
 
-const MAX_BODY_BYTES = 1024 * 1024;
-const DEFAULT_TIMEOUT_SEC = 900;
+const MAX_BODY_BYTES = 2 * 1024 * 1024;
+// ADR 0005: Temporary Web UI has NO auto-countdown timeout by default (0 = wait until submit/cancel/ui-stop).
+const DEFAULT_TIMEOUT_SEC = 0;
 
 export function getSetupDraftsDir(homeDir = os.homedir()) {
   return path.join(getGlobalConfigDir(homeDir), ".setup-drafts");
@@ -97,9 +100,13 @@ export function validateSetupDraft(payload, {
 } = {}) {
   const errors = [];
   const warnings = [];
+  const needsAgentDraft = [];
+
   if (!payload || typeof payload !== "object" || Array.isArray(payload)) {
     return {
       valid: false,
+      selected_packs: [],
+      needs_agent_draft: [],
       errors: [{ severity: "error", code: "ERR_INVALID_DRAFT", message: "草稿内容必须是 JSON 对象。" }],
       warnings: []
     };
@@ -139,27 +146,81 @@ export function validateSetupDraft(payload, {
   const localSkillPool = Array.from(localSkillSet);
 
   const packsObj = payload.packs && typeof payload.packs === "object" ? payload.packs : {};
-  const availablePackIds = new Set(listBuiltinPacks({ skillRoot }).map((p) => p.pack_id));
+  const existingConfiguredSet = new Set(
+    inspectAllPacks({ homeDir, workspaceRoot: scope === "workspace" ? effWorkspace : null, skillRoot })
+      .filter((p) => p.configured)
+      .map((p) => p.pack_id)
+  );
   const selectedPacks = [];
 
   for (const [packId, packDraft] of Object.entries(packsObj)) {
-    if (!availablePackIds.has(packId)) {
-      errors.push({ severity: "error", code: "ERR_UNKNOWN_PACK", pack_id: packId, message: `未知蜂群策略 "${packId}"。` });
+    if (!packDraft || typeof packDraft !== "object" || !packDraft.configure) continue;
+    if (!isPackId(packId)) {
+      errors.push({ severity: "error", code: "ERR_INVALID_PACK_ID", pack_id: packId, message: `策略 ID "${packId}" 非法（仅限小写字母开头、字母/数字/连字符/下划线）。` });
       continue;
     }
-    if (!packDraft || typeof packDraft !== "object" || !packDraft.configure) continue;
     selectedPacks.push(packId);
-    const pack = loadBuiltinPack(packId, { skillRoot });
+
+    let basePack = null;
+    try {
+      basePack = loadPackForPreview(packId, { homeDir, workspaceRoot: effWorkspace, skillRoot });
+    } catch {
+      basePack = null;
+    }
+
+    const orchMd = packDraft.orchestration_md !== undefined && packDraft.orchestration_md !== null
+      ? String(packDraft.orchestration_md).trim()
+      : (basePack?.orchestration_path && fs.existsSync(basePack.orchestration_path) ? fs.readFileSync(basePack.orchestration_path, "utf8").trim() : "");
+    if (!orchMd) {
+      needsAgentDraft.push({ pack_id: packId, target: "orchestration.md" });
+      warnings.push({
+        severity: "warning",
+        code: "WARN_NEEDS_AGENT_DRAFT",
+        pack_id: packId,
+        field: "orchestration_md",
+        message: `[${packId}] 总流程 orchestration.md 尚未填写，提交后将由 Agent 按策略简介代为起草并交你审核。`
+      });
+    }
+
     const rolesArr = Array.isArray(packDraft.roles) ? packDraft.roles : [];
     let enabledRoleCount = 0;
+    const seenRoles = new Set();
 
     for (const r of rolesArr) {
       const roleName = String(r?.role || "").trim();
-      if (!roleName) continue;
+      if (!roleName || !isRoleName(roleName)) {
+        errors.push({ severity: "error", code: "ERR_INVALID_ROLE", pack_id: packId, value: roleName, message: `[${packId}] 角色 ID "${roleName}" 非法（须以小写字母开头，仅含小写字母/数字/-/_）。` });
+        continue;
+      }
+      if (seenRoles.has(roleName)) {
+        errors.push({ severity: "error", code: "ERR_DUPLICATE_ROLE", pack_id: packId, role: roleName, message: `[${packId}] 存在重复角色 ID "${roleName}"。` });
+        continue;
+      }
+      seenRoles.add(roleName);
+
       const enabled = r.enabled !== false;
       if (enabled) enabledRoleCount++;
 
-      // Skills check
+      const baseRoleMd = basePack?.roles?.[roleName]?.path && fs.existsSync(basePack.roles[roleName].path)
+        ? fs.readFileSync(basePack.roles[roleName].path, "utf8").trim()
+        : "";
+      const roleMd = r.role_md !== undefined && r.role_md !== null ? String(r.role_md).trim() : baseRoleMd;
+      if (!roleMd) {
+        needsAgentDraft.push({ pack_id: packId, target: `roles/${roleName}.md` });
+        warnings.push({
+          severity: "warning",
+          code: "WARN_NEEDS_AGENT_DRAFT",
+          pack_id: packId,
+          role: roleName,
+          field: "role_md",
+          message: `[${packId}/${roleName}] 职责文件 roles/${roleName}.md 尚未填写，提交后将由 Agent 按简介代为起草并交你审核。`
+        });
+      }
+
+      if (r.write_claim_mode !== undefined && !["none", "design_artifacts", "all"].includes(r.write_claim_mode)) {
+        errors.push({ severity: "error", code: "ERR_INVALID_WRITE_MODE", pack_id: packId, role: roleName, value: r.write_claim_mode, message: `[${packId}/${roleName}] 写单权限 "${r.write_claim_mode}" 无效。` });
+      }
+
       const skills = Array.isArray(r.default_skills) ? r.default_skills : [];
       for (const rawSkill of skills) {
         const sk = String(rawSkill || "").trim();
@@ -193,10 +254,9 @@ export function validateSetupDraft(payload, {
         continue;
       }
 
+      const isPrimaryDeputy = Boolean(r.primary_deputy_mode ?? basePack?.roles?.[roleName]?.primary_deputy_mode);
       cands.forEach((c, idx) => {
-        const tierLabel = (pack.roles[roleName]?.primary_deputy_mode || ["pm", "reviewer", "grill"].includes(roleName))
-          ? (idx === 0 ? `${roleName}(主)` : `${roleName}(副)`)
-          : roleName;
+        const tierLabel = isPrimaryDeputy ? (idx === 0 ? `${roleName}(主)` : `${roleName}(副)`) : roleName;
         const agent = String(c?.agent || "").trim();
         const model = c?.model ? String(c.model).trim() : null;
         const effort = c?.effort ? String(c.effort).trim() : null;
@@ -273,37 +333,36 @@ export function validateSetupDraft(payload, {
   }
 
   if (selectedPacks.length === 0) {
-    errors.push({ severity: "error", code: "ERR_NO_PACK_SELECTED", field: "packs", message: "未勾选任何要配置的蜂群策略；至少勾选一个策略（如 default 或 mattpocock）。" });
+    errors.push({ severity: "error", code: "ERR_NO_PACK_SELECTED", field: "packs", message: "未启用任何编排策略；至少勾选启用一个策略或新建一个自定义策略。" });
   }
 
   const activePack = String(payload.active_pack || "").trim();
   if (!activePack) {
-    errors.push({ severity: "error", code: "ERR_MISSING_ACTIVE_PACK", field: "active_pack", message: "必须指定默认激活的蜂群策略（active_pack）。" });
-  } else if (!availablePackIds.has(activePack)) {
-    errors.push({ severity: "error", code: "ERR_UNKNOWN_PACK", field: "active_pack", value: activePack, message: `默认激活策略 "${activePack}" 不存在。` });
-  } else {
-    const existingConfigured = new Set(
-      inspectAllPacks({ homeDir, workspaceRoot: scope === "workspace" ? effWorkspace : null, skillRoot })
-        .filter((p) => p.configured)
-        .map((p) => p.pack_id)
-    );
-    if (!selectedPacks.includes(activePack) && !existingConfigured.has(activePack)) {
-      errors.push({
-        severity: "error",
-        code: "ERR_PACK_NOT_CONFIGURED",
-        field: "active_pack",
-        value: activePack,
-        message: `默认激活策略 "${activePack}" 既不在本次勾选配置中，也尚未在磁盘独立配置；请先勾选配置该策略。`
-      });
-    }
+    errors.push({ severity: "error", code: "ERR_MISSING_ACTIVE_PACK", field: "active_pack", message: "必须指定默认激活的编排策略（active_pack）。" });
+  } else if (!selectedPacks.includes(activePack) && !existingConfiguredSet.has(activePack)) {
+    errors.push({
+      severity: "error",
+      code: "ERR_PACK_NOT_CONFIGURED",
+      field: "active_pack",
+      value: activePack,
+      message: `默认激活策略 "${activePack}" 既不在本次启用列表中，也尚未落盘到 .agents/orca-team/orchestrations/；请先勾选启用该策略。`
+    });
   }
 
   return {
     valid: errors.length === 0,
     selected_packs: selectedPacks,
+    needs_agent_draft: needsAgentDraft,
     errors,
     warnings
   };
+}
+
+function writeClaimModeForRole(pack, roleName) {
+  const pol = pack?.manifest?.claim_policy || {};
+  if (pol.dev_phase_issuer_role === roleName) return "all";
+  if (pol.design_phase_issuer_role === roleName) return "design_artifacts";
+  return "none";
 }
 
 async function buildInitialUiState({
@@ -318,68 +377,128 @@ async function buildInitialUiState({
 }) {
   const index = resolveConfiguredActivePack({ homeDir, workspaceRoot });
   const inspected = inspectAllPacks({ homeDir, workspaceRoot, skillRoot, resolvedIndex: index });
-  const inspectedMap = new Map(inspected.map((p) => [p.pack_id, p]));
-  const builtinPacks = listBuiltinPacks({ skillRoot });
+  const presetIds = new Set(listPresetPacks({ skillRoot }).map((p) => p.pack_id));
 
   let installedAgents = null;
   const packForms = [];
-  for (const meta of builtinPacks) {
+  const anyConfigured = inspected.some((x) => x.configured);
+
+  for (const info of inspected) {
+    if (!info.pack) continue;
+    const pack = info.pack;
     const form = await setupForm({
       skillRoot,
       homeDir,
       workspaceRoot,
       orcaClient: installedAgents === null ? orcaClient : null,
-      packId: meta.pack_id
+      packId: info.pack_id
     });
     if (installedAgents === null && form.installed_agents) {
       installedAgents = form.installed_agents;
     }
-    const info = inspectedMap.get(meta.pack_id);
-    const anyConfigured = inspected.some((x) => x.configured);
+    const orchMd = pack.orchestration_path && fs.existsSync(pack.orchestration_path)
+      ? fs.readFileSync(pack.orchestration_path, "utf8")
+      : "";
     const configureSelected = Boolean(
-      info?.configured ||
-      (requestedPack && requestedPack === meta.pack_id) ||
-      (!anyConfigured && !requestedPack && meta.pack_id === "default")
+      info.configured ||
+      (requestedPack && requestedPack === info.pack_id) ||
+      (!anyConfigured && !requestedPack && info.pack_id === "default")
     );
     packForms.push({
-      pack_id: meta.pack_id,
-      title: meta.title,
-      description: meta.description,
-      configured: Boolean(info?.configured),
-      configured_scopes: info?.configured_scopes || [],
+      pack_id: info.pack_id,
+      title: pack.manifest.title,
+      description: pack.manifest.description,
+      configured: Boolean(info.configured),
+      is_preset_template: !info.configured && presetIds.has(info.pack_id),
+      active_scope: info.active_scope || null,
+      configured_scopes: info.configured_scopes || [],
       configure_selected: configureSelected,
       fresh_worker_per_task: Boolean(form.fresh_worker_per_task),
-      roles: form.roles
+      require_kickoff_confirmation: pack.manifest.require_kickoff_confirmation !== false,
+      allow_multi_pm: Boolean(pack.manifest.allow_multi_pm),
+      orchestration_md: orchMd,
+      roles: form.roles.map((r) => ({
+        ...r,
+        write_claim_mode: writeClaimModeForRole(pack, r.role),
+        user_facing: Boolean(pack.manifest.roles?.[r.role]?.user_facing),
+        role_md: pack.roles?.[r.role]?.path && fs.existsSync(pack.roles[r.role].path)
+          ? fs.readFileSync(pack.roles[r.role].path, "utf8")
+          : ""
+      }))
     });
   }
 
-  // Optionally overlay a prior draft when re-opening for correction
   let initialScope = "global";
-  let activePack = requestedPack || index.active_pack || "default";
+  let activePack = requestedPack || index.active_pack || packForms[0]?.pack_id || "default";
   if (seedDraftPath && fs.existsSync(seedDraftPath)) {
     const prior = readJsonIfExists(seedDraftPath, null);
     const priorPayload = prior?.payload || prior;
     if (priorPayload && typeof priorPayload === "object") {
       if (priorPayload.scope === "global" || priorPayload.scope === "workspace") initialScope = priorPayload.scope;
       if (priorPayload.active_pack) activePack = priorPayload.active_pack;
-      for (const pf of packForms) {
-        const dp = priorPayload.packs?.[pf.pack_id];
+      const byId = new Map(packForms.map((pf) => [pf.pack_id, pf]));
+      for (const [packId, dp] of Object.entries(priorPayload.packs || {})) {
         if (!dp || typeof dp !== "object") continue;
-        pf.configure_selected = Boolean(dp.configure);
-        if (typeof dp.fresh_worker_per_task === "boolean") pf.fresh_worker_per_task = dp.fresh_worker_per_task;
-        if (Array.isArray(dp.roles)) {
-          const byRole = new Map(dp.roles.map((r) => [r.role, r]));
-          pf.roles = pf.roles.map((r) => {
-            const dr = byRole.get(r.role);
-            if (!dr) return r;
-            return {
-              ...r,
+        const existing = byId.get(packId);
+        if (existing) {
+          existing.configure_selected = Boolean(dp.configure);
+          if (dp.title) existing.title = dp.title;
+          if (dp.description) existing.description = dp.description;
+          if (typeof dp.fresh_worker_per_task === "boolean") existing.fresh_worker_per_task = dp.fresh_worker_per_task;
+          if (typeof dp.require_kickoff_confirmation === "boolean") existing.require_kickoff_confirmation = dp.require_kickoff_confirmation;
+          if (typeof dp.orchestration_md === "string") existing.orchestration_md = dp.orchestration_md;
+          if (Array.isArray(dp.roles) && dp.roles.length > 0) {
+            const oldByRole = new Map(existing.roles.map((r) => [r.role, r]));
+            existing.roles = dp.roles.map((dr) => {
+              const prev = oldByRole.get(dr.role) || {};
+              return {
+                ...prev,
+                role: dr.role,
+                title: dr.title || prev.title || dr.role,
+                summary: dr.summary || prev.summary || dr.title || dr.role,
+                primary_deputy_mode: dr.primary_deputy_mode !== undefined ? Boolean(dr.primary_deputy_mode) : Boolean(prev.primary_deputy_mode),
+                write_claim_mode: dr.write_claim_mode || prev.write_claim_mode || "none",
+                user_facing: dr.user_facing !== undefined ? Boolean(dr.user_facing) : Boolean(prev.user_facing),
+                enabled: dr.enabled !== false,
+                default_active: Boolean(dr.default_active),
+                default_skills: Array.isArray(dr.default_skills) ? [...dr.default_skills] : (prev.default_skills || []),
+                role_md: typeof dr.role_md === "string" ? dr.role_md : (prev.role_md || ""),
+                candidates: Array.isArray(dr.candidates) && dr.candidates.length > 0 ? dr.candidates : (prev.candidates || [])
+              };
+            });
+          }
+        } else {
+          // Brand-new custom strategy stored in draft!
+          const customEntry = {
+            pack_id: packId,
+            title: dp.title || packId,
+            description: dp.description || "",
+            configured: false,
+            is_preset_template: false,
+            is_custom: true,
+            active_scope: null,
+            configured_scopes: [],
+            configure_selected: Boolean(dp.configure),
+            fresh_worker_per_task: Boolean(dp.fresh_worker_per_task),
+            require_kickoff_confirmation: dp.require_kickoff_confirmation !== false,
+            allow_multi_pm: Boolean(dp.allow_multi_pm),
+            orchestration_md: typeof dp.orchestration_md === "string" ? dp.orchestration_md : "",
+            roles: Array.isArray(dp.roles) ? dp.roles.map((dr) => ({
+              role: dr.role,
+              title: dr.title || dr.role,
+              summary: dr.summary || dr.title || dr.role,
+              primary_deputy_mode: Boolean(dr.primary_deputy_mode),
+              write_claim_mode: dr.write_claim_mode || "none",
+              user_facing: Boolean(dr.user_facing),
               enabled: dr.enabled !== false,
               default_active: Boolean(dr.default_active),
-              default_skills: Array.isArray(dr.default_skills) ? [...dr.default_skills] : r.default_skills,
-              candidates: Array.isArray(dr.candidates) && dr.candidates.length > 0 ? dr.candidates : r.candidates
-            };
-          });
+              default_skills: Array.isArray(dr.default_skills) ? [...dr.default_skills] : [],
+              role_md: typeof dr.role_md === "string" ? dr.role_md : "",
+              candidates: Array.isArray(dr.candidates) ? dr.candidates : []
+            })) : []
+          };
+          packForms.push(customEntry);
+          byId.set(packId, customEntry);
         }
       }
     }
@@ -395,7 +514,7 @@ async function buildInitialUiState({
       workspace: workspaceAllowed ? getProjectConfigDir(workspaceRoot) : null
     },
     active_pack: activePack,
-    initial_tab: requestedPack || activePack || "default",
+    initial_tab: requestedPack || activePack || packForms[0]?.pack_id || "default",
     installed_agents: installedAgents,
     known_agents: AGENT_CAPABILITIES,
     local_skills: localSkills,
@@ -413,7 +532,7 @@ function readRequestJson(req) {
       size += chunk.length;
       if (size > MAX_BODY_BYTES) {
         req.destroy();
-        reject(new OrcaTeamError("ERR_PAYLOAD_TOO_LARGE", "Request body exceeds 1 MiB limit."));
+        reject(new OrcaTeamError("ERR_PAYLOAD_TOO_LARGE", "Request body exceeds 2 MiB limit."));
         return;
       }
       chunks.push(chunk);
@@ -506,9 +625,10 @@ export async function runSetupUiServer({
   fs.mkdirSync(draftsDir, { recursive: true, mode: 0o700 });
   const draftFile = getDraftFilePath(homeDir, sid);
   const serverMetaFile = getServerMetaPath(homeDir, sid);
-  const ttlMs = Math.max(5, Number(timeoutSec) || DEFAULT_TIMEOUT_SEC) * 1000;
+  const parsedTimeout = Number(timeoutSec);
+  const ttlMs = Number.isFinite(parsedTimeout) && parsedTimeout > 0 ? Math.max(5, parsedTimeout) * 1000 : 0;
   const startedAt = new Date();
-  const expiresAt = new Date(startedAt.getTime() + ttlMs).toISOString();
+  const expiresAt = ttlMs > 0 ? new Date(startedAt.getTime() + ttlMs).toISOString() : null;
 
   const safeSeed = seedDraftPath ? ensurePathInsideDrafts(homeDir, seedDraftPath) : null;
   const initialState = await buildInitialUiState({
@@ -525,66 +645,71 @@ export async function runSetupUiServer({
   const html = renderSetupUiHtml({ token });
   let boundPort = 0;
   let closing = false;
-  let finalOutcome = { status: "timeout", draft_file: draftFile, session_id: sid };
-
+  let finalOutcome = { status: "stopped", draft_file: draftFile, session_id: sid };
   let resolveDone;
-  const donePromise = new Promise((resolve) => {
-    resolveDone = resolve;
-  });
+  const donePromise = new Promise((resolve) => { resolveDone = resolve; });
 
   const server = http.createServer(async (req, res) => {
-    const sendJson = (status, body) => {
-      res.writeHead(status, {
+    const sendJson = (statusCode, obj) => {
+      const body = JSON.stringify(obj);
+      res.writeHead(statusCode, {
         "Content-Type": "application/json; charset=utf-8",
-        "Cache-Control": "no-store"
+        "Cache-Control": "no-store",
+        "X-Content-Type-Options": "nosniff"
       });
-      res.end(JSON.stringify(body));
+      res.end(body);
     };
 
     try {
       if (!isAllowedLoopbackHost(req.headers.host, boundPort)) {
-        return sendJson(403, { ok: false, error: { code: "ERR_FORBIDDEN_HOST", message: "Host header rejected." } });
+        return sendJson(403, { ok: false, error: { code: "ERR_FORBIDDEN_HOST", message: "Forbidden Host header." } });
       }
       const reqUrl = new URL(req.url || "/", `http://127.0.0.1:${boundPort}`);
-      const origin = req.headers.origin;
-      if (req.method !== "GET" && origin && origin !== `http://127.0.0.1:${boundPort}` && origin !== `http://localhost:${boundPort}`) {
-        return sendJson(403, { ok: false, error: { code: "ERR_FORBIDDEN_ORIGIN", message: "Cross-origin POST rejected." } });
-      }
 
-      if (req.method === "GET" && reqUrl.pathname === "/") {
-        if (!safeTokenMatch(reqUrl.searchParams.get("token"), token)) {
+      if (req.method === "GET" && (reqUrl.pathname === "/" || reqUrl.pathname === "/index.html")) {
+        const provided = reqUrl.searchParams.get("token");
+        if (!safeTokenMatch(provided, token)) {
           res.writeHead(403, { "Content-Type": "text/plain; charset=utf-8" });
-          res.end("Forbidden: invalid or missing session token.");
+          res.end("Forbidden: invalid or missing setup token.");
           return;
         }
         res.writeHead(200, {
           "Content-Type": "text/html; charset=utf-8",
           "Cache-Control": "no-store",
+          "X-Content-Type-Options": "nosniff",
           "Content-Security-Policy": "default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; connect-src 'self'"
         });
         res.end(html);
         return;
       }
 
-      if (!safeTokenMatch(req.headers["x-orca-setup-token"], token)) {
-        return sendJson(403, { ok: false, error: { code: "ERR_INVALID_TOKEN", message: "Missing or invalid X-Orca-Setup-Token." } });
+      const hdrToken = req.headers["x-orca-setup-token"];
+      if (!safeTokenMatch(hdrToken, token)) {
+        return sendJson(403, { ok: false, error: { code: "ERR_FORBIDDEN_TOKEN", message: "Invalid or missing setup token." } });
+      }
+      const origin = req.headers.origin;
+      if (origin && origin !== `http://127.0.0.1:${boundPort}` && origin !== `http://localhost:${boundPort}`) {
+        return sendJson(403, { ok: false, error: { code: "ERR_FORBIDDEN_ORIGIN", message: "Cross-origin requests are rejected." } });
       }
 
       if (req.method === "GET" && reqUrl.pathname === "/api/state") {
-        return sendJson(200, { ok: true, ...initialState });
+        return sendJson(200, {
+          ok: true,
+          ...initialState,
+          timeout_seconds: ttlMs > 0 ? Math.round(ttlMs / 1000) : null,
+          expires_at: expiresAt
+        });
       }
 
       if (req.method === "GET" && reqUrl.pathname === "/api/models") {
-        const agentId = String(reqUrl.searchParams.get("agent") || "").trim();
-        if (!agentId) {
-          return sendJson(400, { ok: false, error: { code: "ERR_MISSING_AGENT", message: "Missing agent parameter." } });
-        }
+        const agentId = (reqUrl.searchParams.get("agent") || "").trim();
+        if (!agentId) return sendJson(400, { ok: false, error: { code: "ERR_MISSING_ARG", message: "Missing agent parameter." } });
         if (!orcaClient || typeof orcaClient.agentModels !== "function") {
-          return sendJson(200, { ok: true, agent: agentId, models: [], warning: "Orca CLI 不可用，无法在线查询模型。" });
+          return sendJson(200, { ok: true, agent: agentId, models: [], note: "Orca host unavailable" });
         }
         const mRes = await orcaClient.agentModels(agentId, { worktree }, { allowErrorEnvelope: true });
-        if (mRes?.ok !== true) {
-          return sendJson(200, { ok: true, agent: agentId, models: [], warning: mRes?.error?.message || "查询模型失败" });
+        if (!mRes?.ok) {
+          return sendJson(200, { ok: true, agent: agentId, models: [], warning: mRes?.error?.message || "Failed to query models" });
         }
         const models = (mRes.result?.models || [])
           .map((m) => (typeof m === "string" ? m : m?.id))
@@ -614,7 +739,7 @@ export async function runSetupUiServer({
           localSkills: initialState.local_skills
         });
         const record = {
-          schema_version: 1,
+          schema_version: 2,
           session_id: sid,
           status: "submitted",
           submitted_at: new Date().toISOString(),
@@ -673,7 +798,7 @@ export async function runSetupUiServer({
 
   const url = `http://127.0.0.1:${boundPort}/?token=${token}`;
   atomicWriteJson(serverMetaFile, {
-    schema_version: 1,
+    schema_version: 2,
     session_id: sid,
     pid: process.pid,
     port: boundPort,
@@ -688,12 +813,14 @@ export async function runSetupUiServer({
   process.once("SIGTERM", onSignal);
   process.once("SIGINT", onSignal);
 
-  timer = setTimeout(() => {
-    shutdownNow({ status: "timeout", session_id: sid, draft_file: draftFile });
-  }, ttlMs);
-  timer.unref();
+  if (ttlMs > 0) {
+    timer = setTimeout(() => {
+      shutdownNow({ status: "timeout", session_id: sid, draft_file: draftFile });
+    }, ttlMs);
+    timer.unref();
+  }
 
-  const opened = await openSetupUrl({ url, orcaClient, worktree, noOpen });
+  const opened = await openSetupUrl({ url, noOpen });
   const readyInfo = {
     session_id: sid,
     url,
@@ -703,7 +830,7 @@ export async function runSetupUiServer({
     server_meta_file: serverMetaFile,
     opened_via: opened.opened_via,
     tab_page_id: opened.tab_page_id,
-    timeout_seconds: Math.round(ttlMs / 1000),
+    timeout_seconds: ttlMs > 0 ? Math.round(ttlMs / 1000) : null,
     expires_at: expiresAt
   };
   if (typeof onReady === "function") {
@@ -731,7 +858,9 @@ export async function launchSetupUiBackground({
   if (workspaceRoot) args.push("--workspace", workspaceRoot);
   if (packId) args.push("--pack", packId);
   if (seedDraftPath) args.push("--draft", seedDraftPath);
-  if (timeoutSec) args.push("--timeout-sec", String(timeoutSec));
+  if (Number.isFinite(Number(timeoutSec)) && Number(timeoutSec) > 0) {
+    args.push("--timeout-sec", String(timeoutSec));
+  }
 
   const childEnv = { ...process.env, HOME: homeDir };
   if (process.platform === "win32") childEnv.USERPROFILE = homeDir;
@@ -773,17 +902,16 @@ export async function launchSetupUiBackground({
     });
   });
 
-  // Disconnect pipes and let the temporary child run independently until submit/cancel/timeout
   child.stdout.destroy();
   child.stderr.destroy();
   child.unref();
 
-  const opened = await openSetupUrl({ url: ready.url, orcaClient, worktree, noOpen });
+  const opened = await openSetupUrl({ url: ready.url, noOpen });
   return {
     ...ready,
     opened_via: opened.opened_via,
     tab_page_id: opened.tab_page_id,
-    next_step: `请在浏览器完成修改并点击「暂存草稿并关闭服务」，随后回到会话回复；再由 Agent 运行 setup ui-draft --draft "${ready.draft_file}" --json 检验草稿并正式落盘到 .agents/orca-team/。`
+    next_step: `请在系统浏览器完成策略编辑并点击「暂存草稿并关闭服务」（无倒计时自动关闭），随后回到会话回复；再由 Agent 运行 setup ui-draft --draft "${ready.draft_file}" --json 核查/补全并交你审核后发布到 .agents/orca-team/orchestrations/。`
   };
 }
 
@@ -846,7 +974,6 @@ export function setupUiStop({ homeDir = os.homedir(), sessionId = null, draftPat
     }
   }
 
-  // Clean up empty .setup-drafts directory if no files remain
   if (fs.existsSync(draftsDir) && fs.readdirSync(draftsDir).length === 0) {
     try { fs.rmdirSync(draftsDir); } catch { /* ignore */ }
   }
@@ -889,7 +1016,6 @@ export async function setupUiInspectDraft({
     throw new OrcaTeamError("ERR_INVALID_DRAFT", `草稿文件损坏：${targetFile}`, { draftFile: targetFile });
   }
 
-  // Ensure the associated temporary server (if still running) is stopped cleanly
   let serverStopped = false;
   if (record.session_id) {
     const metaPath = getServerMetaPath(homeDir, record.session_id);
@@ -919,6 +1045,7 @@ export async function setupUiInspectDraft({
   });
 
   const normalizedPacks = {};
+  const strategySpecs = {};
   for (const packId of validation.selected_packs || []) {
     const packDraft = payload.packs?.[packId];
     if (!packDraft || !packDraft.configure) continue;
@@ -935,14 +1062,11 @@ export async function setupUiInspectDraft({
         orderedIds.push(cid);
         const entry = {
           enabled: c.enabled !== false,
-          agent: String(c.agent || "").trim()
+          agent: String(c.agent || "").trim(),
+          model: c.model ? String(c.model).trim() : null,
+          effort: c.effort ? String(c.effort).trim() : null,
+          surface: c.surface || null
         };
-        if (c.model) entry.model = String(c.model).trim();
-        else entry.model = null;
-        if (c.effort) entry.effort = String(c.effort).trim();
-        else entry.effort = null;
-        if (c.surface) entry.surface = c.surface;
-        else entry.surface = null;
         candMap[cid] = entry;
       });
       const roleObj = {
@@ -952,7 +1076,7 @@ export async function setupUiInspectDraft({
         default_skills: Array.isArray(r.default_skills) ? Array.from(new Set(r.default_skills.map((s) => String(s).trim()).filter(Boolean))) : [],
         candidates: candMap
       };
-      if (r.role === "reviewer" && orderedIds.length > 0) {
+      if ((r.role === "reviewer" || r.primary_deputy_mode) && orderedIds.length > 0) {
         roleObj.default_review = {
           lead: orderedIds[0],
           participants: orderedIds
@@ -964,6 +1088,15 @@ export async function setupUiInspectDraft({
       fresh_worker_per_task: Boolean(packDraft.fresh_worker_per_task),
       roles: rolesOut
     };
+    try {
+      strategySpecs[packId] = buildStrategySpecFromDraftPack(packId, packDraft, {
+        homeDir,
+        workspaceRoot: effWs,
+        skillRoot
+      });
+    } catch {
+      // Leave strategySpecs entry omitted if draft is still incomplete/invalid
+    }
   }
 
   return {
@@ -974,9 +1107,11 @@ export async function setupUiInspectDraft({
     server_stopped: serverStopped,
     valid: validation.valid,
     selected_packs: validation.selected_packs,
+    needs_agent_draft: validation.needs_agent_draft || [],
     errors: validation.errors,
     warnings: validation.warnings,
     draft: payload,
-    normalized_packs: normalizedPacks
+    normalized_packs: normalizedPacks,
+    strategy_specs: strategySpecs
   };
 }

@@ -1,7 +1,7 @@
-// Self-contained local setup configurator page (no external CDNs, no fake data).
-// Uses pure in-DOM floating menus (zero native <select>/<datalist>/alert) so embedded
-// Electron/Orca webviews never suffer popup coordinate drift or horizontal clipping.
-// All agents, effort levels, local skills, packs, and role rows are fetched live from /api/state.
+// Self-contained local Strategy Studio configurator page (no external CDNs, no fake data).
+// Uses pure in-DOM floating menus, drawers, and modals (zero native <select>/<datalist>/alert/prompt).
+// Supports creating custom orchestration strategies, editing orchestration.md and per-role roles/*.md,
+// and stays open with NO auto-countdown until the user submits/cancels or Agent runs setup ui-stop.
 
 export function renderSetupUiHtml({ token }) {
   const safeTokenJson = JSON.stringify(String(token || ""));
@@ -10,7 +10,7 @@ export function renderSetupUiHtml({ token }) {
 <head>
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
-  <title>Orca Team 配置台（临时草稿）</title>
+  <title>Orca Team 编排策略配置台（临时草稿）</title>
   <style>
     :root {
       --bg: #0f1117;
@@ -55,7 +55,7 @@ export function renderSetupUiHtml({ token }) {
       border-radius: 4px;
     }
     .wrap {
-      max-width: 1340px;
+      max-width: 1360px;
       margin: 0 auto;
       padding: 18px 20px 96px;
     }
@@ -152,13 +152,14 @@ export function renderSetupUiHtml({ token }) {
     .hint {
       font-size: 12px;
       color: var(--muted);
-      margin-top: 7px;
+      margin-top: 6px;
     }
     .tabs {
       display: flex;
       gap: 8px;
       flex-wrap: wrap;
       margin-bottom: 12px;
+      align-items: center;
     }
     .tab-btn {
       display: inline-flex;
@@ -179,6 +180,13 @@ export function renderSetupUiHtml({ token }) {
       border-color: var(--accent);
       background: rgba(91, 140, 255, 0.16);
     }
+    .tab-btn.add-pack {
+      border-style: dashed;
+      border-color: rgba(91, 140, 255, 0.55);
+      color: #a9c4ff;
+      background: rgba(91, 140, 255, 0.06);
+    }
+    .tab-btn.add-pack:hover { background: rgba(91, 140, 255, 0.15); }
     .pill {
       display: inline-flex;
       align-items: center;
@@ -193,16 +201,42 @@ export function renderSetupUiHtml({ token }) {
     }
     .pill.ok { color: var(--green); border-color: rgba(56, 193, 114, 0.4); background: var(--green-bg); }
     .pill.primary { color: #9dbbff; border-color: rgba(91, 140, 255, 0.45); background: rgba(91, 140, 255, 0.14); }
+    .pill.amber { color: var(--amber); border-color: rgba(245, 176, 65, 0.45); background: var(--amber-bg); }
     .pack-controls {
-      display: grid;
-      grid-template-columns: repeat(auto-fit, minmax(280px, 1fr));
-      align-items: start;
-      gap: 14px 20px;
-      padding: 12px 14px;
+      display: flex;
+      flex-direction: column;
+      gap: 12px;
+      padding: 13px 15px;
       background: var(--panel-2);
       border: 1px solid var(--border);
       border-radius: 8px;
       margin-bottom: 12px;
+    }
+    .pack-controls-grid {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(260px, 1fr));
+      align-items: start;
+      gap: 14px 20px;
+    }
+    .pack-meta-row {
+      display: grid;
+      grid-template-columns: minmax(180px, 1fr) minmax(260px, 2fr) auto;
+      gap: 10px;
+      align-items: end;
+      padding-top: 10px;
+      border-top: 1px solid rgba(42, 50, 69, 0.75);
+    }
+    .field-stack label {
+      display: block;
+      font-size: 11px;
+      color: var(--muted);
+      margin-bottom: 4px;
+    }
+    .pack-toolbar {
+      display: flex;
+      gap: 8px;
+      flex-wrap: wrap;
+      align-items: center;
     }
     .check-label {
       display: inline-flex;
@@ -213,7 +247,7 @@ export function renderSetupUiHtml({ token }) {
     }
     .check-label input { accent-color: var(--accent); width: 15px; height: 15px; flex-shrink: 0; }
 
-    /* Structured responsive role list (zero horizontal cramping in Orca split-panes) */
+    /* Structured responsive role list */
     .roles-shell {
       border: 1px solid var(--border);
       border-radius: 8px;
@@ -222,7 +256,7 @@ export function renderSetupUiHtml({ token }) {
     }
     .roles-head {
       display: grid;
-      grid-template-columns: 140px 118px 136px minmax(210px, 1.35fr) 104px 114px minmax(150px, 1fr);
+      grid-template-columns: 144px 116px 136px minmax(205px, 1.35fr) 104px 112px minmax(150px, 1fr);
       gap: 10px;
       padding: 9px 12px;
       background: var(--panel-2);
@@ -232,14 +266,9 @@ export function renderSetupUiHtml({ token }) {
       font-weight: 600;
       align-items: center;
     }
-    .role-group {
-      border-bottom: 1px solid var(--border);
-    }
+    .role-group { border-bottom: 1px solid var(--border); }
     .role-group:last-child { border-bottom: none; }
-    .role-row {
-      padding: 10px 12px;
-      transition: background 0.12s;
-    }
+    .role-row { padding: 10px 12px; transition: background 0.12s; }
     .role-row:hover { background: rgba(255, 255, 255, 0.015); }
     .role-row.deputy-row {
       background: rgba(91, 140, 255, 0.045);
@@ -248,7 +277,7 @@ export function renderSetupUiHtml({ token }) {
     }
     .role-grid {
       display: grid;
-      grid-template-columns: 140px 118px 136px minmax(210px, 1.35fr) 104px 114px minmax(150px, 1fr);
+      grid-template-columns: 144px 116px 136px minmax(205px, 1.35fr) 104px 112px minmax(150px, 1fr);
       gap: 10px;
       align-items: start;
     }
@@ -261,19 +290,31 @@ export function renderSetupUiHtml({ token }) {
       font-weight: 500;
     }
     .role-desc {
-      margin-top: 7px;
-      padding-top: 6px;
+      margin-top: 8px;
+      padding-top: 7px;
       border-top: 1px solid rgba(42, 50, 69, 0.55);
       font-size: 12px;
       color: var(--muted);
       line-height: 1.45;
       display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+      flex-wrap: wrap;
+    }
+    .role-desc-left {
+      display: flex;
       align-items: baseline;
       gap: 6px;
+      min-width: 0;
+      flex: 1 1 360px;
     }
-    .role-desc-tag {
-      font-size: 11px;
-      color: var(--muted-2);
+    .role-desc-tag { font-size: 11px; color: var(--muted-2); flex-shrink: 0; }
+    .role-desc-actions {
+      display: flex;
+      align-items: center;
+      gap: 6px;
+      flex-wrap: wrap;
       flex-shrink: 0;
     }
     .role-tag {
@@ -311,6 +352,7 @@ export function renderSetupUiHtml({ token }) {
       font-family: var(--mono);
       outline: none;
     }
+    .control-input.sans { font-family: var(--sans); }
     .control-input:focus { border-color: var(--accent); box-shadow: 0 0 0 2px rgba(91, 140, 255, 0.18); }
     .control-input:disabled { opacity: 0.5; cursor: not-allowed; }
     .combo-wrap {
@@ -364,12 +406,7 @@ export function renderSetupUiHtml({ token }) {
       transform: rotate(45deg) translate(-1px, -1px);
       flex-shrink: 0;
     }
-    .inline-group {
-      display: flex;
-      gap: 5px;
-      align-items: stretch;
-      min-width: 0;
-    }
+    .inline-group { display: flex; gap: 5px; align-items: stretch; min-width: 0; }
     .picker-btn {
       width: 100%;
       min-width: 0;
@@ -392,19 +429,8 @@ export function renderSetupUiHtml({ token }) {
     .picker-btn:hover:not(:disabled) { border-color: var(--border-strong); background: #131722; }
     .picker-btn.open { border-color: var(--accent); box-shadow: 0 0 0 2px rgba(91, 140, 255, 0.18); }
     .picker-btn:disabled { opacity: 0.5; cursor: not-allowed; }
-    .picker-btn-text {
-      overflow: hidden;
-      text-overflow: ellipsis;
-      white-space: nowrap;
-      min-width: 0;
-    }
-    .picker-btn-arrow {
-      display: inline-flex;
-      align-items: center;
-      justify-content: center;
-      color: var(--muted);
-      flex-shrink: 0;
-    }
+    .picker-btn-text { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; }
+    .picker-btn-arrow { display: inline-flex; align-items: center; justify-content: center; color: var(--muted); flex-shrink: 0; }
     .btn {
       display: inline-flex;
       align-items: center;
@@ -430,15 +456,11 @@ export function renderSetupUiHtml({ token }) {
     .btn-primary:hover:not(:disabled) { background: var(--accent-hover); border-color: var(--accent-hover); }
     .btn-danger { color: var(--red); border-color: rgba(241, 106, 106, 0.35); }
     .btn-danger:hover:not(:disabled) { background: var(--red-bg); }
+    .btn-soft { border-color: rgba(91, 140, 255, 0.45); color: #b4ccff; background: rgba(91, 140, 255, 0.08); }
+    .btn-soft:hover:not(:disabled) { background: rgba(91, 140, 255, 0.18); }
 
     /* Compact Skill summary box */
-    .skills-box {
-      display: flex;
-      flex-wrap: wrap;
-      align-items: center;
-      gap: 5px;
-      min-height: 31px;
-    }
+    .skills-box { display: flex; flex-wrap: wrap; align-items: center; gap: 5px; min-height: 31px; }
     .skill-pill {
       display: inline-flex;
       align-items: center;
@@ -452,38 +474,13 @@ export function renderSetupUiHtml({ token }) {
       font-size: 11px;
       max-width: 100%;
     }
-    .skill-pill span {
-      overflow: hidden;
-      text-overflow: ellipsis;
-      white-space: nowrap;
-      max-width: 120px;
-    }
-    .skill-pill button {
-      border: none;
-      background: transparent;
-      color: #9bb8ff;
-      cursor: pointer;
-      padding: 0 2px;
-      font-size: 12px;
-      line-height: 1;
-    }
+    .skill-pill span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 120px; }
+    .skill-pill button { border: none; background: transparent; color: #9bb8ff; cursor: pointer; padding: 0 2px; font-size: 12px; line-height: 1; }
     .skill-pill button:hover { color: #fff; }
-    .muted-cell {
-      height: 31px;
-      display: inline-flex;
-      align-items: center;
-      color: var(--muted);
-      font-size: 12px;
-      white-space: nowrap;
-    }
-    .agent-warn {
-      font-size: 11px;
-      color: var(--amber);
-      margin-top: 4px;
-      line-height: 1.35;
-    }
+    .muted-cell { height: 31px; display: inline-flex; align-items: center; color: var(--muted); font-size: 12px; white-space: nowrap; }
+    .agent-warn { font-size: 11px; color: var(--amber); margin-top: 4px; line-height: 1.35; }
 
-    /* Top-level in-DOM floating popover menu (immune to Electron/Orca native popup offset) */
+    /* Top-level in-DOM floating popover menu */
     .float-menu {
       position: fixed;
       z-index: 1200;
@@ -505,14 +502,7 @@ export function renderSetupUiHtml({ token }) {
       flex-direction: column;
       gap: 6px;
     }
-    .float-head-title {
-      font-size: 11px;
-      color: var(--muted);
-      display: flex;
-      align-items: center;
-      justify-content: space-between;
-      gap: 8px;
-    }
+    .float-head-title { font-size: 11px; color: var(--muted); display: flex; align-items: center; justify-content: space-between; gap: 8px; }
     .float-search {
       width: 100%;
       height: 28px;
@@ -525,11 +515,7 @@ export function renderSetupUiHtml({ token }) {
       outline: none;
     }
     .float-search:focus { border-color: var(--accent); }
-    .float-list {
-      overflow-y: auto;
-      max-height: 260px;
-      padding: 4px;
-    }
+    .float-list { overflow-y: auto; max-height: 260px; padding: 4px; }
     .float-item {
       width: 100%;
       display: flex;
@@ -547,31 +533,11 @@ export function renderSetupUiHtml({ token }) {
     }
     .float-item:hover { background: var(--panel-3); }
     .float-item.active { background: var(--accent-soft); color: #bcd2ff; }
-    .float-item-main {
-      min-width: 0;
-      display: flex;
-      flex-direction: column;
-      gap: 1px;
-    }
-    .float-item-label {
-      overflow: hidden;
-      text-overflow: ellipsis;
-      white-space: nowrap;
-    }
+    .float-item-main { min-width: 0; display: flex; flex-direction: column; gap: 1px; }
+    .float-item-label { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
     .float-item-label.mono { font-family: var(--mono); }
-    .float-item-sub {
-      font-size: 11px;
-      color: var(--muted);
-      overflow: hidden;
-      text-overflow: ellipsis;
-      white-space: nowrap;
-    }
-    .float-check {
-      flex-shrink: 0;
-      font-size: 12px;
-      color: var(--accent);
-      font-weight: 700;
-    }
+    .float-item-sub { font-size: 11px; color: var(--muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+    .float-check { flex-shrink: 0; font-size: 12px; color: var(--accent); font-weight: 700; }
     .float-checkbox-row {
       display: flex;
       align-items: center;
@@ -584,28 +550,87 @@ export function renderSetupUiHtml({ token }) {
     }
     .float-checkbox-row:hover { background: var(--panel-3); }
     .float-checkbox-row input { accent-color: var(--accent); width: 14px; height: 14px; flex-shrink: 0; }
-    .float-checkbox-row span {
-      font-family: var(--mono);
-      overflow: hidden;
-      text-overflow: ellipsis;
-      white-space: nowrap;
-    }
-    .float-empty {
-      padding: 14px 10px;
-      text-align: center;
-      color: var(--muted);
-      font-size: 12px;
-    }
-    .float-foot {
-      padding: 8px;
-      border-top: 1px solid var(--border);
-      background: var(--panel);
-      display: flex;
-      gap: 6px;
-      align-items: center;
-    }
+    .float-checkbox-row span { font-family: var(--mono); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+    .float-empty { padding: 14px 10px; text-align: center; color: var(--muted); font-size: 12px; }
+    .float-foot { padding: 8px; border-top: 1px solid var(--border); background: var(--panel); display: flex; gap: 6px; align-items: center; }
 
-    /* Issues banner & non-blocking toast */
+    /* Slide-over Markdown Editor Drawer & Modal */
+    .backdrop {
+      position: fixed;
+      inset: 0;
+      background: rgba(6, 8, 13, 0.68);
+      backdrop-filter: blur(2px);
+      z-index: 1050;
+      display: flex;
+      justify-content: flex-end;
+    }
+    .backdrop[hidden] { display: none; }
+    .backdrop.centered { justify-content: center; align-items: center; padding: 16px; }
+    .drawer {
+      width: min(740px, 96vw);
+      height: 100vh;
+      background: var(--panel);
+      border-left: 1px solid var(--border-strong);
+      display: flex;
+      flex-direction: column;
+      box-shadow: -16px 0 40px rgba(0, 0, 0, 0.55);
+    }
+    .modal-box {
+      width: min(540px, 96vw);
+      max-height: 90vh;
+      background: var(--panel);
+      border: 1px solid var(--border-strong);
+      border-radius: 12px;
+      display: flex;
+      flex-direction: column;
+      overflow: hidden;
+      box-shadow: var(--shadow);
+    }
+    .panel-head {
+      padding: 14px 18px;
+      border-bottom: 1px solid var(--border);
+      background: var(--panel-2);
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+    }
+    .panel-head h3 { margin: 0; font-size: 15px; font-weight: 600; }
+    .panel-body {
+      padding: 16px 18px;
+      overflow-y: auto;
+      flex: 1 1 auto;
+      display: flex;
+      flex-direction: column;
+      gap: 12px;
+    }
+    .panel-foot {
+      padding: 12px 18px;
+      border-top: 1px solid var(--border);
+      background: var(--panel-2);
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+    }
+    .md-textarea {
+      width: 100%;
+      flex: 1 1 auto;
+      min-height: 360px;
+      resize: vertical;
+      background: var(--bg);
+      color: var(--text);
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      padding: 12px 14px;
+      font-family: var(--mono);
+      font-size: 12.5px;
+      line-height: 1.6;
+      outline: none;
+    }
+    .md-textarea:focus { border-color: var(--accent); box-shadow: 0 0 0 2px rgba(91, 140, 255, 0.18); }
+
+    /* Issues banner & toast */
     .issues {
       display: none;
       margin-bottom: 14px;
@@ -688,17 +713,14 @@ export function renderSetupUiHtml({ token }) {
       color: var(--text);
     }
 
-    /* Narrow Orca split-pane breakpoint: clean 2-row card layout, ZERO horizontal scroll */
-    @media (max-width: 1040px) {
+    @media (max-width: 1060px) {
       .roles-head { display: none; }
-      .role-grid {
-        grid-template-columns: repeat(3, minmax(0, 1fr));
-        gap: 10px 12px;
-      }
+      .role-grid { grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 10px 12px; }
       .cell-label { display: block; }
       .cell-role { grid-column: span 1; }
       .cell-model { grid-column: span 2; }
       .cell-skills { grid-column: span 2; }
+      .pack-meta-row { grid-template-columns: 1fr; }
     }
     @media (max-width: 680px) {
       .wrap { padding: 14px 12px 104px; }
@@ -714,11 +736,11 @@ export function renderSetupUiHtml({ token }) {
     <div class="topbar">
       <div class="title-group">
         <h1>Orca Team 配置台</h1>
-        <p>修改完成后仅保存到 <code>.agents/orca-team/.setup-drafts/</code> 临时草稿并自动关闭本服务，再由会话内 Agent 检验并正式落盘。</p>
+        <p>可自定义整套编排策略（含 <code>orchestration.md</code>、岗位职责 <code>roles/*.md</code> 与本机模型路由）。提交后仅写入临时草稿并关闭服务，由会话内 Agent 核查/补全并交你审核后落盘至 <code>.agents/orca-team/orchestrations/</code>。</p>
       </div>
       <div class="badges">
-        <span class="badge live" id="serverBadge"><span class="dot"></span>本地临时服务运行中</span>
-        <span class="badge" id="timerBadge">自动关闭：--:--</span>
+        <span class="badge live" id="serverBadge"><span class="dot"></span>本地配置服务运行中</span>
+        <span class="badge" id="timerBadge">无倒计时 · 手动提交或取消后关闭</span>
       </div>
     </div>
 
@@ -729,11 +751,11 @@ export function renderSetupUiHtml({ token }) {
       <div class="grid-2">
         <div>
           <div class="radio-row" id="scopeGroup"></div>
-          <div class="hint">全部配置与运行态仅存放在 <code>.agents/orca-team/</code> 目录内，手动删除即可彻底清理并重新初始化。</div>
+          <div class="hint">全局与项目均保存为完整 <code>orchestrations/&lt;策略&gt;/</code> 文件夹；同名策略优先使用项目配置，无项目则用全局。删除目录即可彻底清理重来。</div>
         </div>
         <div>
           <div style="font-size:12px;color:var(--muted);margin-bottom:6px;">
-            默认激活的蜂群策略（写入 <code>config.json</code> 的 <code>active_pack</code>；仅限已配置策略）
+            默认激活的编排策略（写入 <code>config.json</code> 的 <code>active_pack</code>；仅限已落盘策略）
           </div>
           <button type="button" class="picker-btn" id="activePackBtn">
             <span class="picker-btn-text" id="activePackBtnText">加载中...</span>
@@ -746,8 +768,8 @@ export function renderSetupUiHtml({ token }) {
 
     <div class="card">
       <div class="card-title">
-        <span>2. 各蜂群策略独立配置（每套独立 <code>packs/&lt;策略&gt;/routing.json</code>）</span>
-        <span style="font-size:12px;color:var(--muted);font-weight:400;">只有勾选启用的策略才会被 orca-team 使用</span>
+        <span>2. 编排策略工作室（一个文件夹 = 一套完整可运行策略）</span>
+        <span style="font-size:12px;color:var(--muted);font-weight:400;">自带模板不可直接运行，须勾选启用或新建自定义策略并落盘</span>
       </div>
       <div class="tabs" id="packTabs"></div>
       <div id="packPanel"></div>
@@ -766,6 +788,8 @@ export function renderSetupUiHtml({ token }) {
   </div>
 
   <div id="floatingMenu" class="float-menu" hidden></div>
+  <div id="mdDrawerBackdrop" class="backdrop" hidden></div>
+  <div id="modalBackdrop" class="backdrop centered" hidden></div>
   <div id="toast" class="toast" role="status" aria-live="polite"></div>
 
   <script>
@@ -796,9 +820,7 @@ export function renderSetupUiHtml({ token }) {
       el.textContent = String(msg || "");
       el.className = "toast visible" + (tone === "error" ? " error" : tone === "ok" ? " ok" : "");
       if (toastTimer) clearTimeout(toastTimer);
-      toastTimer = setTimeout(() => {
-        el.className = "toast";
-      }, 3200);
+      toastTimer = setTimeout(() => { el.className = "toast"; }, 3400);
     }
 
     function apiFetch(url, options = {}) {
@@ -831,6 +853,14 @@ export function renderSetupUiHtml({ token }) {
       return new Set(list.map((a) => a.id));
     }
 
+    function getDefaultAgentId() {
+      const list = state.loaded?.installed_agents;
+      if (Array.isArray(list) && list.length > 0) {
+        return (list.find((a) => a.default) || list[0]).id;
+      }
+      return "codex";
+    }
+
     function getAgentOptions() {
       const installed = Array.isArray(state.loaded?.installed_agents) ? state.loaded.installed_agents : [];
       if (installed.length > 0) {
@@ -860,6 +890,12 @@ export function renderSetupUiHtml({ token }) {
       if (val === "chat") return "chat";
       if (val === "terminal") return "terminal";
       return "跟随 Orca";
+    }
+
+    function writeModeLabel(mode) {
+      if (mode === "all") return "写权: 全部代码";
+      if (mode === "design_artifacts") return "写权: 设计产物";
+      return "写权: 只读";
     }
 
     function closeFloatingMenu() {
@@ -903,13 +939,11 @@ export function renderSetupUiHtml({ token }) {
 
       menu.style.left = Math.round(left) + "px";
       if (openAbove) {
-        const maxH = Math.max(120, Math.min(340, spaceAbove - 6));
-        menu.style.maxHeight = maxH + "px";
+        menu.style.maxHeight = Math.max(120, Math.min(340, spaceAbove - 6)) + "px";
         menu.style.top = "auto";
         menu.style.bottom = Math.round(vh - rect.top + 4) + "px";
       } else {
-        const maxH = Math.max(120, Math.min(340, spaceBelow - 6));
-        menu.style.maxHeight = maxH + "px";
+        menu.style.maxHeight = Math.max(120, Math.min(340, spaceBelow - 6)) + "px";
         menu.style.bottom = "auto";
         menu.style.top = Math.round(rect.bottom + 4) + "px";
       }
@@ -940,21 +974,18 @@ export function renderSetupUiHtml({ token }) {
             )
           : options;
 
-        let listHtml = "";
-        if (filtered.length === 0) {
-          listHtml = '<div class="float-empty">没有匹配项</div>';
-        } else {
-          listHtml = filtered.map((o, idx) => {
-            const active = String(o.value ?? "") === String(currentValue ?? "");
-            return '<button type="button" class="float-item ' + (active ? "active" : "") + '" data-opt-idx="' + idx + '">' +
-              '<span class="float-item-main">' +
-                '<span class="float-item-label ' + (o.mono ? "mono" : "") + '">' + escapeHtml(o.label) + '</span>' +
-                (o.sub ? '<span class="float-item-sub">' + escapeHtml(o.sub) + '</span>' : '') +
-              '</span>' +
-              (active ? '<span class="float-check">✓</span>' : '') +
-            '</button>';
-          }).join("");
-        }
+        let listHtml = filtered.length === 0
+          ? '<div class="float-empty">没有匹配项</div>'
+          : filtered.map((o, idx) => {
+              const active = String(o.value ?? "") === String(currentValue ?? "");
+              return '<button type="button" class="float-item ' + (active ? "active" : "") + '" data-opt-idx="' + idx + '">' +
+                '<span class="float-item-main">' +
+                  '<span class="float-item-label ' + (o.mono ? "mono" : "") + '">' + escapeHtml(o.label) + '</span>' +
+                  (o.sub ? '<span class="float-item-sub">' + escapeHtml(o.sub) + '</span>' : '') +
+                '</span>' +
+                (active ? '<span class="float-check">✓</span>' : '') +
+              '</button>';
+            }).join("");
 
         const listEl = menu.querySelector(".float-list");
         if (listEl) {
@@ -970,10 +1001,7 @@ export function renderSetupUiHtml({ token }) {
           menu.innerHTML = headHtml + '<div class="float-list">' + listHtml + '</div>';
           const searchInput = menu.querySelector(".float-search");
           if (searchInput) {
-            searchInput.addEventListener("input", () => {
-              query = searchInput.value;
-              draw();
-            });
+            searchInput.addEventListener("input", () => { query = searchInput.value; draw(); });
             setTimeout(() => searchInput.focus(), 0);
           }
         }
@@ -1066,10 +1094,7 @@ export function renderSetupUiHtml({ token }) {
       positionFloatingMenu(anchorEl, 320);
 
       const searchEl = menu.querySelector(".float-head .float-search");
-      searchEl.addEventListener("input", () => {
-        query = searchEl.value;
-        drawList();
-      });
+      searchEl.addEventListener("input", () => { query = searchEl.value; drawList(); });
       const manualEl = menu.querySelector("[data-manual-skill]");
       manualEl.addEventListener("keydown", (e) => {
         if (e.key !== "Enter") return;
@@ -1086,6 +1111,248 @@ export function renderSetupUiHtml({ token }) {
       setTimeout(() => searchEl.focus(), 0);
     }
 
+    // Slide-over Markdown Editor Drawer (for orchestration.md and roles/<role>.md)
+    function closeMdDrawer() {
+      const bd = document.getElementById("mdDrawerBackdrop");
+      bd.hidden = true;
+      bd.innerHTML = "";
+    }
+
+    function openMdDrawer({ title, subtitle, initialValue, extraMetaHtml = "", placeholder = "", onSave }) {
+      closeFloatingMenu();
+      const bd = document.getElementById("mdDrawerBackdrop");
+      bd.innerHTML =
+        '<div class="drawer" role="dialog" aria-modal="true">' +
+          '<div class="panel-head">' +
+            '<div><h3>' + escapeHtml(title) + '</h3><div class="hint" style="margin-top:2px;">' + escapeHtml(subtitle) + '</div></div>' +
+            '<button type="button" class="btn btn-sm" id="drawerCloseX">关闭</button>' +
+          '</div>' +
+          '<div class="panel-body">' +
+            extraMetaHtml +
+            '<textarea class="md-textarea" id="drawerMdArea" spellcheck="false" placeholder="' + escapeHtml(placeholder) + '">' + escapeHtml(initialValue || "") + '</textarea>' +
+            '<div class="hint">可编写完整 Markdown，也可只写简短目标/约束，提交草稿后由会话内 Agent 自动补全并先交你审核。</div>' +
+          '</div>' +
+          '<div class="panel-foot">' +
+            '<span class="hint" style="margin:0;">保存仅更新页面草稿，不修改磁盘文件</span>' +
+            '<div style="display:flex;gap:8px;">' +
+              '<button type="button" class="btn" id="drawerCancelBtn">取消</button>' +
+              '<button type="button" class="btn btn-primary" id="drawerSaveBtn">保存到草稿</button>' +
+            '</div>' +
+          '</div>' +
+        '</div>';
+      bd.hidden = false;
+      bd.onclick = (e) => { if (e.target === bd) closeMdDrawer(); };
+      document.getElementById("drawerCloseX").onclick = closeMdDrawer;
+      document.getElementById("drawerCancelBtn").onclick = closeMdDrawer;
+      document.getElementById("drawerSaveBtn").onclick = () => {
+        const val = document.getElementById("drawerMdArea").value;
+        onSave(val, bd);
+        closeMdDrawer();
+      };
+      setTimeout(() => document.getElementById("drawerMdArea")?.focus(), 0);
+    }
+
+    // Pure-DOM Modal for creating a new custom strategy or adding a new role
+    function closeModal() {
+      const bd = document.getElementById("modalBackdrop");
+      bd.hidden = true;
+      bd.innerHTML = "";
+    }
+
+    function openNewPackModal() {
+      closeFloatingMenu();
+      const bd = document.getElementById("modalBackdrop");
+      const existingIds = Object.keys(state.packs);
+      let baseChoice = "blank";
+      bd.innerHTML =
+        '<div class="modal-box" role="dialog" aria-modal="true">' +
+          '<div class="panel-head">' +
+            '<h3>新建自定义编排策略</h3>' +
+            '<button type="button" class="btn btn-sm" id="modalCloseX">关闭</button>' +
+          '</div>' +
+          '<div class="panel-body">' +
+            '<div class="field-stack"><label>策略 ID（英文小写开头，如 <code>dual-analyst</code>、<code>pm-lite</code>）</label>' +
+              '<input type="text" class="control-input" id="newPackId" placeholder="my-strategy" autocomplete="off" /></div>' +
+            '<div class="field-stack"><label>策略名称</label>' +
+              '<input type="text" class="control-input sans" id="newPackTitle" placeholder="例如：双分析员只读共议 / 轻量无秘书开发" /></div>' +
+            '<div class="field-stack"><label>策略目标简述（留空职责 MD 时 Agent 会按此代写并交你审核）</label>' +
+              '<input type="text" class="control-input sans" id="newPackDesc" placeholder="例如：不设秘书，由两名分析员分主副共议，不做代码写入" /></div>' +
+            '<div class="field-stack"><label>创建起点</label>' +
+              '<div class="radio-row" id="newPackBaseRow">' +
+                '<label class="radio-card selected" data-base="blank"><input type="radio" name="npBase" value="blank" checked /><div><strong>从空白创建</strong><span>默认仅 1 个自定义入口角色，无秘书无 PM</span></div></label>' +
+                existingIds.map((id) =>
+                  '<label class="radio-card" data-base="' + escapeHtml(id) + '"><input type="radio" name="npBase" value="' + escapeHtml(id) + '" /><div><strong>克隆 ' + escapeHtml(id) + '</strong><span>复制其流程、角色与职责 MD</span></div></label>'
+                ).join("") +
+              '</div>' +
+            '</div>' +
+          '</div>' +
+          '<div class="panel-foot">' +
+            '<span class="hint" style="margin:0;">创建后可在标签页中继续增删角色与编辑 MD</span>' +
+            '<div style="display:flex;gap:8px;">' +
+              '<button type="button" class="btn" id="modalCancelBtn">取消</button>' +
+              '<button type="button" class="btn btn-primary" id="modalCreateBtn">创建策略</button>' +
+            '</div>' +
+          '</div>' +
+        '</div>';
+      bd.hidden = false;
+      bd.onclick = (e) => { if (e.target === bd) closeModal(); };
+      document.getElementById("modalCloseX").onclick = closeModal;
+      document.getElementById("modalCancelBtn").onclick = closeModal;
+      bd.querySelectorAll('input[name="npBase"]').forEach((r) => {
+        r.onchange = () => {
+          baseChoice = r.value;
+          bd.querySelectorAll("#newPackBaseRow .radio-card").forEach((c) => c.classList.toggle("selected", c.dataset.base === baseChoice));
+        };
+      });
+      document.getElementById("modalCreateBtn").onclick = () => {
+        const rawId = document.getElementById("newPackId").value.trim().toLowerCase();
+        if (!/^[a-z][a-z0-9_-]*$/.test(rawId)) {
+          showToast("策略 ID 须以小写字母开头，仅含小写字母/数字/-/_", "error");
+          return;
+        }
+        if (state.packs[rawId]) {
+          showToast("策略 ID 「" + rawId + "」 已存在，请换一个名称", "error");
+          return;
+        }
+        const title = document.getElementById("newPackTitle").value.trim() || rawId;
+        const desc = document.getElementById("newPackDesc").value.trim() || ("自定义编排策略：" + title);
+        const defAgent = getDefaultAgentId();
+        let newPack;
+        if (baseChoice !== "blank" && state.packs[baseChoice]) {
+          const cloned = JSON.parse(JSON.stringify(state.packs[baseChoice]));
+          newPack = {
+            ...cloned,
+            pack_id: rawId,
+            title,
+            description: desc,
+            already_configured: false,
+            is_preset_template: false,
+            is_custom: true,
+            configure: true
+          };
+        } else {
+          newPack = {
+            pack_id: rawId,
+            title,
+            description: desc,
+            already_configured: false,
+            is_preset_template: false,
+            is_custom: true,
+            configure: true,
+            fresh_worker_per_task: false,
+            require_kickoff_confirmation: true,
+            allow_multi_pm: false,
+            orchestration_md: "# " + title + "\\n\\n" + desc + "\\n",
+            roles: [
+              {
+                role: "lead",
+                title: "主协作者",
+                summary: "主协作者：对齐目标、统筹协作并汇总输出",
+                primary_deputy_mode: true,
+                write_claim_mode: "none",
+                user_facing: true,
+                enabled: true,
+                default_active: true,
+                default_skills: [],
+                role_md: "",
+                candidates: [{ candidate_id: defAgent, agent: defAgent, model: null, effort: null, surface: null }]
+              }
+            ]
+          };
+        }
+        state.packs[rawId] = newPack;
+        state.currentTab = rawId;
+        closeModal();
+        renderScopeAndActivePack();
+        renderTabs();
+        renderPackPanel({ preserveScroll: false });
+        showToast("已新建策略 " + rawId + "，可继续编辑流程与角色 MD", "ok");
+      };
+      setTimeout(() => document.getElementById("newPackId")?.focus(), 0);
+    }
+
+    function openAddRoleModal(packObj) {
+      closeFloatingMenu();
+      const bd = document.getElementById("modalBackdrop");
+      let writeMode = "none";
+      bd.innerHTML =
+        '<div class="modal-box" role="dialog" aria-modal="true">' +
+          '<div class="panel-head">' +
+            '<h3>向策略 <code>' + escapeHtml(packObj.pack_id) + '</code> 新增角色</h3>' +
+            '<button type="button" class="btn btn-sm" id="modalCloseX">关闭</button>' +
+          '</div>' +
+          '<div class="panel-body">' +
+            '<div class="field-stack"><label>角色 ID（英文小写，如 <code>analyst</code>、<code>qa</code>、<code>architect</code>）</label>' +
+              '<input type="text" class="control-input" id="newRoleId" placeholder="analyst" autocomplete="off" /></div>' +
+            '<div class="field-stack"><label>角色名称</label>' +
+              '<input type="text" class="control-input sans" id="newRoleTitle" placeholder="例如：需求分析员" /></div>' +
+            '<div class="field-stack"><label>职责简述（显示在表格说明列）</label>' +
+              '<input type="text" class="control-input sans" id="newRoleSummary" placeholder="例如：负责调研资料、提出方案并参与共议" /></div>' +
+            '<div style="display:flex;gap:16px;flex-wrap:wrap;">' +
+              '<label class="check-label"><input type="checkbox" id="newRolePrimaryDeputy" /><span>支持主副模式（最少 1 主 0 副，可加多副）</span></label>' +
+              '<label class="check-label"><input type="checkbox" id="newRoleDefaultActive" /><span>默认激活</span></label>' +
+            '</div>' +
+            '<div class="field-stack"><label>写单签发权限</label>' +
+              '<div class="radio-row" id="newRoleWriteRow">' +
+                '<label class="radio-card selected" data-wm="none"><input type="radio" name="nrWrite" value="none" checked /><div><strong>只读 / 不签发写单</strong><span>普通执行或只读协作</span></div></label>' +
+                '<label class="radio-card" data-wm="design_artifacts"><input type="radio" name="nrWrite" value="design_artifacts" /><div><strong>仅设计产物</strong><span>docs/specs/tickets 等</span></div></label>' +
+                '<label class="radio-card" data-wm="all"><input type="radio" name="nrWrite" value="all" /><div><strong>全部代码</strong><span>项目实施写单签发者</span></div></label>' +
+              '</div>' +
+            '</div>' +
+          '</div>' +
+          '<div class="panel-foot">' +
+            '<span class="hint" style="margin:0;">添加后可点「编辑职责 MD」细化 roles/&lt;角色&gt;.md</span>' +
+            '<div style="display:flex;gap:8px;">' +
+              '<button type="button" class="btn" id="modalCancelBtn">取消</button>' +
+              '<button type="button" class="btn btn-primary" id="modalAddRoleBtn">添加角色</button>' +
+            '</div>' +
+          '</div>' +
+        '</div>';
+      bd.hidden = false;
+      bd.onclick = (e) => { if (e.target === bd) closeModal(); };
+      document.getElementById("modalCloseX").onclick = closeModal;
+      document.getElementById("modalCancelBtn").onclick = closeModal;
+      bd.querySelectorAll('input[name="nrWrite"]').forEach((r) => {
+        r.onchange = () => {
+          writeMode = r.value;
+          bd.querySelectorAll("#newRoleWriteRow .radio-card").forEach((c) => c.classList.toggle("selected", c.dataset.wm === writeMode));
+        };
+      });
+      document.getElementById("modalAddRoleBtn").onclick = () => {
+        const rawId = document.getElementById("newRoleId").value.trim().toLowerCase();
+        if (!/^[a-z][a-z0-9_-]*$/.test(rawId)) {
+          showToast("角色 ID 须以小写字母开头，仅含小写字母/数字/-/_", "error");
+          return;
+        }
+        if (packObj.roles.some((r) => r.role === rawId)) {
+          showToast("角色 「" + rawId + "」 已存在", "error");
+          return;
+        }
+        const title = document.getElementById("newRoleTitle").value.trim() || rawId;
+        const summary = document.getElementById("newRoleSummary").value.trim() || (title + "：按策略职责完成协作任务");
+        const pd = document.getElementById("newRolePrimaryDeputy").checked;
+        const defAct = document.getElementById("newRoleDefaultActive").checked;
+        const defAgent = getDefaultAgentId();
+        packObj.roles.push({
+          role: rawId,
+          title,
+          summary,
+          primary_deputy_mode: pd,
+          write_claim_mode: writeMode,
+          user_facing: pd || rawId === "secretary",
+          enabled: true,
+          default_active: defAct,
+          default_skills: [],
+          role_md: "",
+          candidates: [{ candidate_id: defAgent, agent: defAgent, model: null, effort: null, surface: null }]
+        });
+        closeModal();
+        renderPackPanel();
+        showToast("已新增角色 " + rawId, "ok");
+      };
+      setTimeout(() => document.getElementById("newRoleId")?.focus(), 0);
+    }
+
     document.addEventListener("mousedown", (e) => {
       if (!floatState.open) return;
       const menu = document.getElementById("floatingMenu");
@@ -1094,7 +1361,11 @@ export function renderSetupUiHtml({ token }) {
       closeFloatingMenu();
     });
     document.addEventListener("keydown", (e) => {
-      if (e.key === "Escape" && floatState.open) closeFloatingMenu();
+      if (e.key === "Escape") {
+        if (floatState.open) closeFloatingMenu();
+        else if (!document.getElementById("mdDrawerBackdrop").hidden) closeMdDrawer();
+        else if (!document.getElementById("modalBackdrop").hidden) closeModal();
+      }
     });
     window.addEventListener("scroll", (e) => {
       if (!floatState.open || !floatState.anchor) return;
@@ -1111,12 +1382,23 @@ export function renderSetupUiHtml({ token }) {
       for (const [packId, p] of Object.entries(state.packs)) {
         packsOut[packId] = {
           configure: Boolean(p.configure),
+          title: String(p.title || packId).trim(),
+          description: String(p.description || "").trim(),
           fresh_worker_per_task: Boolean(p.fresh_worker_per_task),
+          require_kickoff_confirmation: p.require_kickoff_confirmation !== false,
+          allow_multi_pm: Boolean(p.allow_multi_pm),
+          orchestration_md: String(p.orchestration_md || ""),
           roles: p.roles.map((r) => ({
             role: r.role,
+            title: String(r.title || r.role).trim(),
+            summary: String(r.summary || r.title || r.role).trim(),
+            primary_deputy_mode: Boolean(r.primary_deputy_mode),
+            write_claim_mode: r.write_claim_mode || "none",
+            user_facing: Boolean(r.user_facing),
             enabled: Boolean(r.enabled),
             default_active: Boolean(r.default_active),
             default_skills: r.default_skills.map((s) => s.trim()).filter(Boolean),
+            role_md: String(r.role_md || ""),
             candidates: r.candidates.map((c, idx) => ({
               candidate_id: c.candidate_id || (idx === 0 ? (c.agent || "primary") : ("deputy_" + idx)),
               tier: r.primary_deputy_mode ? (idx === 0 ? "primary" : "deputy") : null,
@@ -1157,8 +1439,8 @@ export function renderSetupUiHtml({ token }) {
 
     function renderScopeAndActivePack() {
       const scopeGroup = document.getElementById("scopeGroup");
-      const globalPath = state.loaded.storage_dirs.global;
-      const wsPath = state.loaded.storage_dirs.workspace;
+      const globalPath = state.loaded.storage_dirs.global + "/orchestrations/";
+      const wsPath = state.loaded.storage_dirs.workspace ? (state.loaded.storage_dirs.workspace + "/orchestrations/") : null;
       const wsAllowed = Boolean(wsPath);
       if (!wsAllowed && state.scope === "workspace") state.scope = "global";
 
@@ -1169,7 +1451,7 @@ export function renderSetupUiHtml({ token }) {
         '</label>' +
         '<label class="radio-card ' + (state.scope === "workspace" ? "selected" : "") + (wsAllowed ? "" : " disabled") + '">' +
           '<input type="radio" name="scope" value="workspace" ' + (state.scope === "workspace" ? "checked" : "") + (wsAllowed ? "" : " disabled") + ' />' +
-          '<div><strong>当前项目覆盖</strong><span>' + escapeHtml(wsPath || "未指定项目工作区或工作区为 $HOME") + '</span></div>' +
+          '<div><strong>当前项目（同名优先）</strong><span>' + escapeHtml(wsPath || "未指定项目工作区或工作区为 $HOME") + '</span></div>' +
         '</label>';
 
       scopeGroup.querySelectorAll('input[name="scope"]').forEach((el) => {
@@ -1185,7 +1467,7 @@ export function renderSetupUiHtml({ token }) {
         state.activePack = list[0].pack_id;
       }
       const curPackObj = list.find((p) => p.pack_id === state.activePack) || list[0];
-      const curTag = curPackObj ? (curPackObj.configure ? "已启用" : (curPackObj.already_configured ? "已配置" : "未启用")) : "";
+      const curTag = curPackObj ? (curPackObj.configure ? "已启用" : (curPackObj.already_configured ? "已配置" : "出厂模板")) : "";
       document.getElementById("activePackBtnText").textContent = curPackObj
         ? (curPackObj.pack_id + "（" + (curPackObj.title || curPackObj.pack_id) + "｜" + curTag + "）")
         : "未选择";
@@ -1201,7 +1483,7 @@ export function renderSetupUiHtml({ token }) {
           options: list.map((p) => ({
             value: p.pack_id,
             label: p.pack_id + "（" + (p.title || p.pack_id) + "）",
-            sub: (p.configure ? "已启用" : (p.already_configured ? "已配置" : "未启用")) + (p.description ? (" · " + p.description) : "")
+            sub: (p.configure ? "已启用" : (p.already_configured ? "已配置" : "出厂模板")) + (p.description ? (" · " + p.description) : "")
           })),
           onSelect: (val) => {
             state.activePack = val;
@@ -1214,17 +1496,22 @@ export function renderSetupUiHtml({ token }) {
 
     function renderTabs() {
       const wrap = document.getElementById("packTabs");
-      wrap.innerHTML = Object.values(state.packs).map((p) => {
+      const tabsHtml = Object.values(state.packs).map((p) => {
         const active = p.pack_id === state.currentTab;
         const statusPill = p.configure
           ? '<span class="pill ok">已启用</span>'
-          : (p.already_configured ? '<span class="pill">已配置</span>' : '<span class="pill">未启用</span>');
+          : (p.already_configured
+              ? '<span class="pill">已配置</span>'
+              : (p.is_preset_template ? '<span class="pill amber">出厂模板</span>' : '<span class="pill">未启用</span>'));
         const defPill = p.pack_id === state.activePack ? '<span class="pill primary">默认激活</span>' : "";
         return '<button type="button" class="tab-btn ' + (active ? "active" : "") + '" data-pack="' + escapeHtml(p.pack_id) + '">' +
           '<span>' + escapeHtml(p.pack_id) + '</span>' + statusPill + defPill +
         '</button>';
       }).join("");
-      wrap.querySelectorAll(".tab-btn").forEach((btn) => {
+
+      wrap.innerHTML = tabsHtml + '<button type="button" class="tab-btn add-pack" id="addCustomPackBtn">+ 新建自定义策略</button>';
+
+      wrap.querySelectorAll("[data-pack]").forEach((btn) => {
         btn.addEventListener("click", () => {
           closeFloatingMenu();
           state.currentTab = btn.dataset.pack;
@@ -1232,6 +1519,7 @@ export function renderSetupUiHtml({ token }) {
           renderPackPanel();
         });
       });
+      document.getElementById("addCustomPackBtn").onclick = openNewPackModal;
     }
 
     function renderSkillsCellHtml(r, rIdx, isSecretary) {
@@ -1252,8 +1540,7 @@ export function renderSetupUiHtml({ token }) {
       const slot = panel.querySelector('[data-skills-slot="' + rIdx + '"]');
       if (!slot) return;
       const r = p.roles[rIdx];
-      const isSecretary = r.role === "secretary";
-      slot.innerHTML = renderSkillsCellHtml(r, rIdx, isSecretary);
+      slot.innerHTML = renderSkillsCellHtml(r, rIdx, r.role === "secretary");
       bindSkillsCellEvents(panel, p, rIdx);
     }
 
@@ -1354,21 +1641,42 @@ export function renderSetupUiHtml({ token }) {
       if (!p) { panel.innerHTML = ""; return; }
 
       const installedSet = getInstalledAgentSet();
+      const orchHasText = Boolean(String(p.orchestration_md || "").trim());
 
       let html = '<div class="pack-controls">' +
-        '<div>' +
-          '<label class="check-label">' +
-            '<input type="checkbox" id="packConfigureToggle" ' + (p.configure ? "checked" : "") + ' />' +
-            '<span>启用 <code>' + escapeHtml(p.pack_id) + '</code>（' + escapeHtml(p.title || "") + '）</span>' +
-          '</label>' +
-          '<div class="hint" style="margin-top:4px;">' + escapeHtml(p.description || "") + '</div>' +
+        '<div class="pack-controls-grid">' +
+          '<div>' +
+            '<label class="check-label">' +
+              '<input type="checkbox" id="packConfigureToggle" ' + (p.configure ? "checked" : "") + ' />' +
+              '<span>启用 <code>' + escapeHtml(p.pack_id) + '</code>（' + escapeHtml(p.title || "") + '）</span>' +
+            '</label>' +
+            '<div class="hint" style="margin-top:4px;">' + escapeHtml(p.description || "") + '</div>' +
+          '</div>' +
+          '<div>' +
+            '<label class="check-label">' +
+              '<input type="checkbox" id="packFreshToggle" ' + (p.fresh_worker_per_task ? "checked" : "") + ' />' +
+              '<span>不复用执行 Agent（<code>fresh_worker_per_task</code>）</span>' +
+            '</label>' +
+            '<div class="hint" style="margin-top:4px;">开启后每个小步任务都会新开 Agent，从而保证会话干净的上下文。</div>' +
+          '</div>' +
+          '<div>' +
+            '<label class="check-label">' +
+              '<input type="checkbox" id="packKickoffToggle" ' + (p.require_kickoff_confirmation !== false ? "checked" : "") + ' />' +
+              '<span>开工前需确认会话分工表（<code>require_kickoff_confirmation</code>）</span>' +
+            '</label>' +
+            '<div class="hint" style="margin-top:4px;">开启后每轮首次开窗前须先向用户出表确认角色与模型绑定。</div>' +
+          '</div>' +
         '</div>' +
-        '<div>' +
-          '<label class="check-label">' +
-            '<input type="checkbox" id="packFreshToggle" ' + (p.fresh_worker_per_task ? "checked" : "") + ' />' +
-            '<span>不复用执行 Agent（<code>fresh_worker_per_task</code>）</span>' +
-          '</label>' +
-          '<div class="hint" style="margin-top:4px;">开启后每个小步任务都会新开 Agent，从而保证会话干净的上下文。</div>' +
+        '<div class="pack-meta-row">' +
+          '<div class="field-stack"><label>策略名称</label>' +
+            '<input type="text" class="control-input sans" id="packTitleInput" value="' + escapeHtml(p.title || "") + '" /></div>' +
+          '<div class="field-stack"><label>策略简介 / 设计意图</label>' +
+            '<input type="text" class="control-input sans" id="packDescInput" value="' + escapeHtml(p.description || "") + '" /></div>' +
+          '<div class="pack-toolbar">' +
+            '<button type="button" class="btn btn-soft" id="editOrchMdBtn">编辑总流程 orchestration.md' + (orchHasText ? "" : "（待补全）") + '</button>' +
+            '<button type="button" class="btn" id="addRoleBtn">+ 新增角色</button>' +
+            (p.is_custom ? '<button type="button" class="btn btn-danger" id="delCustomPackBtn">删除此策略</button>' : '') +
+          '</div>' +
         '</div>' +
       '</div>';
 
@@ -1378,9 +1686,10 @@ export function renderSetupUiHtml({ token }) {
         '</div>';
 
       p.roles.forEach((r, rIdx) => {
-        const cands = r.candidates.length ? r.candidates : [{ candidate_id: "primary", agent: "codex", model: null, effort: null, surface: null }];
+        const cands = r.candidates.length ? r.candidates : [{ candidate_id: getDefaultAgentId(), agent: getDefaultAgentId(), model: null, effort: null, surface: null }];
         r.candidates = cands;
         const isSecretary = r.role === "secretary";
+        const hasRoleMd = Boolean(String(r.role_md || "").trim());
 
         html += '<div class="role-group">';
         cands.forEach((c, cIdx) => {
@@ -1486,7 +1795,23 @@ export function renderSetupUiHtml({ token }) {
           html += '</div>';
 
           html += '</div>'; // .role-grid
-          html += '<div class="role-desc"><span class="role-desc-tag">说明：</span><span>' + desc + '</span></div>';
+
+          // Sub-bar: full description + per-role governance & MD editor controls (primary row only)
+          html += '<div class="role-desc">' +
+            '<div class="role-desc-left"><span class="role-desc-tag">说明：</span><span>' + desc + '</span></div>';
+          if (isPrimary) {
+            html += '<div class="role-desc-actions">';
+            if (!isSecretary) {
+              html += '<button type="button" class="btn btn-sm" data-pick-writemode="' + rIdx + '">' + escapeHtml(writeModeLabel(r.write_claim_mode || "none")) + '</button>';
+              html += '<button type="button" class="btn btn-sm" data-toggle-pd="' + rIdx + '">' + (r.primary_deputy_mode ? "主副: 开" : "主副: 关") + '</button>';
+            }
+            html += '<button type="button" class="btn btn-sm btn-soft" data-edit-role-md="' + rIdx + '">编辑职责 MD' + (hasRoleMd ? "" : "（待补全）") + '</button>';
+            if (p.roles.length > 1) {
+              html += '<button type="button" class="btn btn-sm btn-danger" data-del-role="' + rIdx + '">删角色</button>';
+            }
+            html += '</div>';
+          }
+          html += '</div>';
           html += '</div>'; // .role-row
         });
         html += '</div>'; // .role-group
@@ -1495,15 +1820,112 @@ export function renderSetupUiHtml({ token }) {
       html += '</div>'; // .roles-shell
       panel.innerHTML = html;
 
-      // Wire top pack toggles
+      // Wire top pack controls
       document.getElementById("packConfigureToggle").onchange = (e) => {
         p.configure = e.target.checked;
         renderScopeAndActivePack();
         renderTabs();
       };
-      document.getElementById("packFreshToggle").onchange = (e) => {
-        p.fresh_worker_per_task = e.target.checked;
+      document.getElementById("packFreshToggle").onchange = (e) => { p.fresh_worker_per_task = e.target.checked; };
+      document.getElementById("packKickoffToggle").onchange = (e) => { p.require_kickoff_confirmation = e.target.checked; };
+      document.getElementById("packTitleInput").oninput = (e) => { p.title = e.target.value; };
+      document.getElementById("packDescInput").oninput = (e) => { p.description = e.target.value; };
+      document.getElementById("editOrchMdBtn").onclick = () => {
+        openMdDrawer({
+          title: "编辑总流程文档：" + p.pack_id + "/orchestration.md",
+          subtitle: "定义角色入场顺序、是否设秘书、开窗软约定、阶段与交付规则",
+          initialValue: p.orchestration_md || "",
+          placeholder: "# " + (p.title || p.pack_id) + "\\n\\n写清本策略的协作流程（也可只写要点，交由 Agent 补全后审阅）...",
+          onSave: (val) => {
+            p.orchestration_md = val;
+            renderPackPanel();
+            showToast("已更新 " + p.pack_id + "/orchestration.md 到草稿", "ok");
+          }
+        });
       };
+      document.getElementById("addRoleBtn").onclick = () => openAddRoleModal(p);
+      const delPackBtn = document.getElementById("delCustomPackBtn");
+      if (delPackBtn) {
+        delPackBtn.onclick = () => {
+          delete state.packs[p.pack_id];
+          const remaining = Object.keys(state.packs);
+          state.currentTab = remaining[0] || "";
+          if (state.activePack === p.pack_id) state.activePack = remaining[0] || "";
+          renderScopeAndActivePack();
+          renderTabs();
+          renderPackPanel({ preserveScroll: false });
+          showToast("已移除自定义策略 " + p.pack_id, "info");
+        };
+      }
+
+      // Wire per-role actions (write mode, primary-deputy toggle, role MD drawer, delete role)
+      panel.querySelectorAll("[data-pick-writemode]").forEach((btn) => {
+        btn.onclick = () => {
+          const rIdx = Number(btn.dataset.pickWritemode);
+          const r = p.roles[rIdx];
+          openSingleMenu({
+            key: "wm:" + p.pack_id + ":" + rIdx,
+            anchorEl: btn,
+            title: "选择 " + r.role + " 的写单签发权限",
+            currentValue: r.write_claim_mode || "none",
+            minWidth: 220,
+            options: [
+              { value: "none", label: "只读 / 不签发写单", sub: "仅可接单或只读协作，不可自行签发写单" },
+              { value: "design_artifacts", label: "仅设计产物", sub: "可签发 docs/specs/tickets 等设计路径写单" },
+              { value: "all", label: "全部代码（实施签发者）", sub: "可签发和释放项目实施写单" }
+            ],
+            onSelect: (val) => {
+              r.write_claim_mode = val;
+              btn.textContent = writeModeLabel(val);
+            }
+          });
+        };
+      });
+      panel.querySelectorAll("[data-toggle-pd]").forEach((btn) => {
+        btn.onclick = () => {
+          const r = p.roles[Number(btn.dataset.togglePd)];
+          r.primary_deputy_mode = !r.primary_deputy_mode;
+          if (!r.primary_deputy_mode && r.candidates.length > 1) {
+            r.candidates = [r.candidates[0]];
+          }
+          renderPackPanel();
+        };
+      });
+      panel.querySelectorAll("[data-edit-role-md]").forEach((btn) => {
+        btn.onclick = () => {
+          const rIdx = Number(btn.dataset.editRoleMd);
+          const r = p.roles[rIdx];
+          openMdDrawer({
+            title: "编辑岗位职责：" + p.pack_id + "/roles/" + r.role + ".md",
+            subtitle: "定义该角色的具体职责、协作红线、输入输出与交接要求",
+            initialValue: r.role_md || "",
+            extraMetaHtml:
+              '<div class="grid-2">' +
+                '<div class="field-stack"><label>岗位名称</label><input type="text" class="control-input sans" id="drawerRoleTitle" value="' + escapeHtml(r.title || r.role) + '" /></div>' +
+                '<div class="field-stack"><label>表格说明列简述</label><input type="text" class="control-input sans" id="drawerRoleSummary" value="' + escapeHtml(r.summary || "") + '" /></div>' +
+              '</div>',
+            placeholder: "# " + (r.title || r.role) + "\\n\\n描述该角色的职责、产出与红线（也可留空或写要点，提交后由 Agent 代写并交你审核）...",
+            onSave: (val, bd) => {
+              r.role_md = val;
+              const tEl = bd.querySelector("#drawerRoleTitle");
+              const sEl = bd.querySelector("#drawerRoleSummary");
+              if (tEl && tEl.value.trim()) r.title = tEl.value.trim();
+              if (sEl && sEl.value.trim()) r.summary = sEl.value.trim();
+              renderPackPanel();
+              showToast("已更新 roles/" + r.role + ".md 到草稿", "ok");
+            }
+          });
+        };
+      });
+      panel.querySelectorAll("[data-del-role]").forEach((btn) => {
+        btn.onclick = () => {
+          const rIdx = Number(btn.dataset.delRole);
+          if (p.roles.length <= 1) return;
+          const removed = p.roles.splice(rIdx, 1)[0];
+          renderPackPanel();
+          showToast("已从草稿移除角色 " + (removed?.role || ""), "info");
+        };
+      });
 
       // Wire primary/deputy actions
       panel.querySelectorAll("[data-add-deputy]").forEach((btn) => {
@@ -1512,14 +1934,8 @@ export function renderSetupUiHtml({ token }) {
           const used = new Set(r.candidates.map((c) => c.candidate_id));
           let n = 1;
           while (used.has("deputy_" + n)) n++;
-          const baseAgent = r.candidates[0]?.agent || (state.loaded.installed_agents?.[0]?.id || "codex");
-          r.candidates.push({
-            candidate_id: "deputy_" + n,
-            agent: baseAgent,
-            model: null,
-            effort: null,
-            surface: null
-          });
+          const baseAgent = r.candidates[0]?.agent || getDefaultAgentId();
+          r.candidates.push({ candidate_id: "deputy_" + n, agent: baseAgent, model: null, effort: null, surface: null });
           renderPackPanel();
         };
       });
@@ -1527,10 +1943,7 @@ export function renderSetupUiHtml({ token }) {
         btn.onclick = () => {
           const [rIdx, cIdx] = btn.dataset.delDeputy.split(":").map(Number);
           const r = p.roles[rIdx];
-          if (r.candidates.length > 1) {
-            r.candidates.splice(cIdx, 1);
-            renderPackPanel();
-          }
+          if (r.candidates.length > 1) { r.candidates.splice(cIdx, 1); renderPackPanel(); }
         };
       });
       panel.querySelectorAll("[data-promote]").forEach((btn) => {
@@ -1545,7 +1958,7 @@ export function renderSetupUiHtml({ token }) {
         };
       });
 
-      // Wire custom state pickers
+      // Wire state, agent, model, effort, surface, skill pickers
       panel.querySelectorAll("[data-pick-state]").forEach((btn) => {
         btn.onclick = () => {
           const rIdx = Number(btn.dataset.pickState);
@@ -1571,7 +1984,6 @@ export function renderSetupUiHtml({ token }) {
         };
       });
 
-      // Wire custom Agent dropdown carets
       panel.querySelectorAll("[data-pick-agent]").forEach((btn) => {
         btn.onclick = () => {
           const [rIdx, cIdx] = btn.dataset.pickAgent.split(":").map(Number);
@@ -1598,7 +2010,6 @@ export function renderSetupUiHtml({ token }) {
         };
       });
 
-      // Wire text inputs (update in-place while typing, NEVER lose focus)
       panel.querySelectorAll("[data-cand-input]").forEach((inp) => {
         const [rIdxStr, cIdxStr, field] = inp.dataset.candInput.split(":");
         const rIdx = Number(rIdxStr);
@@ -1640,16 +2051,13 @@ export function renderSetupUiHtml({ token }) {
               if (newModelOff) { cand.model = null; cand.effort = null; }
               else if (newCap && Array.isArray(newCap.effortLevels) && newCap.effortLevels.length === 0) { cand.effort = null; }
               if (oldModelOff !== newModelOff || oldEffSig !== newEffSig) {
-                setTimeout(() => {
-                  if (!floatState.open) renderPackPanel();
-                }, 150);
+                setTimeout(() => { if (!floatState.open) renderPackPanel(); }, 150);
               }
             }
           });
         }
       });
 
-      // Wire Model dropdown carets & 查模型 buttons
       panel.querySelectorAll("[data-pick-model]").forEach((btn) => {
         btn.onclick = () => {
           const [rIdx, cIdx] = btn.dataset.pickModel.split(":").map(Number);
@@ -1658,10 +2066,7 @@ export function renderSetupUiHtml({ token }) {
           const comboAnchor = panel.querySelector('[data-model-combo="' + rIdx + ':' + cIdx + '"]') || btn;
           if (!state.modelsCache[agentId]) {
             const fetchBtn = panel.querySelector('[data-fetch-models="' + rIdx + ':' + cIdx + '"]');
-            if (fetchBtn) {
-              fetchAndOpenModels(panel, p, rIdx, cIdx, fetchBtn);
-              return;
-            }
+            if (fetchBtn) { fetchAndOpenModels(panel, p, rIdx, cIdx, fetchBtn); return; }
           }
           openModelPickerFor(panel, p, rIdx, cIdx, comboAnchor);
         };
@@ -1673,7 +2078,6 @@ export function renderSetupUiHtml({ token }) {
         };
       });
 
-      // Wire Effort pickers
       panel.querySelectorAll("[data-pick-effort]").forEach((btn) => {
         btn.onclick = () => {
           const [rIdx, cIdx] = btn.dataset.pickEffort.split(":").map(Number);
@@ -1701,7 +2105,6 @@ export function renderSetupUiHtml({ token }) {
         };
       });
 
-      // Wire Surface pickers
       panel.querySelectorAll("[data-pick-surface]").forEach((btn) => {
         btn.onclick = () => {
           const [rIdx, cIdx] = btn.dataset.pickSurface.split(":").map(Number);
@@ -1724,14 +2127,14 @@ export function renderSetupUiHtml({ token }) {
         };
       });
 
-      // Wire Skill cells
       p.roles.forEach((_, rIdx) => bindSkillsCellEvents(panel, p, rIdx));
-
       if (preserveScroll) window.scrollTo(0, savedScrollY);
     }
 
     function showDone({ cancelled, draftFile, validation }) {
       closeFloatingMenu();
+      closeMdDrawer();
+      closeModal();
       state.closed = true;
       document.getElementById("appWrap").style.display = "none";
       document.getElementById("footerBar").style.display = "none";
@@ -1740,31 +2143,36 @@ export function renderSetupUiHtml({ token }) {
       if (cancelled) {
         overlay.innerHTML =
           "<h2>已取消本次配置</h2>" +
-          "<p style='color:var(--muted);'>未写入任何正式配置，临时本地服务端口已自动关闭。你可以直接关闭此标签页。</p>";
+          "<p style='color:var(--muted);'>未写入任何正式策略，临时本地服务端口已自动关闭。你可以直接关闭此标签页。</p>";
         return;
       }
       const warnCount = (validation?.errors?.length || 0) + (validation?.warnings?.length || 0);
       const issueHtml = warnCount > 0
-        ? "<p style='color:var(--amber);'>预检标记了 " + warnCount + " 条待核对项（会话内 Agent 读到草稿后会与你确认后再落盘）：</p>" +
+        ? "<p style='color:var(--amber);'>预检标记了 " + warnCount + " 条待核对或待 Agent 补全项（会话内 Agent 读取草稿后会补全/核对并交你审核后再发布）：</p>" +
           "<ul>" +
           [...(validation.errors || []), ...(validation.warnings || [])]
             .map((item) => "<li style='font-size:12px;margin:3px 0;'>" + escapeHtml(item.message) + "</li>").join("") +
           "</ul>"
-        : "<p style='color:var(--green);'>基础格式预检通过，等待会话内 Agent 最终复核并正式写入 <code>.agents/orca-team/</code>。</p>";
+        : "<p style='color:var(--green);'>基础格式预检通过，等待会话内 Agent 复核并正式发布到 <code>.agents/orca-team/orchestrations/</code>。</p>";
       overlay.innerHTML =
         "<h2>草稿已暂存，临时服务端口已自动关闭</h2>" +
         issueHtml +
         "<p style='color:var(--muted);'>草稿文件位置：</p>" +
         "<pre>" + escapeHtml(draftFile) + "</pre>" +
-        "<p>请回到 Agent 会话回复：<strong>「已填好，请检验并保存」</strong>，随后可关闭此标签页。</p>";
+        "<p>请回到 Agent 会话回复：<strong>「已填好，请检验并发布」</strong>，随后可关闭此标签页。</p>";
     }
 
     function tickTimer() {
-      if (state.closed || !state.expiresAt) return;
+      const badge = document.getElementById("timerBadge");
+      if (state.closed) return;
+      if (!state.expiresAt) {
+        badge.textContent = "无倒计时 · 手动提交或取消后关闭";
+        return;
+      }
       const remain = Math.max(0, Math.floor((state.expiresAt - Date.now()) / 1000));
       const mm = String(Math.floor(remain / 60)).padStart(2, "0");
       const ss = String(remain % 60).padStart(2, "0");
-      document.getElementById("timerBadge").textContent = "自动关闭：" + mm + ":" + ss;
+      badge.textContent = "自动关闭：" + mm + ":" + ss;
       if (remain > 0) setTimeout(tickTimer, 1000);
     }
 
@@ -1782,16 +2190,24 @@ export function renderSetupUiHtml({ token }) {
           title: p.title,
           description: p.description,
           already_configured: Boolean(p.configured),
+          is_preset_template: Boolean(p.is_preset_template),
+          is_custom: Boolean(p.is_custom),
           configure: Boolean(p.configure_selected),
           fresh_worker_per_task: Boolean(p.fresh_worker_per_task),
+          require_kickoff_confirmation: p.require_kickoff_confirmation !== false,
+          allow_multi_pm: Boolean(p.allow_multi_pm),
+          orchestration_md: p.orchestration_md || "",
           roles: (p.roles || []).map((r) => ({
             role: r.role,
             title: r.title,
             summary: r.summary,
             primary_deputy_mode: Boolean(r.primary_deputy_mode),
+            write_claim_mode: r.write_claim_mode || "none",
+            user_facing: Boolean(r.user_facing),
             enabled: r.enabled !== false,
             default_active: Boolean(r.default_active),
             default_skills: [...(r.default_skills || [])],
+            role_md: r.role_md || "",
             candidates: (r.candidates || []).map((c) => ({
               candidate_id: c.candidate_id,
               agent: c.agent || "",
@@ -1857,11 +2273,7 @@ export function renderSetupUiHtml({ token }) {
       };
 
       document.getElementById("cancelBtn").onclick = async () => {
-        try {
-          await apiFetch("/api/cancel", { method: "POST" });
-        } catch {
-          // ignore if server already closing
-        }
+        try { await apiFetch("/api/cancel", { method: "POST" }); } catch { /* ignore */ }
         showDone({ cancelled: true });
       };
     }

@@ -10,7 +10,7 @@ import { parsePacket } from "../protocol/packet.mjs";
 import { parseStructuredReply } from "../protocol/receipt.mjs";
 import { readImmutablePacketSnapshot } from "../protocol/snapshots.mjs";
 import { requiredSkillsForVerification, verifySkillEvidenceReceipt } from "../protocol/skills.mjs";
-import { assertNotHermesChat, assertOnDutySecretary, listRoster, readRoster } from "./roster.mjs";
+import { assertControlCaller, assertNotHermesChat, listRoster, readRoster } from "./roster.mjs";
 
 function getReviewPath(runtimeDir, roundId) {
   const safeId = validateSafeId(roundId, "round_id");
@@ -503,7 +503,7 @@ export async function bindTranslator({
   try {
     assertRuntimeConsistent(runtimeDir);
     const roster = readRoster(runtimeDir);
-    assertOnDutySecretary(roster, caller);
+    assertControlCaller(roster, caller, { action: "roster_manage" });
 
     const store = readJsonIfExists(getTranslatorsPath(runtimeDir), { schema_version: 1, bindings: {} });
     const key = `${translatorAddress}::${roundId}`;

@@ -18,6 +18,7 @@ import {
   writeExclusiveFile
 } from "../lock.mjs";
 import {
+  assertControlCaller,
   assertOnDutySecretary,
   composeLaunchPrompt,
   getRosterPath,
@@ -35,7 +36,7 @@ import {
 import { parseStructuredReply } from "../protocol/receipt.mjs";
 import { readImmutablePacketSnapshot } from "../protocol/snapshots.mjs";
 import { readPacketDelivery } from "../protocol/delivery.mjs";
-import { getPackActionSkillSpec, loadBuiltinPack, normalizePackRole } from "../packs/registry.mjs";
+import { getPackActionSkillSpec, loadPackForPreview, normalizePackRole } from "../packs/registry.mjs";
 import { normalizeSurface, validateLaunchPreferences } from "../orca/capabilities.mjs";
 import { resolveRecipientSkills, requiredSkillsForVerification, verifySkillEvidenceReceipt } from "../protocol/skills.mjs";
 import { composeMailEnvelope } from "../protocol/envelope.mjs";
@@ -138,12 +139,12 @@ export function prepareHandoff({
   try {
     assertRuntimeConsistent(runtimeDir);
     const roster = readRoster(runtimeDir);
-    const sec = assertOnDutySecretary(roster, caller);
-
-    const seat = roster.seats?.[seatId];
+    const seat = roster?.seats?.[seatId];
     if (!seat) {
       throw new OrcaTeamError("ERR_SEAT_NOT_FOUND", `Seat "${seatId}" not found in roster.`, { seatId });
     }
+    const preOldMember = roster.members?.[seat.current_member_id] || null;
+    const sec = assertControlCaller(roster, caller, { targetSeat: seat, targetMember: preOldMember, action: "handoff" });
     if (requestId) {
       const priorByReq = findHandoffByRequestId(runtimeDir, seatId, requestId);
       if (priorByReq) {
@@ -325,6 +326,16 @@ export function prepareHandoff({
       workspace_key: roster.workspace_key,
       seat_id: seatId,
       task_id: seat.task_id || null,
+      handler: {
+        member_id: sec.member_id || null,
+        role: sec.role || "workspace_session",
+        address: sec.address,
+        terminal_handle: sec.terminal_handle || null,
+        mail_sender_address: sec.mail_sender_address || sec.address,
+        orca_session_id: sec.orca_session_id || null,
+        session_ref: sec.session_ref || null,
+        tenure_id: sec.tenure_id || null
+      },
       old_member_id: oldMember.member_id,
       old_gen: oldMember.gen,
       old_surface: oldMember.surface || "terminal",
@@ -414,8 +425,15 @@ export function saveHandoffSnapshot({
         effectiveBody = parsedDirect.body;
       }
     } else {
-      const sec = assertOnDutySecretary(roster, caller);
-      // Secretary relaying on behalf of sandboxed old member MUST present verified inbound mail from old member!
+      const seat = roster.seats?.[ho.seat_id] || null;
+      const sec = assertControlCaller(roster, caller, {
+        targetSeat: seat,
+        targetMember: oldMem,
+        handoffState: ho,
+        hasVerifiedStopReceipt: Boolean(verifiedSourceMessage),
+        action: "handoff"
+      });
+      // Relaying on behalf of sandboxed old member MUST present verified inbound mail from old member!
       if (!verifiedSourceMessage || typeof verifiedSourceMessage !== "object") {
         throw new OrcaTeamError(
           "ERR_HANDOFF_MISSING_SOURCE_MAIL",
@@ -657,10 +675,18 @@ export async function closeOldMember({
     try {
       assertRuntimeConsistent(runtimeDir);
       const roster = readRoster(runtimeDir);
-      const sec = assertOnDutySecretary(roster, caller);
-      secAddress = sec.address;
       ho = readHandoffState(runtimeDir, handoffId);
       if (!ho) throw new OrcaTeamError("ERR_HANDOFF_NOT_FOUND", `Handoff "${handoffId}" not found.`);
+      const preSeat = roster?.seats?.[ho.seat_id] || null;
+      const preOldMem = roster?.members?.[ho.old_member_id] || null;
+      const sec = assertControlCaller(roster, caller, {
+        targetSeat: preSeat,
+        targetMember: preOldMem,
+        handoffState: ho,
+        hasVerifiedStopReceipt: Boolean(stopMsgId && verifiedStopMessage),
+        action: "handoff"
+      });
+      secAddress = sec.address;
       // Idempotent replay: if old member retirement was ALREADY confirmed, NEVER regress stage back to closing_old!
       if ((ho.stage === "closed_old" || ho.stage === "spawning_successor" || ho.stage === "verifying_new" || ho.stage === "completed") && isOldMemberRetired(ho)) {
         return ho;
@@ -834,8 +860,16 @@ export async function closeOldMember({
   const lock = acquireWorkspaceLock(runtimeDir, lockOptions);
   try {
     const roster = readRoster(runtimeDir);
-    assertOnDutySecretary(roster, caller);
     const liveHo = readHandoffState(runtimeDir, handoffId);
+    const seat = roster?.seats?.[liveHo?.seat_id] || null;
+    const oldMemPre = roster?.members?.[liveHo?.old_member_id] || null;
+    assertControlCaller(roster, caller, {
+      targetSeat: seat,
+      targetMember: oldMemPre,
+      handoffState: liveHo,
+      hasVerifiedStopReceipt: Boolean(stopMsgId && verifiedStopMessage),
+      action: "handoff"
+    });
     liveHo.exit_evidence = evidence;
     liveHo.updated_at = new Date().toISOString();
 
@@ -869,25 +903,28 @@ export async function closeOldMember({
   }
 }
 
-function loadPackSafe(packId) {
+function loadPackSafe(packId, { homeDir = null, workspaceRoot = null } = {}) {
   if (!packId) return null;
   try {
-    return loadBuiltinPack(packId);
+    return loadPackForPreview(packId, { homeDir: homeDir || undefined, workspaceRoot });
   } catch {
     return null;
   }
 }
 
-function buildVerificationMail({ ho, roster, seat, member, pack = null, homeDir = null, workspaceRoot = null, env = process.env }) {
+function buildVerificationMail({ ho, roster, seat, member, handler = null, pack = null, homeDir = null, workspaceRoot = null, env = process.env }) {
   const inheritedSkills = ho.required_skills || [];
   const orch = ho.inherited_orchestration || roster.active_orchestration;
-  const verifyPack = pack || loadPackSafe(orch?.id) || loadPackSafe(seat.pack_id) || loadPackSafe(roster.active_orchestration?.id);
+  const ws = workspaceRoot || roster.workspace_root || null;
+  const verifyPack = pack || loadPackSafe(orch?.id, { homeDir, workspaceRoot: ws }) ||
+    loadPackSafe(seat.pack_id, { homeDir, workspaceRoot: ws }) ||
+    loadPackSafe(roster.active_orchestration?.id, { homeDir, workspaceRoot: ws });
   const actionSpec = verifyPack ? getPackActionSkillSpec(verifyPack, "handoff.verify") : null;
   const skillRes = resolveRecipientSkills({
     agent: member.agent,
     recipientRole: member.role,
     homeDir: homeDir || undefined,
-    workspaceRoot: workspaceRoot || roster.workspace_root || null,
+    workspaceRoot: ws,
     env,
     roleDefaults: inheritedSkills,
     actionSpec,
@@ -910,12 +947,14 @@ function buildVerificationMail({ ho, roster, seat, member, pack = null, homeDir 
       "缺少必需技能时请回 phase: blocked，不要确认交接。");
   }
   if (ho.inline_snapshot) body.push("", fs.readFileSync(ho.snapshot_path, "utf8"));
+  const senderRec = handler || ho.handler || roster.secretary || { role: "workspace_session", member_id: null, address: null };
+  const senderRole = senderRec.role === "secretary" || (!senderRec.role && roster.secretary) ? "secretary" : (senderRec.role || "workspace_session");
   const wrappedBody = composeMailEnvelope({
     sender: {
-      role: "secretary",
-      display_name: "当值秘书",
-      member_id: roster.secretary.member_id,
-      address: roster.secretary.address
+      role: senderRole,
+      display_name: senderRole === "secretary" ? "当值秘书" : senderRole,
+      member_id: senderRec.member_id || null,
+      address: senderRec.address || null
     },
     recipient: {
       role: member.role,
@@ -924,7 +963,7 @@ function buildVerificationMail({ ho, roster, seat, member, pack = null, homeDir 
       gen: member.gen,
       address: member.address
     },
-    workspaceRoot: workspaceRoot || roster.workspace_root || null,
+    workspaceRoot: ws,
     pack: verifyPack,
     taskId: seat.task_id || null,
     kind: "handoff_verify",
@@ -932,14 +971,14 @@ function buildVerificationMail({ ho, roster, seat, member, pack = null, homeDir 
     freshWorkerPerTask: Boolean(
       getPackKickoffConfirmation(roster, verifyPack?.pack_id || seat.pack_id || roster.active_orchestration?.id || "default")?.fresh_worker_per_task
     ),
-    replyToAddress: roster.secretary.address,
+    replyToAddress: senderRec.address || null,
     body: body.join("\n")
   });
   return {
     body: formatPacket({
       kind: "handoff_verify", packet_id: ho.verify_packet_id, workspace_key: roster.workspace_key,
       task_id: seat.task_id || undefined, seat_id: seat.seat_id, handoff_id: ho.handoff_id,
-      from_role: "secretary", from_member: roster.secretary.member_id, from_address: roster.secretary.address,
+      from_role: senderRole, from_member: senderRec.member_id || undefined, from_address: senderRec.address || undefined,
       to_role: member.role, to_member: member.member_id, to_gen: member.gen, to_address: member.address,
       orchestration_id: orch?.id, orchestration_source: orch?.source, orchestration_sha256: orch?.sha256,
       active_skills_mode: skills.length ? "replace" : "inherit", active_skills: skills, body: wrappedBody
@@ -956,8 +995,9 @@ async function deliverSuccessorVerification({ runtimeDir, caller, handoffId, orc
   const reservation = await acquireLaunchLock(runtimeDir, lockOptions);
   try {
     const roster = readRoster(runtimeDir);
-    assertOnDutySecretary(roster, caller);
     const ho = readHandoffState(runtimeDir, handoffId);
+    const seat = roster?.seats?.[ho?.seat_id] || null;
+    assertControlCaller(roster, caller, { targetSeat: seat, handoffState: ho, action: "handoff" });
     member = roster.members[ho.new_member_id];
     if (ho.stage !== "verify_mail_ready" && !(ho.stage === "verify_mail_unknown" && ho.verify_retry_request_id)) {
       throw new OrcaTeamError("ERR_HANDOFF_VERIFY_DELIVERY_PENDING",
@@ -1076,9 +1116,10 @@ export async function spawnSuccessor({
       }
 
       const roster = readRoster(runtimeDir);
-      const sec = assertOnDutySecretary(roster, caller);
       ho = readHandoffState(runtimeDir, handoffId);
       if (!ho) throw new OrcaTeamError("ERR_HANDOFF_NOT_FOUND", `Handoff "${handoffId}" not found.`);
+      seat = roster?.seats?.[ho.seat_id];
+      const sec = assertControlCaller(roster, caller, { targetSeat: seat, handoffState: ho, action: "handoff" });
       if (!ho.snapshot_path || !fs.existsSync(ho.snapshot_path)) {
         throw new OrcaTeamError("ERR_HANDOFF_MISSING_SNAPSHOT", "Handoff snapshot missing; cannot spawn successor.");
       }
@@ -1090,11 +1131,10 @@ export async function spawnSuccessor({
         throw new OrcaTeamError("ERR_HANDOFF_EXIT_UNCONFIRMED", "Old member retirement is not positively confirmed; cannot spawn successor.");
       }
 
-      seat = roster.seats[ho.seat_id];
       const authoritativePackId = seat.pack_id || pack?.pack_id || roster.active_orchestration?.id || "default";
       const successorPack = (pack && pack.pack_id === authoritativePackId)
         ? pack
-        : (loadPackSafe(authoritativePackId) || pack || { pack_id: authoritativePackId, roles: {}, manifest: {} });
+        : (loadPackSafe(authoritativePackId, { homeDir, workspaceRoot: workspace?.workspaceRoot || roster.workspace_root || null }) || pack || { pack_id: authoritativePackId, roles: {}, manifest: {} });
       successorRole = !seat.pack_id && successorPack?.manifest?.role_aliases ? normalizePackRole(successorPack, seat.role).role : seat.role;
       if (recoveredOp) {
         newMemberId = recoveredOp.new_member_id;
@@ -1259,8 +1299,8 @@ export async function spawnSuccessor({
   const lock = await acquireLaunchLock(runtimeDir, lockOptions);
   try {
     const roster = readRoster(runtimeDir);
-    assertOnDutySecretary(roster, caller);
     const liveHo = readHandoffState(runtimeDir, handoffId);
+    const handlerCtrl = assertControlCaller(roster, caller, { targetSeat: roster?.seats?.[liveHo?.seat_id], handoffState: liveHo, action: "handoff" });
 
     const sessionRef =
       termInfo?.sessionRef ||
@@ -1323,6 +1363,7 @@ export async function spawnSuccessor({
         roster,
         seat,
         member: newMember,
+        handler: handlerCtrl,
         pack,
         homeDir,
         workspaceRoot: workspace?.workspaceRoot || roster.workspace_root || null
@@ -1507,11 +1548,10 @@ export function completeHandoff({
   try {
     assertRuntimeConsistent(runtimeDir);
     const roster = readRoster(runtimeDir);
-    const sec = assertOnDutySecretary(roster, caller);
-
     const ho = readHandoffState(runtimeDir, handoffId);
     if (!ho) throw new OrcaTeamError("ERR_HANDOFF_NOT_FOUND", `Handoff "${handoffId}" not found.`);
-    const seat = roster.seats?.[ho.seat_id];
+    const seat = roster?.seats?.[ho.seat_id];
+    const sec = assertControlCaller(roster, caller, { targetSeat: seat, handoffState: ho, action: "handoff" });
     if (!seat || seat.handoff_id !== ho.handoff_id) {
       throw new OrcaTeamError("ERR_HANDOFF_SEAT_MISMATCH", `Seat "${ho.seat_id}" is not actively bound to handoff "${handoffId}".`);
     }

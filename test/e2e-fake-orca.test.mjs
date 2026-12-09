@@ -399,7 +399,7 @@ test("configured chat and CLI launches override host preferences; omitted and au
   run(["setup", "set-role", "--scope=workspace", "--role=backend", "--candidate=claude", "--agent=claude",
     "--surface=chat", "--set-default", "--apply"]);
   run(["setup", "set-role", "--scope=workspace", "--role=frontend", "--candidate=codex", "--surface=cli", "--apply"]);
-  const file = path.join(wsDir, ".agents", "orca-team", "packs", "default", "routing.json");
+  const file = path.join(wsDir, ".agents", "orca-team", "orchestrations", "default", "routing.json");
   const before = fs.readFileSync(file, "utf8");
   const form = run(["setup", "form", "--pack=mattpocock"]);
   assert.equal(form.active_pack, "mattpocock");
@@ -441,7 +441,7 @@ test("a round records its members and surfaces in the temporary home without cha
   run(["setup", "init", "--scope=workspace", "--pack=mattpocock", "--apply"]);
   run(["setup", "set-role", "--scope=workspace", "--pack=mattpocock", "--role=grill", "--candidate=codex",
     "--model=gpt-6.2-astra", "--effort=high", "--surface=chat", "--apply"]);
-  const file = path.join(wsDir, ".agents", "orca-team", "packs", "mattpocock", "routing.json");
+  const file = path.join(wsDir, ".agents", "orca-team", "orchestrations", "mattpocock", "routing.json");
   const routing = fs.readFileSync(file, "utf8");
   run(["secretary", "bind", "--title=准备轮"]);
   run(["roster", "kickoff-confirm", "--phase=all"]);
@@ -486,7 +486,7 @@ test("a round records its members and surfaces in the temporary home without cha
 
 test("a PM dispatches a writer, the successor verifies native handoff mail, and the PM releases the completed claim", t => {
   const { root, homeDir, wsDir, secEnv, binPath, statePath, logPath } = createFixture(t);
-  const wsRoutingPath = path.join(wsDir, ".agents", "orca-team", "packs", "default", "routing.json");
+  const wsRoutingPath = path.join(wsDir, ".agents", "orca-team", "orchestrations", "default", "routing.json");
   const wsRouting = JSON.parse(fs.readFileSync(wsRoutingPath, "utf8"));
   wsRouting.roles.backend.candidates["agy"] = { enabled: true, agent: "antigravity", model: "gemini-4-neon-xhigh", surface: "terminal" };
   fs.writeFileSync(wsRoutingPath, JSON.stringify(wsRouting, null, 2));
@@ -670,6 +670,10 @@ test("a PM dispatches a writer, the successor verifies native handoff mail, and 
   fs.writeFileSync(patchFile, JSON.stringify({ backend: { candidates: { paused: { agent: "codex", enabled: false } } } }));
   runCli(["setup", "set-role", "--scope", "workspace", "--workspace", wsDir, "--from-json", patchFile, "--apply"], secEnv);
   const launchesBefore = hostCalls(logPath).filter(args => args[0] === "agent" && args[1] === "launch").length;
+  // Mid-round disk edit is NOT injected into active Session Schedule until re-confirmed
+  expectCliError(["handoff", "spawn-successor", "--workspace", wsDir, "--handoff-id", hoId, "--candidate", "paused"],
+    secEnv, "ERR_CANDIDATE_NOT_FOUND");
+  runCli(["roster", "kickoff-confirm", "--workspace", wsDir, "--phase=all"], secEnv);
   expectCliError(["handoff", "spawn-successor", "--workspace", wsDir, "--handoff-id", hoId, "--candidate", "paused"],
     secEnv, "ERR_CANDIDATE_DISABLED");
   assert.equal(hostCalls(logPath).filter(args => args[0] === "agent" && args[1] === "launch").length, launchesBefore);

@@ -81,12 +81,15 @@ export function writeRoundSessionLog({ roster, roundId, sessionDir = null, homeD
     const reuseLabel = conf.fresh_worker_per_task
       ? "不复用（fresh_worker_per_task=true，执行成员完工后关闭/退役，下个任务新开）"
       : "默认复用（fresh_worker_per_task=false，如后端-01持续复用）";
+    const recordedLabel = conf.recorded_by === "secretary_record"
+      ? "秘书记录的确认"
+      : (conf.recorded_by === "workspace_session" ? "工作区会话记录的确认（无秘书冷启动）" : (conf.recorded_by || "已记录的确认"));
     lines.push(
       "",
-      "## 本次已确认调度模型配置",
+      "## 本轮已确认会话分工表（Session Schedule）",
       "",
       "- 确认编号: " + cell(conf.confirmation_id),
-      "- 确认来源: " + cell(conf.recorded_by === "secretary_record" ? "秘书记录的确认" : conf.recorded_by || "秘书记录的确认"),
+      "- 确认来源: " + cell(recordedLabel),
       "- 确认时间: " + cell(conf.confirmed_at),
       "- 已确认阶段: " + cell((conf.confirmed_phases || []).join(", ") || "default"),
       "- 执行者复用策略: " + cell(reuseLabel),

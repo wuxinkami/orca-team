@@ -4,7 +4,7 @@ import { OrcaTeamError } from "../core/errors.mjs";
 import { acquireWorkspaceLock, atomicWriteJson } from "../core/lock-store.mjs";
 import { isDesignArtifactPath, pathCovers, validateSafeId } from "../core/paths.mjs";
 import { callerMatchesRecord } from "../orca/identity.mjs";
-import { getPackWorkerRoles, loadBuiltinPack, normalizePackRole } from "../packs/registry.mjs";
+import { getPackWorkerRoles, loadPackForPreview, loadRunnablePack, normalizePackRole } from "../packs/registry.mjs";
 import { parsePacket } from "../protocol/packet.mjs";
 import { readImmutablePacketSnapshot } from "../protocol/snapshots.mjs";
 import { requiredSkillsForVerification } from "../protocol/skills.mjs";
@@ -22,15 +22,39 @@ export function selectedPackId(pack, roster) {
     roster?.active_pack ?? roster?.active_orchestration?.id ?? "default";
 }
 
-export function resolvePolicyPack(pack, packId) {
+export function resolvePolicyPack(pack, packId, { homeDir = null, workspaceRoot = null } = {}) {
   const suppliedId = pack?.pack_id || pack?.manifest?.pack_id;
   if (pack?.manifest && (!suppliedId || suppliedId === packId)) {
     if (pack.manifest.claim_policy) return pack;
-    // Older domain callers supplied a partial built-in manifest.
-    const builtin = loadBuiltinPack(packId);
-    return { ...builtin, manifest: { ...builtin.manifest, ...pack.manifest } };
+    try {
+      const loaded = homeDir
+        ? loadPackForPreview(packId, { homeDir, workspaceRoot })
+        : loadPackForPreview(packId);
+      return { ...loaded, manifest: { ...loaded.manifest, ...pack.manifest } };
+    } catch {
+      return {
+        ...pack,
+        manifest: {
+          ...pack.manifest,
+          claim_policy: {
+            design_phase_issuer_role: null,
+            design_phase_requires_lead: true,
+            design_artifact_allowlist: [],
+            dev_phase_issuer_role: null,
+            allow_pm_delegation: false
+          }
+        }
+      };
+    }
   }
-  return loadBuiltinPack(packId);
+  if (homeDir) {
+    try {
+      return loadRunnablePack(packId, { homeDir, workspaceRoot, requireRouting: false });
+    } catch {
+      // Fall through to preview pack for synthetic domain unit tests
+    }
+  }
+  return loadPackForPreview(packId, { homeDir: homeDir || undefined, workspaceRoot });
 }
 
 function matchesRole(record, role, packId) {
@@ -48,7 +72,8 @@ function reservedSeats(roster, role, packId) {
 export function assertSinglePmReservation({ roster, pending, role, pack, retryOpId }) {
   const packId = selectedPackId(pack, roster);
   const { manifest } = resolvePolicyPack(pack, packId);
-  if (manifest.allow_multi_pm || role !== manifest.claim_policy.dev_phase_issuer_role) return;
+  const devRole = manifest?.claim_policy?.dev_phase_issuer_role || null;
+  if (!devRole || manifest.allow_multi_pm || role !== devRole) return;
   const launching = Object.values(pending?.ops || {}).some(op =>
     op.kind === "member_spawn" && matchesRole(op, role, packId) && op.op_id !== retryOpId);
   if (launching || reservedSeats(roster, role, packId).length) reject("ERR_SINGLE_PM_ONLY", "The development issuer seat is already occupied or reserved.");
@@ -59,11 +84,12 @@ export function resolveLaunchSeatTier({ roster, pending, role, taskId, pack, sea
   if (!explicitLead && (seatTier !== null || !autoTier)) return seatTier;
   const packId = selectedPackId(pack, roster);
   const { manifest } = resolvePolicyPack(pack, packId);
-  const isDev = role === manifest.claim_policy.dev_phase_issuer_role;
-  const leadMode = manifest.roles?.[role]?.multi_candidate_lead_mode;
+  const devRole = manifest?.claim_policy?.dev_phase_issuer_role || null;
+  const isDev = Boolean(devRole && role === devRole);
+  const leadMode = manifest.roles?.[role]?.multi_candidate_lead_mode || manifest.roles?.[role]?.primary_deputy_mode;
   if (!explicitLead && !isDev && !leadMode) return seatTier;
   const assigned = isDev && manifest.allow_multi_pm && taskId ? assignmentSeat(roster, taskId) : null;
-  const unscopedLead = role === manifest.claim_policy.design_phase_issuer_role && leadMode;
+  const unscopedLead = role === manifest?.claim_policy?.design_phase_issuer_role && leadMode;
   function holdsLead(record) {
     if (!matchesRole(record, role, packId)) return false;
     if (assigned && record.seat_id === assigned) return true;
@@ -161,26 +187,36 @@ function checkBusinessAuthority({ roster, pending, member, taskId, scopeKind, pa
   if (member.role === "secretary") reject("ERR_SECRETARY_NO_BUSINESS_CLAIM", "The secretary cannot issue or dispatch business write claims.");
   if (!["implementation", "design_artifacts"].includes(scopeKind)) reject("ERR_INVALID_CLAIM_SCOPE", "Unknown write claim scope kind.", { scopeKind });
   const { manifest } = pack;
-  const policy = manifest.claim_policy;
+  const policy = manifest.claim_policy || {
+    design_phase_issuer_role: null,
+    design_phase_requires_lead: true,
+    design_artifact_allowlist: [],
+    dev_phase_issuer_role: null,
+    allow_pm_delegation: false
+  };
   const packId = selectedPackId(pack, roster);
   const seat = roster.seats[member.seat_id];
   if (seat.pack_id && seat.pack_id !== packId) reject("ERR_UNAUTHORIZED", "This seat cannot borrow another pack's claim policy.");
-  const devSeats = reservedSeats(roster, policy.dev_phase_issuer_role, packId);
+  const devSeats = policy.dev_phase_issuer_role ? reservedSeats(roster, policy.dev_phase_issuer_role, packId) : [];
   if (policy.design_phase_issuer_role && member.role === policy.design_phase_issuer_role) {
     if (seat.task_id && seat.task_id !== taskId) reject("ERR_TASK_MISMATCH", "The issuing seat belongs to a different task.");
     const designers = reservedSeats(roster, member.role, packId).filter(s => !s.task_id || s.task_id === taskId);
     const leads = designers.filter(s => s.seat_role_tier === "lead");
     const isLead = (designers.length === 1 && designers[0].seat_id === seat.seat_id && seat.seat_role_tier == null) ||
       (leads.length === 1 && leads[0].seat_id === seat.seat_id);
-    const devOpening = Object.values(pending?.ops || {}).some(op =>
-      op.kind === "member_spawn" && matchesRole(op, policy.dev_phase_issuer_role, packId));
+    const devOpening = policy.dev_phase_issuer_role
+      ? Object.values(pending?.ops || {}).some(op =>
+          op.kind === "member_spawn" && matchesRole(op, policy.dev_phase_issuer_role, packId))
+      : false;
     if (devSeats.length || devOpening || (policy.design_phase_requires_lead && !isLead) ||
         scopeKind !== "design_artifacts" || !designScopeAllowed(paths, pack, seat)) {
       reject("ERR_DESIGN_SCOPE_VIOLATION", "This seat cannot manage these design paths in the current phase.");
     }
     return;
   }
-  if (member.role !== policy.dev_phase_issuer_role) reject("ERR_UNAUTHORIZED", "This role cannot manage write claims.");
+  if (!policy.dev_phase_issuer_role || member.role !== policy.dev_phase_issuer_role) {
+    reject("ERR_UNAUTHORIZED", "This role cannot manage write claims.");
+  }
   if (!release && policy.design_phase_issuer_role && scopeKind !== "implementation") {
     reject("ERR_DESIGN_SCOPE_VIOLATION", "The development issuer issues implementation claims.");
   }
@@ -213,7 +249,7 @@ function mayReleaseLegacyClaim(roster, member, claim, issuer, pending, pack) {
     matchesRole(pm, devRole, packId) && pm.task_id === claim.task_id && pm.seat_role_tier === "primary");
 }
 
-function authorizeExisting({ pack, roster, pending, caller, claim }, release) {
+function authorizeExisting({ pack, roster, pending, caller, claim, packUnavailable = false }, release) {
   const member = identify(roster, caller);
   if (release && member.role === "secretary") return member;
   const issuer = roster.members?.[claim.issued_by_member_id];
@@ -221,16 +257,44 @@ function authorizeExisting({ pack, roster, pending, caller, claim }, release) {
   const packId = claim.pack_id || roster.seats[issuerSeat]?.pack_id || selectedPackId(pack, roster);
   const seatPack = roster.seats[member.seat_id]?.pack_id;
   if (seatPack && seatPack !== packId) reject("ERR_UNAUTHORIZED", "This seat does not manage claims for the issuing pack.");
-  const effective = resolvePolicyPack(pack, packId);
+  const isOriginalIssuer = issuerSeat === member.seat_id || (!issuerSeat && claim.issued_by_member_id === member.member_id);
+
+  let effective = null;
+  if (!packUnavailable) {
+    try {
+      effective = resolvePolicyPack(pack, packId);
+    } catch {
+      effective = null;
+    }
+  }
+  // Defensive teardown (ADR 0006): if the pack was deleted or the original issuer's role was removed
+  // mid-round, the recorded original issuing seat may STILL release its own open claim with valid evidence
+  // (never granting authority to issue new claims).
+  if (!effective) {
+    if (release && isOriginalIssuer) return member;
+    reject("ERR_PACK_NOT_CONFIGURED", `Strategy pack "${packId}" is no longer available.`);
+  }
   const { manifest } = effective;
-  const policy = manifest.claim_policy;
+  const policy = manifest.claim_policy || {
+    design_phase_issuer_role: null,
+    design_phase_requires_lead: true,
+    design_artifact_allowlist: [],
+    dev_phase_issuer_role: null,
+    allow_pm_delegation: false
+  };
+  const roleRemovedOrDemoted =
+    !Object.hasOwn(manifest.roles || {}, member.role) ||
+    (member.role !== policy.dev_phase_issuer_role && member.role !== policy.design_phase_issuer_role);
+  if (release && isOriginalIssuer && roleRemovedOrDemoted) {
+    return member;
+  }
   // v1 PMs could sign before their task named a primary. Retain that
   // issuing seat's release authority, not the right to send or issue work.
   if (release && manifest.allow_multi_pm && mayReleaseLegacyClaim(roster, member, claim, issuer, pending, effective)) return member;
   const issuerRole = claim.issuer_role || claim.issued_by_role || issuer?.role;
   const kind = claim.claim_scope_kind || "implementation";
   const authority = checkBusinessAuthority({ roster, pending, member, taskId: claim.task_id, paths: claim.paths, scopeKind: kind, pack: effective, release });
-  if (issuerSeat === member.seat_id || (!issuerSeat && claim.issued_by_member_id === member.member_id)) return member;
+  if (isOriginalIssuer) return member;
   if (release && policy.design_phase_issuer_role && member.role === policy.dev_phase_issuer_role &&
       issuerRole === policy.design_phase_issuer_role && kind === "design_artifacts") return member;
   if (manifest.allow_multi_pm && policy.allow_pm_delegation && issuerRole === policy.dev_phase_issuer_role) {

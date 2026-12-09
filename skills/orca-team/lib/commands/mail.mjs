@@ -6,7 +6,7 @@ import { getPackKickoffConfirmation } from "../domain/kickoff.mjs";
 import { listRoster } from "../domain/roster.mjs";
 import { fetchInboundMessageById, replyPacketMail, resolveMailTarget, sendLightMail, sendPacketMail } from "../domain/mail.mjs";
 import { mailAddressMatchesRecord } from "../orca/identity.mjs";
-import { loadBuiltinPack } from "../packs/registry.mjs";
+import { loadPackForPreview } from "../packs/registry.mjs";
 import { assertNonWriteMail } from "../protocol/light-mail.mjs";
 import { parsePacket } from "../protocol/packet.mjs";
 import { resolveRecipientSkills } from "../protocol/skills.mjs";
@@ -18,7 +18,7 @@ import { readBody, resolveContext } from "./context.mjs";
 function mailPack(ctx, homeDir, explicitPackId, roster, selector) {
   const packId = explicitPackId ?? resolveWorkspacePackId({ runtimeDir: ctx.runtimeDir }).packId;
   try {
-    if (packId !== null) return loadBuiltinPack(packId);
+    if (packId !== null) return loadPackForPreview(packId, { homeDir, workspaceRoot: ctx.workspace.workspaceRoot });
     return loadEffectiveConfig({ homeDir, workspaceRoot: ctx.workspace.workspaceRoot, allowUninitialized: true }).pack;
   } catch (error) {
     // A sealed address or an exact roster ID needs no role alias. The send still verifies liveness and the claim.
@@ -68,7 +68,7 @@ export async function mailCommand({ sub, flags, multi = {}, homeDir, context }) 
     let recipientPack = pack;
     if (!recipientPack || recipientPack.pack_id !== recipientPackId) {
       try {
-        recipientPack = loadBuiltinPack(recipientPackId);
+        recipientPack = loadPackForPreview(recipientPackId, { homeDir, workspaceRoot: ctx.workspace.workspaceRoot });
       } catch {
         recipientPack = pack;
       }

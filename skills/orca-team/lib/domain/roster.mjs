@@ -27,14 +27,14 @@ import { readPacketDelivery, reconcileEarlyReceipts } from "../protocol/delivery
 import { getClaimsPath, readWriteClaims } from "../runtime/claim-store.mjs";
 import { normalizeWorkspacePath } from "../core/paths.mjs";
 import { verifyAndPinMemberLiveInstance } from "./session-sync.mjs";
-import { ensureActiveRoundInRoster, memberRoundIds, saveRosterWithSessionLogs, withSessionLogWarning } from "./rounds.mjs";
+import { buildColdStartRoster, ensureActiveRoundInRoster, memberRoundIds, saveRosterWithSessionLogs, withSessionLogWarning } from "./rounds.mjs";
 
-import { assertOnDutySecretary, getRosterPath, readRoster } from "../runtime/roster-store.mjs";
-export { assertOnDutySecretary, getRosterPath, readRoster } from "../runtime/roster-store.mjs";
+import { assertControlCaller, assertOnDutySecretary, getRosterPath, readRoster } from "../runtime/roster-store.mjs";
+export { assertControlCaller, assertOnDutySecretary, getRosterPath, readRoster } from "../runtime/roster-store.mjs";
 export { inspectTerminalInstance, rowBelongsToWorkspace } from "../orca/identity.mjs";
 export { syncMemberSessionFromHost, verifyAndPinMemberLiveInstance } from "./session-sync.mjs";
 
-import { buildMinimalLaunchPrompt, loadBuiltinPack, normalizePackRole } from "../packs/registry.mjs";
+import { buildMinimalLaunchPrompt, loadPackForPreview, normalizePackRole } from "../packs/registry.mjs";
 import { isRoleName } from "../packs/manifest.mjs";
 export { buildMinimalLaunchPrompt } from "../packs/registry.mjs";
 import { assertSinglePmReservation, resolveLaunchSeatTier, resolvePolicyPack, selectedPackId } from "./policy.mjs";
@@ -115,69 +115,92 @@ export function secretaryBind({ runtimeDir, workspace, caller, orchestration = n
     const secDeliverable = caller.deliverableAddress || (secSurface === "terminal" ? (caller.terminalHandle || caller.address) : caller.address);
     const secMailSender = caller.mailSenderAddress || caller.address;
 
-    const roster = {
-      schema_version: 1,
-      workspace_key: workspace.key,
-      workspace_root: workspace.workspaceRoot || null,
-      worktree_id: workspace.worktreeId || null,
-      orca_address: {
-        environment: workspace.address.environment || null,
-        worktree: workspace.address.worktree
-      },
-      active_orchestration: orchestration
-        ? { id: orchestration.id, source: orchestration.source, sha256: orchestration.sha256 }
-        : { id: "default", source: "unset", sha256: null },
-      secretary: {
+    const secretaryRecord = {
+      tenure_id: tenureId,
+      member_id: memberId,
+      address: secDeliverable,
+      terminal_handle: secSurface === "terminal" ? secDeliverable : null,
+      mail_sender_address: secMailSender,
+      orca_session_id: caller.orcaSessionId || null,
+      surface: secSurface,
+      agent: caller.agent || null,
+      session_ref: caller.sessionRef || null,
+      updated_at: now
+    };
+    const secretaryMember = {
+      member_id: memberId,
+      seat_id: null,
+      managed: false,
+      gen: null,
+      role: "secretary",
+      candidate_id: null,
+      agent: caller.agent || null,
+      model: null,
+      surface: secSurface,
+      address: secDeliverable,
+      terminal_handle: secSurface === "terminal" ? secDeliverable : null,
+      mail_sender_address: secMailSender,
+      orca_session_id: caller.orcaSessionId || null,
+      pty_id: caller.ptyId || null,
+      incarnation_id: caller.incarnationId || null,
+      pane_key: caller.paneKey || null,
+      tab_id: caller.tabId || null,
+      leaf_id: caller.leafId || null,
+      session_ref: caller.sessionRef || null,
+      status: "active",
+      display_synced: true,
+      retired_at: null
+    };
+
+    const isLateBind = Boolean(existing && !existing.secretary);
+    let roster;
+    if (isLateBind) {
+      // Late secretary binding on a cold-started workspace (ADR 0006): preserve ALL existing
+      // seats, members, rounds, write claims, and the active round's confirmed Session Schedule!
+      roster = existing;
+      roster.secretary = secretaryRecord;
+      roster.members = roster.members || {};
+      roster.members[memberId] = secretaryMember;
+      roster.tenure_history = Array.isArray(roster.tenure_history) ? roster.tenure_history : [];
+      roster.tenure_history.push({
         tenure_id: tenureId,
         member_id: memberId,
         address: secDeliverable,
-        terminal_handle: secSurface === "terminal" ? secDeliverable : null,
-        mail_sender_address: secMailSender,
-        orca_session_id: caller.orcaSessionId || null,
-        surface: secSurface,
-        agent: caller.agent || null,
-        session_ref: caller.sessionRef || null,
-        updated_at: now
-      },
-      seats: {},
-      members: {
-        [memberId]: {
-          member_id: memberId,
-          seat_id: null,
-          managed: false,
-          gen: null,
-          role: "secretary",
-          candidate_id: null,
-          agent: caller.agent || null,
-          model: null,
-          surface: secSurface,
-          address: secDeliverable,
-          terminal_handle: secSurface === "terminal" ? secDeliverable : null,
-          mail_sender_address: secMailSender,
-          orca_session_id: caller.orcaSessionId || null,
-          pty_id: caller.ptyId || null,
-          incarnation_id: caller.incarnationId || null,
-          pane_key: caller.paneKey || null,
-          tab_id: caller.tabId || null,
-          leaf_id: caller.leafId || null,
-          session_ref: caller.sessionRef || null,
-          status: "active",
-          display_synced: true,
-          retired_at: null
-        }
-      },
-      unmanaged_labels: {},
-      tenure_history: [
-        { tenure_id: tenureId, member_id: memberId, address: secDeliverable, started_at: now, kind: "bind" }
-      ]
-    };
-
-    if (packId && packId !== roster.active_orchestration.id) {
-      roster.active_orchestration = { id: packId, source: "builtin", sha256: null };
+        started_at: now,
+        kind: "late_bind"
+      });
+      ensureActiveRoundInRoster(roster, { packId, packSource, title, now });
+    } else {
+      roster = {
+        schema_version: 1,
+        workspace_key: workspace.key,
+        workspace_root: workspace.workspaceRoot || null,
+        worktree_id: workspace.worktreeId || null,
+        orca_address: {
+          environment: workspace.address.environment || null,
+          worktree: workspace.address.worktree
+        },
+        active_orchestration: orchestration
+          ? { id: orchestration.id, source: orchestration.source, sha256: orchestration.sha256 }
+          : { id: "default", source: "unset", sha256: null },
+        secretary: secretaryRecord,
+        seats: {},
+        members: {
+          [memberId]: secretaryMember
+        },
+        unmanaged_labels: {},
+        tenure_history: [
+          { tenure_id: tenureId, member_id: memberId, address: secDeliverable, started_at: now, kind: "bind" }
+        ]
+      };
+      if (packId && packId !== roster.active_orchestration.id) {
+        roster.active_orchestration = { id: packId, source: orchestration?.source || "global", sha256: orchestration?.sha256 || null };
+      }
+      ensureActiveRoundInRoster(roster, { packId, packSource, title, now });
     }
-    ensureActiveRoundInRoster(roster, { packId, packSource, title, now });
     const logRes = saveRosterWithSessionLogs({ runtimeDir, roster, homeDir, sessionDir });
-    return withSessionLogWarning(roster, logRes);
+    const activeRound = roster.active_round_id ? roster.rounds?.[roster.active_round_id] || null : null;
+    return withSessionLogWarning({ ...roster, late_bound: isLateBind, round: activeRound }, logRes);
   } finally {
     lock.release();
   }
@@ -457,8 +480,16 @@ function chooseDisplayName(roster, { role, taskId, requestedName }) {
   return `${base}-${suffix}`;
 }
 
-function canonicalSeatRole(role, pack, roster) {
-  const rolePack = pack?.manifest?.role_aliases ? pack : loadBuiltinPack(selectedPackId(pack, roster));
+function loadPackSafe(packId, { homeDir = null, workspaceRoot = null } = {}) {
+  try {
+    return loadPackForPreview(packId, { homeDir: homeDir || undefined, workspaceRoot });
+  } catch {
+    return { pack_id: packId, manifest: { role_aliases: {} }, roles: {} };
+  }
+}
+
+function canonicalSeatRole(role, pack, roster, { homeDir = null, workspaceRoot = null } = {}) {
+  const rolePack = pack?.manifest?.role_aliases ? pack : loadPackSafe(selectedPackId(pack, roster), { homeDir, workspaceRoot });
   return normalizePackRole(rolePack, String(role || "").trim().toLowerCase()).role;
 }
 
@@ -480,7 +511,7 @@ export function assignPmTask({
   try {
     assertRuntimeConsistent(runtimeDir);
     const roster = readRoster(runtimeDir);
-    assertOnDutySecretary(roster, caller);
+    assertControlCaller(roster, caller, { action: "roster_manage" });
     roster.pm_assignments = roster.pm_assignments || {};
 
     if (unassign) {
@@ -616,6 +647,7 @@ export async function spawnMember({
   let effectiveSpecPath = specPath;
   let effectivePrePacketId = preAllocatedPacketId;
   let opId;
+  let openerRecord = null;
   {
     const lock = await acquireLaunchLock(runtimeDir, lockOptions);
     try {
@@ -634,11 +666,23 @@ export async function spawnMember({
           );
         }
       }
-      const roster = readRoster(runtimeDir);
-      assertOnDutySecretary(roster, caller);
+      let roster = readRoster(runtimeDir);
+      let coldStarted = false;
       packId = pack?.pack_id || recoveredOp?.pack_id || orchestrationMeta?.id || selectedPackId(pack, roster);
-      const effectivePack = pack || loadBuiltinPack(packId);
-      canonicalRole = canonicalSeatRole(role, effectivePack, roster);
+      const effectivePack = pack || loadPackSafe(packId, { homeDir, workspaceRoot: workspace?.workspaceRoot || null });
+      if (!roster) {
+        assertNotHermesChat(caller);
+        roster = buildColdStartRoster({ workspace, caller, pack: effectivePack, packId: effectivePack.pack_id });
+        coldStarted = true;
+      }
+      const ctrl = assertControlCaller(roster, caller, { allowSoftOpen: true, action: "open" });
+      openerRecord = {
+        address: ctrl.address,
+        member_id: ctrl.member_id || null,
+        role: ctrl.role || null,
+        session_ref: ctrl.session_ref || null
+      };
+      canonicalRole = canonicalSeatRole(role, effectivePack, roster, { homeDir, workspaceRoot: workspace?.workspaceRoot || null });
       if (canonicalRole === "secretary") {
         throw new OrcaTeamError("ERR_CANNOT_SPAWN_SECOND_SECRETARY", "Use secretary transfer or takeover to replace the secretary.");
       }
@@ -692,8 +736,8 @@ export async function spawnMember({
       if (recoveredOp && JSON.stringify(recoveredOp.launch_params) !== JSON.stringify(launchFingerprint)) {
         throw new OrcaTeamError("ERR_RETRY_PARAMS_MISMATCH", "Retry the original launch with the same agent, model, workspace and prompt.", { retryLaunch });
       }
-      if (!roster.active_round_id) {
-        ensureActiveRoundInRoster(roster);
+      if (coldStarted || !roster.active_round_id) {
+        ensureActiveRoundInRoster(roster, { packId });
         initialRoundLog = saveRosterWithSessionLogs({ runtimeDir, roster, homeDir, sessionDir });
       }
       roundId = recoveredOp?.round_id || roster.active_round_id;
@@ -712,7 +756,8 @@ export async function spawnMember({
         spec_path: effectiveSpecPath || null,
         pre_allocated_packet_id: effectivePrePacketId || null,
         gen: 1,
-        tenure_id: roster.secretary.tenure_id,
+        tenure_id: roster.secretary?.tenure_id || null,
+        opened_by: openerRecord,
         launch_params: launchFingerprint,
         recovery_operation_id: retryLaunch || recoveredOp?.recovery_operation_id || null,
         status: retryLaunch ? "retrying_launch" : "launching"
@@ -828,7 +873,7 @@ export async function spawnMember({
   const lock = await acquireLaunchLock(runtimeDir, lockOptions);
   try {
     const roster = readRoster(runtimeDir);
-    assertOnDutySecretary(roster, caller);
+    assertControlCaller(roster, caller, { allowSoftOpen: true, action: "open" });
 
     const sessionRef =
       termInfo?.sessionRef ||
@@ -849,6 +894,7 @@ export async function spawnMember({
       spec_path: effectiveSpecPath || null,
       display_name: finalDisplayName,
       current_member_id: memberId,
+      opened_by: openerRecord,
       next_gen: 2,
       handoff_id: null
     };
@@ -865,6 +911,7 @@ export async function spawnMember({
       pack_id: packId,
       round_id: roundId,
       started_at: new Date().toISOString(),
+      opened_by: openerRecord,
       requested_surface: requestedSurface || "auto",
       surface,
       address: verified.address,
@@ -931,7 +978,7 @@ export function beginForwardedTask({
   try {
     assertRuntimeConsistent(runtimeDir);
     const roster = readRoster(runtimeDir);
-    assertOnDutySecretary(roster, caller);
+    assertControlCaller(roster, caller, { allowSoftOpen: true, action: "open" });
     const member = roster.members?.[memberId];
     if (!member || member.status !== "active") {
       throw new OrcaTeamError(
@@ -1133,17 +1180,26 @@ export async function closeMember({
     try {
       assertRuntimeConsistent(runtimeDir);
       const roster = readRoster(runtimeDir);
-      const sec = assertOnDutySecretary(roster, caller);
-      secAddress = sec.address;
-      if (memberId === sec.member_id) {
-        throw new OrcaTeamError("ERR_CANNOT_CLOSE_SECRETARY", "Secretary cannot close its own session.");
+      if (!roster) {
+        throw new OrcaTeamError("ERR_ROSTER_NOT_INITIALIZED", "No roster is initialized for this workspace.");
       }
       target = roster.members?.[memberId];
+      const seat = target?.seat_id ? roster.seats?.[target.seat_id] : null;
+      const ctrl = assertControlCaller(roster, caller, {
+        targetSeat: seat,
+        targetMember: target,
+        hasVerifiedStopReceipt: Boolean(stopMsgId && verifiedStopMessage),
+        action: "close"
+      });
+      secAddress = ctrl.address;
+      if ((roster.secretary && memberId === roster.secretary.member_id) || (ctrl.member_id && memberId === ctrl.member_id)) {
+        throw new OrcaTeamError("ERR_CANNOT_CLOSE_SECRETARY", "Controller cannot close its own or the active secretary session.");
+      }
       if (!target) {
         throw new OrcaTeamError("ERR_MEMBER_NOT_FOUND", `Member "${memberId}" not found in roster.`, { memberId });
       }
       if (!target.managed) {
-        throw new OrcaTeamError("ERR_UNMANAGED_MEMBER", `Member "${memberId}" is unmanaged; secretary cannot close it.`, { memberId });
+        throw new OrcaTeamError("ERR_UNMANAGED_MEMBER", `Member "${memberId}" is unmanaged; cannot close it.`, { memberId });
       }
       if (target.status === "retired") {
         throw new OrcaTeamError("ERR_MEMBER_ALREADY_RETIRED", `Member "${memberId}" is already retired.`);
@@ -1155,7 +1211,6 @@ export async function closeMember({
           { memberId }
         );
       }
-      const seat = target.seat_id ? roster.seats?.[target.seat_id] : null;
       if (target.status === "pending_handoff" || (seat && seat.handoff_id)) {
         throw new OrcaTeamError(
           "ERR_HANDOFF_IN_PROGRESS",
@@ -1170,8 +1225,8 @@ export async function closeMember({
           { memberId, status: target.status }
         );
       }
-      if (target.address === secAddress) {
-        throw new OrcaTeamError("ERR_CANNOT_CLOSE_SECRETARY", "Refusing to close the active secretary session.");
+      if (target.address === secAddress || (roster.secretary && target.address === roster.secretary.address)) {
+        throw new OrcaTeamError("ERR_CANNOT_CLOSE_SECRETARY", "Refusing to close the active controller/secretary session.");
       }
       // Refuse closing a member that still holds OR issued active/handoff_locked write claims!
       const claimsDoc = readWriteClaims(runtimeDir);
@@ -1228,7 +1283,7 @@ export async function closeMember({
           for (const fwd of activeForwards) {
             fwd.status = "cancelled_by_reset";
             fwd.cancelled_at = cancelledAt;
-            fwd.cancelled_by = sec.member_id;
+            fwd.cancelled_by = ctrl.member_id || ctrl.address;
             fwd.cancel_reason = standbyCheck.reason || "kickoff_reset";
           }
           discardedReadonlyPackets = unfinishedDispatches;
@@ -1236,7 +1291,7 @@ export async function closeMember({
           target.discarded_tasks_audit = Array.isArray(target.discarded_tasks_audit) ? target.discarded_tasks_audit : [];
           target.discarded_tasks_audit.push({
             at: cancelledAt,
-            by_member_id: sec.member_id,
+            by_member_id: ctrl.member_id || ctrl.address,
             reason: standbyCheck.reason || "kickoff_reset",
             discarded_readonly_packets: discardedReadonlyPackets,
             discarded_forwarded_task_ids: discardedForwardedIds
@@ -1244,7 +1299,7 @@ export async function closeMember({
         }
       }
       if (target.surface === "chat") {
-        verifyChatStopMessage({ runtimeDir, roster, sec, target, stopMsgId, verifiedStopMessage, retireRequestId });
+        verifyChatStopMessage({ runtimeDir, roster, sec: ctrl, target, stopMsgId, verifiedStopMessage, retireRequestId });
         const retiredAt = new Date().toISOString();
         target.status = "retired";
         target.retired_at = retiredAt;
@@ -1288,7 +1343,7 @@ export async function closeMember({
         kind: "member_close",
         member_id: memberId,
         address: target.address,
-        tenure_id: sec.tenure_id
+        tenure_id: ctrl.tenure_id || null
       });
     } finally {
       lock.release();
@@ -1374,8 +1429,14 @@ export async function closeMember({
   const lock = acquireWorkspaceLock(runtimeDir, lockOptions);
   try {
     const roster = readRoster(runtimeDir);
-    assertOnDutySecretary(roster, caller);
     const liveTarget = roster.members[memberId];
+    const seat = liveTarget?.seat_id ? roster.seats?.[liveTarget.seat_id] : null;
+    assertControlCaller(roster, caller, {
+      targetSeat: seat,
+      targetMember: liveTarget,
+      hasVerifiedStopReceipt: Boolean(stopMsgId && verifiedStopMessage),
+      action: "close"
+    });
     if (evidence.confirmed) {
       liveTarget.status = "retired";
       liveTarget.retired_at = new Date().toISOString();
@@ -1552,7 +1613,7 @@ export async function listRoster({
     }
   }
 
-  const filterPack = role ? (pack?.manifest?.role_aliases ? pack : loadBuiltinPack(selectedPackId(pack, roster))) : null;
+  const filterPack = role ? (pack?.manifest?.role_aliases ? pack : loadPackSafe(selectedPackId(pack, roster))) : null;
   const canonicalRole = role ? canonicalSeatRole(role, filterPack, roster) : null;
   function matchesRole(stored) {
     if (!canonicalRole) return true;
@@ -1584,22 +1645,30 @@ export async function listRoster({
     };
   };
 
+  const hostVerified = Boolean(orcaClient && workspace);
+  const secLiveInfo = roster?.secretary && hostVerified ? (liveHostByAddress.get(roster.secretary.address) || null) : null;
+  const secretaryStatus = !roster?.secretary
+    ? "unbound"
+    : (!hostVerified ? "unverifiable" : (secLiveInfo?.live ? "active" : "offline"));
+
   return {
     workspace_key: roster?.workspace_key || workspace?.key || null,
+    secretary_status: secretaryStatus,
+    secretary_address: roster?.secretary?.address || null,
     secretary: roster?.secretary
       ? {
           ...roster.secretary,
-          ...(orcaClient && workspace
+          ...(hostVerified
             ? {
-                live_on_host: Boolean(liveHostByAddress.get(roster.secretary.address)?.live),
-                live_session_ref: liveHostByAddress.get(roster.secretary.address)?.session_ref || null
+                live_on_host: Boolean(secLiveInfo?.live),
+                live_session_ref: secLiveInfo?.session_ref || null
               }
             : {})
         }
       : null,
     seats: filteredSeats.map((s) => ({ ...s, current_member: enrichMember(roster.members[s.current_member_id] || null) })),
     unmanaged: filteredUnmanaged,
-    host_verified: Boolean(orcaClient && workspace),
+    host_verified: hostVerified,
     disambiguation:
       filteredSeats.length + filteredUnmanaged.length === 1
         ? "unique"
@@ -1636,7 +1705,7 @@ export async function labelUnmanaged({
   try {
     assertRuntimeConsistent(runtimeDir);
     const roster = readRoster(runtimeDir);
-    assertOnDutySecretary(roster, caller);
+    assertControlCaller(roster, caller, { action: "roster_manage" });
     roster.unmanaged_labels = roster.unmanaged_labels || {};
     const round = ensureActiveRoundInRoster(roster);
     roster.unmanaged_labels[address] = {
@@ -1681,7 +1750,7 @@ export async function reconcileRoster({
   const lock = acquireWorkspaceLock(runtimeDir, lockOptions);
   try {
     const roster = readRoster(runtimeDir);
-    assertOnDutySecretary(roster, caller);
+    assertControlCaller(roster, caller, { action: "roster_manage" });
 
     const report = {
       restored: [],
@@ -1699,7 +1768,7 @@ export async function reconcileRoster({
     const dirtyRounds = new Set([activeRound.round_id]);
 
     for (const mem of Object.values(roster.members || {})) {
-      const isTerminalSecretary = mem.member_id === roster.secretary.member_id && mem.surface === "terminal";
+      const isTerminalSecretary = Boolean(roster.secretary && mem.member_id === roster.secretary.member_id && mem.surface === "terminal");
       if (mem.status === "retired" || (!mem.managed && !isTerminalSecretary)) continue;
       let sameInstance = false;
       let matchedTerm = null;
@@ -1957,7 +2026,7 @@ export async function resetWorkspaceRoster({
     try {
       assertRuntimeConsistent(runtimeDir);
       const roster = readRoster(runtimeDir);
-      const sec = assertOnDutySecretary(roster, caller);
+      const ctrl = assertControlCaller(roster, caller, { action: "roster_manage" });
       targetRoundId = roundId || roster.active_round_id || null;
       claimsDoc = readWriteClaims(runtimeDir);
       const seatFilter = seatIds.length > 0 ? new Set(seatIds) : null;
@@ -1966,7 +2035,8 @@ export async function resetWorkspaceRoster({
         if (seatFilter && !seatFilter.has(seat.seat_id)) continue;
         const member = seat.current_member_id ? roster.members?.[seat.current_member_id] : null;
         if (!member || !member.managed) continue;
-        if (member.member_id === sec.member_id) continue;
+        if (roster.secretary && member.member_id === roster.secretary.member_id) continue;
+        if (ctrl.member_id && member.member_id === ctrl.member_id) continue;
         if (targetRoundId && member.round_id && member.round_id !== targetRoundId) continue;
         if (!["active", "unverified", "pending_handoff"].includes(member.status)) continue;
         candidateMembers.push({ seat: structuredClone(seat), member: structuredClone(member) });
@@ -2078,13 +2148,13 @@ export async function resetWorkspaceRoster({
     const lock = acquireWorkspaceLock(runtimeDir, lockOptions);
     try {
       const roster = readRoster(runtimeDir);
-      const sec = assertOnDutySecretary(roster, caller);
+      const ctrl = assertControlCaller(roster, caller, { action: "roster_manage" });
       invalidatedConfirmationId = roster.kickoff_confirmation?.confirmation_id || null;
 
       // Capture active_worker_policies for any pack that still has surviving non-retired managed members.
       const survivingPacks = new Set();
       for (const mem of Object.values(roster.members || {})) {
-        if (!mem.managed || mem.member_id === sec.member_id || mem.status === "retired") continue;
+        if (!mem.managed || (roster.secretary && mem.member_id === roster.secretary.member_id) || mem.status === "retired") continue;
         const seat = mem.seat_id ? roster.seats?.[mem.seat_id] : null;
         const pid = seat?.pack_id || mem.pack_id || roster.active_orchestration?.id || "default";
         survivingPacks.add(pid);
@@ -2107,8 +2177,12 @@ export async function resetWorkspaceRoster({
 
       roster.kickoff_confirmation = null;
       roster.kickoff_confirmations = {};
+      if (targetRoundId && roster.rounds?.[targetRoundId]) {
+        roster.rounds[targetRoundId].kickoff_confirmation = null;
+      }
       roster.last_reset = {
         at: new Date().toISOString(),
+        by: ctrl.member_id || ctrl.address,
         reason,
         round_id: targetRoundId,
         invalidated_confirmation_id: invalidatedConfirmationId

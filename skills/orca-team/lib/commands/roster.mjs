@@ -104,6 +104,7 @@ export async function rosterCommand({ sub, flags, multi = {}, homeDir, context }
       }
       result = confirmKickoffSchedule({
         runtimeDir: ctx.runtimeDir,
+        workspace: ctx.workspace,
         homeDir,
         caller: ctx.caller,
         effective,

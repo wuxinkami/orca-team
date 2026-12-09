@@ -2,7 +2,7 @@ import os from "node:os";
 import { OrcaTeamError } from "../core/errors.mjs";
 import { atomicWriteJson } from "../core/lock-store.mjs";
 import { loadEffectiveConfig } from "../config/routing.mjs";
-import { readExistingPackRoutingRaw, withRoutingLock } from "./routing-file.mjs";
+import { ensureStrategyDocsMaterialized, readExistingPackRoutingRaw, withRoutingLock } from "./routing-file.mjs";
 
 function parseTriStateBoolean(value) {
   if (value === undefined) return { provided: false, value: undefined };
@@ -58,15 +58,11 @@ function updatePolicy({
   }
 
   if (apply) {
+    ensureStrategyDocsMaterialized(target, { sourcePack: target.pack });
     atomicWriteJson(targetFile, nextRaw);
   }
 
-  const afterEffective =
-    parsed.value !== null
-      ? parsed.value
-      : scope === "workspace"
-        ? loadEffectiveConfig({ homeDir, workspaceRoot: null, packId: resolvedPackId, skillRoot, allowUninitialized: true }).fresh_worker_per_task
-        : false;
+  const afterEffective = parsed.value !== null ? parsed.value : false;
 
   return {
     scope,
