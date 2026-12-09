@@ -517,14 +517,17 @@ test("setup works without active secretary, rejects workspace parent-symlink esc
 
   const preview = setupInit({ skillRoot: SKILL_ROOT, homeDir, scope: "global", apply: false });
   assert.ok(preview.planned_writes.some((p) => p.endsWith("routing.json")));
-  assert.deepEqual(preview.planned_writes, [path.join(homeDir, ".agents", "orca-team", "routing.json")]);
+  assert.deepEqual(preview.planned_writes, [
+    path.join(homeDir, ".agents", "orca-team", "packs", "default", "routing.json"),
+    path.join(homeDir, ".agents", "orca-team", "config.json")
+  ]);
 
   const applied = setupInit({ skillRoot: SKILL_ROOT, homeDir, scope: "global", apply: true });
   assert.ok(applied.written.some((p) => p.endsWith("routing.json")));
   assert.ok(!fs.existsSync(path.join(homeDir, ".agents", "orca-team", "roles")));
   assert.ok(!fs.existsSync(path.join(homeDir, ".agents", "orca-team", "active_orchestration")));
 
-  const globalRouting = path.join(homeDir, ".agents", "orca-team", "routing.json");
+  const globalRouting = path.join(homeDir, ".agents", "orca-team", "packs", "default", "routing.json");
   const customMarker = JSON.parse(fs.readFileSync(globalRouting, "utf8"));
   customMarker.roles.reviewer.default_skills = ["tdd"];
   fs.writeFileSync(globalRouting, JSON.stringify(customMarker, null, 2));
@@ -655,7 +658,7 @@ test("setup works without active secretary, rejects workspace parent-symlink esc
     apply: true
   });
   assert.equal(batchApplied.changes.length, 2);
-  const wsRoutingAfter = JSON.parse(fs.readFileSync(path.join(wsDir, ".agents", "orca-team", "routing.json"), "utf8"));
+  const wsRoutingAfter = JSON.parse(fs.readFileSync(path.join(wsDir, ".agents", "orca-team", "packs", "default", "routing.json"), "utf8"));
   assert.deepEqual(wsRoutingAfter.roles.reviewer.default_skills, ["tdd", "code-review"], "must preserve existing default_skills");
   assert.equal(wsRoutingAfter.roles.backend.candidates["codex"].agent, "claude");
   assert.equal(wsRoutingAfter.roles.backend.candidates["codex"].model, "deepseek-v4.1-flash");
@@ -712,18 +715,22 @@ test("CLI pack selection accepts --key=value, rejects incorrect flags and works 
   const workspaceRoot = path.join(homeDir, "project");
   fs.mkdirSync(workspaceRoot);
   const run = argv => runCommand(argv, { homeDir });
+  await assert.rejects(run(["setup", "pack", "use", "mattpocock", "--global"]), { code: "ERR_PACK_NOT_CONFIGURED" });
+  await run(["setup", "init", "--scope=global", "--pack=default", "--apply"]);
+  await run(["setup", "init", "--scope=global", "--pack=mattpocock", "--apply"]);
   await run(["setup", "pack", "use", "mattpocock", "--global"]);
   await run(["setup", "pack", "use", "default", "--workspace=" + workspaceRoot]);
   const list = await run(["setup", "pack", "list", "--workspace", workspaceRoot, "--json"]);
   assert.equal(list.workspace_pack, "default");
   assert.equal(list.global_pack, "mattpocock");
+  assert.deepEqual(list.configured_packs, ["default", "mattpocock"]);
   for (const args of [["status", "--bogus"], ["setup", "pack", "list", "--path=x"],
     ["mail", "quick-send", "--write-claim-id=invalid"], ["packet", "parse", "--require-ack"]]) {
     await assert.rejects(run(args), { code: "ERR_UNKNOWN_FLAG" });
   }
   await assert.rejects(run(["setup", "pack", "use"]), { code: "ERR_MISSING_ARG" });
   await assert.rejects(run(["packet", "parse", "--file"]), { code: "ERR_MISSING_ARG" });
-  const globalFile = path.join(homeDir, ".agents", "orca-team", "routing.json");
+  const globalFile = path.join(homeDir, ".agents", "orca-team", "config.json");
   const before = fs.readFileSync(globalFile, "utf8");
   for (const args of [["list"], ["use", "default"]]) {
     for (const flag of ["--repo-id=x", "--repo-id", "--worktree=active", "--worktree", "--main-worktree", "--main-worktree=no"]) {
@@ -744,7 +751,8 @@ function makeCommandTeam(t) {
   const workspaceRoot = path.join(root, "workspace");
   const runtimeDir = path.join(root, "runtime");
   fs.mkdirSync(workspaceRoot);
-  setupInit({ skillRoot: SKILL_ROOT, homeDir, apply: true });
+  setupInit({ skillRoot: SKILL_ROOT, homeDir, packId: "default", apply: true });
+  setupInit({ skillRoot: SKILL_ROOT, homeDir, packId: "mattpocock", apply: true });
   const worktreeId = "test::" + workspaceRoot;
   const workspace = { key: "ws_test", worktreeId, workspaceRoot, hostId: "host_test",
     address: { environment: "local", worktree: "id:" + worktreeId } };
@@ -797,8 +805,10 @@ function makeCommandTeam(t) {
 
 test("an explicit round, a one-command pack and a config-based round coexist without rewriting routing", async t => {
   const { run, homeDir, calls } = makeCommandTeam(t);
-  const file = path.join(homeDir, ".agents", "orca-team", "routing.json");
+  const file = path.join(homeDir, ".agents", "orca-team", "packs", "default", "routing.json");
+  const configFile = path.join(homeDir, ".agents", "orca-team", "config.json");
   const routing = fs.readFileSync(file, "utf8");
+  const configBefore = fs.readFileSync(configFile, "utf8");
   const first = await run(["round", "start", "--pack=mattpocock", "--title", "访谈轮"]);
   assert.equal(first.round.title, "访谈轮");
   assert.equal(first.round.pack_source, "round");
@@ -837,9 +847,10 @@ test("an explicit round, a one-command pack and a config-based round coexist wit
   assert.ok(history.rounds.find(item => item.round_id === first.round.round_id).ended_at);
   assert.equal(history.rounds.find(item => item.round_id === second.round.round_id).ended_at, null);
   assert.equal(fs.readFileSync(file, "utf8"), routing);
-  const config = JSON.parse(routing);
+  assert.equal(fs.readFileSync(configFile, "utf8"), configBefore);
+  const config = JSON.parse(configBefore);
   config.disabled_orchestrations = ["mattpocock"];
-  fs.writeFileSync(file, JSON.stringify(config));
+  fs.writeFileSync(configFile, JSON.stringify(config));
   await assert.rejects(run(["round", "start", "--pack=mattpocock"]), { code: "ERR_ORCHESTRATION_DISABLED" });
   assert.equal((await run(["round", "list"])).active_round_id, second.round.round_id);
 });
@@ -1021,7 +1032,7 @@ test("multi-candidate interviews require a unique lead before any window opens; 
 test("bulk role settings reject conflicting aliases before updating the routing file", async t => {
   const { root, homeDir, run } = makeCommandTeam(t);
   const file = path.join(root, "roles.json");
-  const routing = path.join(homeDir, ".agents", "orca-team", "routing.json");
+  const routing = path.join(homeDir, ".agents", "orca-team", "packs", "default", "routing.json");
   const before = fs.readFileSync(routing, "utf8");
   const apply = () => run(["setup", "set-role", "--from-json", file, "--apply"]);
   for (const roles of [{ merge: { agent: "claude" }, merger: { agent: "codex" } },

@@ -1,11 +1,20 @@
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { canonicalRoutingRoles, loadEffectiveConfig, normalizeRoleKey } from "../config/routing.mjs";
+import {
+  canonicalRoutingRoles,
+  getGlobalConfigDir,
+  getPackRoutingPath,
+  getProjectConfigDir,
+  inspectAllPacks,
+  loadEffectiveConfig,
+  normalizeRoleKey,
+  resolveConfiguredActivePack
+} from "../config/routing.mjs";
 import { resolveActiveOrchestration } from "../config/documents.mjs";
 import { buildCanonicalSchedule, getPackKickoffConfirmation } from "../domain/kickoff.mjs";
 import { AGENT_CAPABILITIES, normalizeSurface } from "../orca/capabilities.mjs";
-import { listOtherPackExclusiveRoles } from "../packs/registry.mjs";
+import { listBuiltinPacks, listOtherPackExclusiveRoles } from "../packs/registry.mjs";
 
 function surfaceLabel(surface, source = null) {
   const srcMap = { workspace: "项目覆盖", global: "全局", orca_default: "跟随 Orca", confirmed_schedule: "本次确认" };
@@ -14,14 +23,72 @@ function surfaceLabel(surface, source = null) {
   return srcText ? `\`${surface}\`（${srcText}）` : `\`${surface}\``;
 }
 
+function configSourceLabel(source) {
+  const map = {
+    workspace: "项目覆盖",
+    global: "全局配置",
+    default: "内置默认",
+    override: "命令指定",
+    template_default: "默认模板"
+  };
+  return map[source] || source || "默认";
+}
+
 function formatActivationTag(roleRow) {
   if (roleRow.role === "secretary") return "当前会话";
+  if (roleRow.enabled === false) return "已禁用";
   return roleRow.default_active ? "默认激活" : "按需动态启用";
 }
 
-function renderSetupMarkdownForm({ installedAgents, roles, workspaceRoot, exampleRole }) {
-  const scopeLabel = workspaceRoot ? `项目：\`${workspaceRoot}\`` : "全局配置（`~/.agents/orca-team/`）";
-  const lines = [`### 可填写身份配置表（${scopeLabel}）`, ""];
+function renderSetupMarkdownForm({
+  installedAgents,
+  roles,
+  workspaceRoot,
+  workspaceIsHome = false,
+  sources = {},
+  activePack = "default",
+  activePackSource = "default",
+  configuredDefaultPack = "default",
+  configuredDefaultPackSource = "default",
+  packConfigured = false,
+  availablePacks = [],
+  freshWorkerPerTask = false,
+  freshWorkerPerTaskSource = "default",
+  exampleRole
+}) {
+  const showWorkspaceScope = Boolean(workspaceRoot && !workspaceIsHome);
+  const scopeLabel = showWorkspaceScope ? `项目：\`${workspaceRoot}\`` : "全局配置（`~/.agents/orca-team/`）";
+  const lines = [`### 可填写身份配置表（策略：\`${activePack}\`｜${scopeLabel}）`, ""];
+
+  const packRelPath = `packs/${activePack}/routing.json`;
+  const packStatusLines = Array.isArray(availablePacks) && availablePacks.length > 0
+    ? availablePacks.map((p) => {
+        const scopes = p.configured_scopes?.length ? p.configured_scopes.map((s) => (s === "global" ? "全局" : "项目")).join("+") : "";
+        const stateTag = p.configured ? `已配置（${scopes}）` : "未配置（不可被 orca-team 使用）";
+        const defaultTag = p.pack_id === configuredDefaultPack ? " [当前默认激活]" : "";
+        return `  - \`${p.pack_id}\`${p.title ? `（${p.title}）` : ""}：${stateTag}${defaultTag}`;
+      })
+    : [`  - \`${activePack}\`：${packConfigured ? "已配置" : "未配置"}`];
+
+  const reuseText = freshWorkerPerTask
+    ? `\`true\`（不复用，来源：${configSourceLabel(freshWorkerPerTaskSource)}；执行成员单次任务完工并释放写权后关闭/退役，下个任务新开窗口）`
+    : `\`false\`（默认复用，来源：${configSourceLabel(freshWorkerPerTaskSource)}；如创建 \`后端-01\` 后持续复用）`;
+  const reviewSummaries = roles
+    .filter((r) => r.default_review && Array.isArray(r.default_review.participants) && r.default_review.participants.length > 0)
+    .map((r) => `\`${r.role}\`：主审 \`${r.default_review.lead || r.default_review.participants[0]}\`，参与 ${r.default_review.participants.map((p) => `\`${p}\``).join(" + ")}`);
+
+  lines.push("**全部可配置项总览（最终写入前须由用户确认）：**");
+  lines.push(
+    `- **保存范围（默认全局）**：全局 \`~/.agents/orca-team/${packRelPath}\`（${sources.global ? "已存在" : "尚未初始化"}）` +
+    (showWorkspaceScope ? `；或当前项目 \`${workspaceRoot}/.agents/orca-team/${packRelPath}\`（${sources.workspace ? "已存在项目覆盖" : "无项目覆盖"}）` : "")
+  );
+  lines.push(`- **存储目录约定**：所有配置（\`config.json\`、\`packs/<策略>/routing.json\`）、运行态（\`runtime/\`）、会话台账（\`session/\`）与本机 \`host.json\` 仅存放在 \`.agents/orca-team/\` 内，不写入其他位置；手动删除该目录即可彻底清理配置与运行态并重新初始化。`);
+  lines.push(`- **各蜂群策略独立配置状态**（每套策略独立一份 \`packs/<策略>/routing.json\`；**只有已配置的策略才能被 \`orca-team\` 使用**）：`);
+  lines.push(...packStatusLines);
+  lines.push(`- **默认激活的蜂群策略（\`config.json\` 中的 \`active_pack\`）**：\`${configuredDefaultPack}\`（来源：${configSourceLabel(configuredDefaultPackSource)}；当前预览策略：\`${activePack}\`，来源：${configSourceLabel(activePackSource)}）`);
+  lines.push(`- **本策略执行 Agent 复用策略（\`fresh_worker_per_task\`）**：${reuseText}`);
+  lines.push(`- **本策略默认审查组合（\`default_review\`）**：${reviewSummaries.length ? reviewSummaries.join("；") : "未设置（可用 `--review-lead` / `--review-participant` 配置）"}`);
+  lines.push("");
 
   if (Array.isArray(installedAgents) && installedAgents.length > 0) {
     lines.push("**本机已装 Agent 与思考等级（`effort`）范围：**");
@@ -37,8 +104,8 @@ function renderSetupMarkdownForm({ installedAgents, roles, workspaceRoot, exampl
     lines.push("");
   }
 
-  lines.push("只填写要改的岗位。模型留空或填 `default` 表示沿用本机模型；指定思考等级时也要指定模型。载体可填 `chat`、`terminal`（或 `cli`），填 `auto` 则跟随 Orca。", "");
-  lines.push("| 身份 | 默认状态 | Agent | 模型 | 思考等级 | 载体（来源） | 默认技能 | 说明 |");
+  lines.push("只填写要改的项。模型留空或填 `default` 表示沿用本机模型；指定思考等级时也要指定模型。载体可填 `chat`、`terminal`（或 `cli`），填 `auto` 则跟随 Orca。", "");
+  lines.push("| 身份 | 默认状态 | Agent | 模型 | 思考等级 | 载体（来源） | 默认启用 Skill | 说明 |");
   lines.push("|---|---|---|---|---|---|---|---|");
 
   for (const r of roles) {
@@ -63,6 +130,12 @@ function renderSetupMarkdownForm({ installedAgents, roles, workspaceRoot, exampl
   }
 
   lines.push(
+    "",
+    "**最终确认项（请确认后再落盘）：**",
+    `1. 保存位置：**全局 \`~/.agents/orca-team/${packRelPath}\`（默认）**${showWorkspaceScope ? ` 还是 **当前项目 \`${workspaceRoot}/.agents/orca-team/${packRelPath}\`**` : ""}`,
+    "2. 本次要独立配置哪些蜂群策略（如 `default`、`mattpocock`，未配置的策略不能被 `orca-team` 使用）以及默认激活哪套策略（`active_pack`）",
+    "3. 本策略是否复用执行 Agent（`fresh_worker_per_task`：`false` 默认复用 / `true` 单任务新开）",
+    "4. 上表各岗位的 Agent 工具、模型、思考等级、载体、默认启用 Skill 与默认审查组合",
     "",
     "**快捷填写示例**（岗位：Agent / 模型 / 思考等级 / 可选载体）：",
     "```text",
@@ -166,16 +239,59 @@ export async function setupForm({
     });
   }
 
+  const configIndex = resolveConfiguredActivePack({ homeDir, workspaceRoot });
+  const inspectedList = inspectAllPacks({ homeDir, workspaceRoot, skillRoot, resolvedIndex: configIndex });
+  const inspectedById = new Map(inspectedList.map((p) => [p.pack_id, p]));
+  const availablePacks = listBuiltinPacks({ skillRoot }).map((meta) => {
+    const info = inspectedById.get(meta.pack_id);
+    return {
+      ...meta,
+      configured: Boolean(info?.configured),
+      configured_scopes: info?.configured_scopes || [],
+      global_routing_file: info?.global_routing_file || null,
+      workspace_routing_file: info?.workspace_routing_file || null,
+      fresh_worker_per_task: info?.fresh_worker_per_task ?? null
+    };
+  });
+  const globalDir = getGlobalConfigDir(homeDir);
+  const workspaceDir = workspaceRoot && !effective.workspace_is_home ? getProjectConfigDir(workspaceRoot) : null;
+  const storageDirs = {
+    global: globalDir,
+    workspace: workspaceDir,
+    global_pack_routing: getPackRoutingPath(globalDir, pack.pack_id),
+    workspace_pack_routing: workspaceDir ? getPackRoutingPath(workspaceDir, pack.pack_id) : null
+  };
   const markdownForm = renderSetupMarkdownForm({
     installedAgents,
     roles: roleRows,
-    workspaceRoot, exampleRole: pack.manifest.user_entry_roles[0]
+    workspaceRoot,
+    workspaceIsHome: Boolean(effective.workspace_is_home),
+    sources: effective.sources || { global: null, workspace: null },
+    activePack: pack.pack_id,
+    activePackSource: effective.active_pack_source || "default",
+    configuredDefaultPack: configIndex.active_pack || "default",
+    configuredDefaultPackSource: configIndex.source || "default",
+    packConfigured: Boolean(effective.pack_configured ?? effective.initialized),
+    availablePacks,
+    freshWorkerPerTask: Boolean(effective.fresh_worker_per_task),
+    freshWorkerPerTaskSource: effective.fresh_worker_per_task_source || "default",
+    exampleRole: pack.manifest.user_entry_roles[0]
   });
 
   return {
     scope: workspaceRoot ? "global+workspace" : "global_only",
+    default_write_scope: "global",
     workspace_root: workspaceRoot,
+    storage_dirs: storageDirs,
     active_pack: pack.pack_id,
+    active_pack_source: effective.active_pack_source || "default",
+    configured_default_pack: configIndex.active_pack || "default",
+    configured_default_pack_source: configIndex.source || "default",
+    pack_configured: Boolean(effective.pack_configured ?? effective.initialized),
+    configured_packs: effective.configured_packs || [],
+    available_packs: availablePacks,
+    fresh_worker_per_task: Boolean(effective.fresh_worker_per_task),
+    fresh_worker_per_task_source: effective.fresh_worker_per_task_source || "default",
     initialized: Boolean(effective.initialized),
     used_template_fallback: usedTemplateFallback,
     sources: effective.sources || { global: null, workspace: null },
@@ -183,7 +299,7 @@ export async function setupForm({
     installed_agents_error: installedAgentsError,
     roles: roleRows,
     markdown_form: markdownForm,
-    note: "model 为 null 表示沿用该 CLI 本机默认模型；指定 effort 必须同时指定 model。需要查询某一款 Agent 的可选模型时，再按需单次调用 orca-ide agent models --agent <id> --json。"
+    note: `每套蜂群策略独立保存到 packs/<pack>/routing.json，只有已配置的策略才能被 orca-team 使用。默认写入全局 ~/.agents/orca-team/packs/${pack.pack_id}/routing.json，落盘前须由用户最终确认保存范围与全部配置项。model 为 null 表示沿用该 CLI 本机默认模型；指定 effort 必须同时指定 model。需要查询某一款 Agent 的可选模型时，再按需单次调用 orca-ide agent models --agent <id> --json。`
   };
 }
 
@@ -198,8 +314,8 @@ export async function buildKickoffPlan({
   packSource = null,
   round = null
 } = {}) {
-  const form = await setupForm({ skillRoot, homeDir, workspaceRoot, orcaClient, packId });
-  const effective = loadEffectiveConfig({ homeDir, workspaceRoot, skillRoot, packId, allowUninitialized: true });
+  const effective = loadEffectiveConfig({ homeDir, workspaceRoot, skillRoot, packId, allowUninitialized: false });
+  const form = await setupForm({ skillRoot, homeDir, workspaceRoot, orcaClient, packId: effective.active_pack });
 
   const source = packSource || effective.active_pack_source;
   let orchestration = { id: effective.active_pack, source: "builtin", summary: "" };

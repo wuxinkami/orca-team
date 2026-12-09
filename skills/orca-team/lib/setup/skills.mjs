@@ -1,5 +1,5 @@
 import fs from "node:fs";
-import { withRoutingLock } from "./routing-file.mjs";
+import { readExistingPackRoutingRaw, withRoutingLock } from "./routing-file.mjs";
 import os from "node:os";
 import path from "node:path";
 import { OrcaTeamError } from "../core/errors.mjs";
@@ -66,14 +66,18 @@ function updateSkills({
   homeDir = os.homedir(),
   workspaceRoot = null,
   scope = "global",
+  skillRoot = undefined,
   role,
   addSkills = [],
   removeSkills = [],
   apply = false
-}, { file: targetFile }) {
+}, target) {
+  const { file: targetFile, packId: resolvedPackId } = target;
   const effective = loadEffectiveConfig({
     homeDir,
     workspaceRoot: scope === "workspace" ? workspaceRoot : null,
+    packId: resolvedPackId,
+    skillRoot,
     allowUninitialized: true
   });
   const canonicalRole = normalizeRoleKey(role, effective.pack);
@@ -86,12 +90,12 @@ function updateSkills({
     ])
   );
 
-  let existingRaw = { schema_version: 1, roles: {} };
-  if (fs.existsSync(targetFile)) {
-    existingRaw = JSON.parse(fs.readFileSync(targetFile, "utf8"));
-  }
+  const existingRaw = readExistingPackRoutingRaw(target, { homeDir, workspaceRoot, scope, skillRoot });
   const nextRaw = structuredClone(existingRaw);
-  nextRaw.schema_version = nextRaw.schema_version || 1;
+  nextRaw.schema_version = 2;
+  nextRaw.pack_id = resolvedPackId;
+  delete nextRaw.active_pack;
+  delete nextRaw.active_orchestration;
   nextRaw.roles = canonicalRoutingRoles(nextRaw.roles, effective.pack);
   nextRaw.roles[canonicalRole] = nextRaw.roles[canonicalRole] || {};
   nextRaw.roles[canonicalRole].default_skills = afterSkills;
@@ -102,6 +106,7 @@ function updateSkills({
 
   return {
     scope,
+    pack_id: resolvedPackId,
     target_file: targetFile,
     role: canonicalRole,
     before_skills: beforeSkills,

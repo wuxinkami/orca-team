@@ -1,12 +1,12 @@
 import fs from "node:fs";
-import { withRoutingLock } from "./routing-file.mjs";
+import { readExistingPackRoutingRaw, withRoutingLock } from "./routing-file.mjs";
 import os from "node:os";
 import path from "node:path";
 import { OrcaTeamError } from "../core/errors.mjs";
 import { assertInsideDir, canonicalRoutingRoles, loadEffectiveConfig, normalizeRoleKey, removeLegacyActivationDefaults, validateRoleAliases } from "../config/routing.mjs";
 import { normalizeSurface, validateLaunchPreferences } from "../orca/capabilities.mjs";
 import { SECRETARY_ALLOWED_SKILLS, validateSkillName } from "../protocol/skills.mjs";
-import { atomicWriteJson } from "../core/lock-store.mjs";
+import { atomicWriteJson, writeExclusiveFile } from "../core/lock-store.mjs";
 
 function normalizeOptionalOverride(val) {
   if (val === undefined) return { provided: false, value: undefined };
@@ -198,6 +198,8 @@ function updateRoles({
   homeDir = os.homedir(),
   workspaceRoot = null,
   scope = "global",
+  packId = null,
+  skillRoot = undefined,
   role = null,
   candidateId = undefined,
   agent = undefined,
@@ -215,19 +217,22 @@ function updateRoles({
   batchRoles = null,
   freshWorkerPerTask = undefined,
   apply = false
-}, { dir: targetDir, file: targetFile }) {
+}, target) {
+  const { dir: targetDir, file: targetFile, configFile, packId: resolvedPackId } = target;
   const effective = loadEffectiveConfig({
     homeDir,
     workspaceRoot: scope === "workspace" ? workspaceRoot : null,
+    packId: resolvedPackId,
+    skillRoot,
     allowUninitialized: true
   });
 
-  let existingRaw = { schema_version: 1, roles: {} };
-  if (fs.existsSync(targetFile)) {
-    existingRaw = JSON.parse(fs.readFileSync(targetFile, "utf8"));
-  }
+  const existingRaw = readExistingPackRoutingRaw(target, { homeDir, workspaceRoot, scope, skillRoot });
   const nextRaw = structuredClone(existingRaw);
-  nextRaw.schema_version = nextRaw.schema_version || 1;
+  nextRaw.schema_version = 2;
+  nextRaw.pack_id = resolvedPackId;
+  delete nextRaw.active_pack;
+  delete nextRaw.active_orchestration;
   nextRaw.roles = canonicalRoutingRoles(nextRaw.roles, effective.pack);
 
   const patches = [];
@@ -263,7 +268,6 @@ function updateRoles({
 
   if (patches.some(patch => patch.default_active !== undefined)) {
     removeLegacyActivationDefaults(nextRaw, scope);
-    if (scope === "global") nextRaw.active_pack = effective.active_pack;
   }
   const changes = [];
   for (const patch of patches) {
@@ -282,10 +286,18 @@ function updateRoles({
       assertInsideDir(workspaceRoot, targetFile, "ERR_PROJECT_SECURITY_VIOLATION");
     }
     atomicWriteJson(targetFile, nextRaw);
+    if (scope === "global" && Object.keys(nextRaw.roles || {}).length > 0 && !fs.existsSync(configFile)) {
+      try {
+        writeExclusiveFile(configFile, JSON.stringify({ schema_version: 2, active_pack: resolvedPackId }, null, 2) + "\n");
+      } catch (err) {
+        if (err.code !== "ERR_ALREADY_EXISTS") throw err;
+      }
+    }
   }
 
   return {
     scope,
+    pack_id: resolvedPackId,
     target_file: targetFile,
     applied: Boolean(apply),
     changes

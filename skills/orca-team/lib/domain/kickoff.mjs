@@ -427,6 +427,14 @@ export function assertKickoffApprovedForLaunch({
   const canonicalRole = pack?.manifest?.role_aliases ? normalizeRoleKey(role, pack) : normalizeRoleKey(role);
   if (canonicalRole === "secretary") return { approved: true };
 
+  if (effective && effective.pack_configured === false) {
+    throw new OrcaTeamError(
+      "ERR_PACK_NOT_CONFIGURED",
+      `Pack "${pack.pack_id}" is not configured (missing configured packs/${pack.pack_id}/routing.json). Only configured packs may be used by orca-team.`,
+      { packId: pack.pack_id, role: canonicalRole }
+    );
+  }
+
   const conf = getPackKickoffConfirmation(roster, pack.pack_id);
   const secTenure = roster?.secretary?.tenure_id || null;
   if (!conf || (secTenure && conf.tenure_id !== secTenure) || conf.pack_id !== pack.pack_id) {

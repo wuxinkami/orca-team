@@ -79,7 +79,7 @@ export async function rosterCommand({ sub, flags, multi = {}, homeDir, context }
         caller: ctx.caller
       });
     } else if (sub === "kickoff-confirm") {
-      const effective = workspaceConfig(ctx, homeDir, flags.pack, { allowUninitialized: true });
+      const effective = workspaceConfig(ctx, homeDir, flags.pack, { allowUninitialized: false });
       const scheduleInput = parseScheduleInput({
         scheduleJson: flags["schedule-json"] || null,
         fromJsonPath: flags["from-json"] || null
@@ -140,21 +140,36 @@ export async function rosterCommand({ sub, flags, multi = {}, homeDir, context }
                   };
                 }
               }
-              const target = routingTarget({ homeDir, workspaceRoot: ctx.workspace.workspaceRoot, scope: saveScope });
+              const target = routingTarget({
+                homeDir,
+                workspaceRoot: ctx.workspace.workspaceRoot,
+                scope: saveScope,
+                packId: effective.pack.pack_id,
+                skillRoot: SKILL_ROOT
+              });
               const hadFileBefore = fs.existsSync(target.file);
               const priorBytes = hadFileBefore ? fs.readFileSync(target.file) : null;
               setupSetRole({
                 homeDir,
                 workspaceRoot: ctx.workspace.workspaceRoot,
                 scope: saveScope,
+                packId: effective.pack.pack_id,
+                skillRoot: SKILL_ROOT,
                 batchRoles,
                 freshWorkerPerTask: policyPatch,
                 apply: true
               });
               return {
-                postSaveEffective: workspaceConfig(ctx, homeDir, flags.pack, { allowUninitialized: true }),
+                postSaveEffective: workspaceConfig(ctx, homeDir, effective.pack.pack_id, { allowUninitialized: false }),
                 rollback: () => {
-                  withRoutingLock({ homeDir, workspaceRoot: ctx.workspace.workspaceRoot, scope: saveScope, apply: true }, ({ file }) => {
+                  withRoutingLock({
+                    homeDir,
+                    workspaceRoot: ctx.workspace.workspaceRoot,
+                    scope: saveScope,
+                    packId: effective.pack.pack_id,
+                    skillRoot: SKILL_ROOT,
+                    apply: true
+                  }, ({ file }) => {
                     if (hadFileBefore) {
                       const tmp = `${file}.rollback.${process.pid}.${crypto.randomBytes(4).toString("hex")}`;
                       fs.writeFileSync(tmp, priorBytes);

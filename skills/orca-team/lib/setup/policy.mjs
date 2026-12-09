@@ -1,9 +1,8 @@
-import fs from "node:fs";
 import os from "node:os";
 import { OrcaTeamError } from "../core/errors.mjs";
 import { atomicWriteJson } from "../core/lock-store.mjs";
 import { loadEffectiveConfig } from "../config/routing.mjs";
-import { withRoutingLock } from "./routing-file.mjs";
+import { readExistingPackRoutingRaw, withRoutingLock } from "./routing-file.mjs";
 
 function parseTriStateBoolean(value) {
   if (value === undefined) return { provided: false, value: undefined };
@@ -27,9 +26,11 @@ function updatePolicy({
   homeDir = os.homedir(),
   workspaceRoot = null,
   scope = "global",
+  skillRoot = undefined,
   freshWorkerPerTask,
   apply = false
-}, { file: targetFile }) {
+}, target) {
+  const { file: targetFile, packId: resolvedPackId } = target;
   const parsed = parseTriStateBoolean(freshWorkerPerTask);
   if (!parsed.provided) {
     throw new OrcaTeamError("ERR_MISSING_ARG", "setup set-policy requires --fresh-worker-per-task <true|false|inherit>.");
@@ -37,15 +38,17 @@ function updatePolicy({
   const beforeEff = loadEffectiveConfig({
     homeDir,
     workspaceRoot: scope === "workspace" ? workspaceRoot : null,
+    packId: resolvedPackId,
+    skillRoot,
     allowUninitialized: true
   });
 
-  let existingRaw = { schema_version: 1, roles: {} };
-  if (fs.existsSync(targetFile)) {
-    existingRaw = JSON.parse(fs.readFileSync(targetFile, "utf8"));
-  }
+  const existingRaw = readExistingPackRoutingRaw(target, { homeDir, workspaceRoot, scope, skillRoot });
   const nextRaw = structuredClone(existingRaw);
-  nextRaw.schema_version = nextRaw.schema_version || 1;
+  nextRaw.schema_version = 2;
+  nextRaw.pack_id = resolvedPackId;
+  delete nextRaw.active_pack;
+  delete nextRaw.active_orchestration;
   nextRaw.roles = nextRaw.roles || {};
 
   if (parsed.value === null) {
@@ -62,11 +65,12 @@ function updatePolicy({
     parsed.value !== null
       ? parsed.value
       : scope === "workspace"
-        ? loadEffectiveConfig({ homeDir, workspaceRoot: null, allowUninitialized: true }).fresh_worker_per_task
+        ? loadEffectiveConfig({ homeDir, workspaceRoot: null, packId: resolvedPackId, skillRoot, allowUninitialized: true }).fresh_worker_per_task
         : false;
 
   return {
     scope,
+    pack_id: resolvedPackId,
     target_file: targetFile,
     applied: Boolean(apply),
     before_fresh_worker_per_task: beforeEff.fresh_worker_per_task,

@@ -7,9 +7,25 @@ import { SKILL_ROOT, getClient, resolveContext } from "./context.mjs";
 export async function setupCommand({ sub, flags, multi, homeDir, positionals, context }) {
   let result;
   if (sub === "pack") {
+    const action = positionals[2];
     if (flags.global && flags.workspace?.trim()) throw new OrcaTeamError("ERR_INVALID_SCOPE", "Use --global or --workspace, not both.");
-    const options = { homeDir, workspaceRoot: flags.workspace, skillRoot: SKILL_ROOT };
-    return positionals[2] === "list" ? setupPackList(options) : setupPackUse({ ...options, packId: positionals[3] });
+    if (action === "list") {
+      return setupPackList({ homeDir, workspaceRoot: flags.workspace, skillRoot: SKILL_ROOT });
+    }
+    if (flags.scope !== undefined && flags.scope !== "global" && flags.scope !== "workspace") {
+      throw new OrcaTeamError("ERR_INVALID_SCOPE", "Use --scope global or --scope workspace.");
+    }
+    if (flags.scope === "global" && flags.workspace?.trim()) {
+      throw new OrcaTeamError("ERR_INVALID_SCOPE", "Use --scope global without --workspace, or use --scope workspace --workspace <dir>.");
+    }
+    if (flags.scope === "workspace" && flags.global) {
+      throw new OrcaTeamError("ERR_INVALID_SCOPE", "Use --global or --scope workspace, not both.");
+    }
+    if (flags.scope === "workspace" && !flags.workspace?.trim()) {
+      throw new OrcaTeamError("ERR_MISSING_ARG", "--scope workspace requires --workspace <dir>.");
+    }
+    const workspaceRoot = flags.scope === "global" || flags.global ? null : (flags.workspace ?? null);
+    return setupPackUse({ homeDir, workspaceRoot, skillRoot: SKILL_ROOT, packId: positionals[3] });
   }
   if (sub === "doctor") {
     let orcaClient = null;
@@ -21,6 +37,7 @@ export async function setupCommand({ sub, flags, multi, homeDir, positionals, co
       homeDir,
       workspaceRoot: flags.workspace || null,
       scope: flags.scope || "global",
+      packId: flags.pack || null,
       apply: Boolean(flags.apply)
     });
   } else if (sub === "form") {
@@ -60,6 +77,8 @@ export async function setupCommand({ sub, flags, multi, homeDir, positionals, co
       homeDir,
       workspaceRoot: flags.workspace || null,
       scope: flags.scope || "global",
+      packId: flags.pack || null,
+      skillRoot: SKILL_ROOT,
       role: flags.role || null,
       candidateId: flags.candidate,
       agent: flags.agent,
@@ -81,6 +100,8 @@ export async function setupCommand({ sub, flags, multi, homeDir, positionals, co
       homeDir,
       workspaceRoot: flags.workspace || null,
       scope: flags.scope || "global",
+      packId: flags.pack || null,
+      skillRoot: SKILL_ROOT,
       role: flags.role,
       addSkills: multi.add || [],
       removeSkills: multi.remove || [],
@@ -91,6 +112,8 @@ export async function setupCommand({ sub, flags, multi, homeDir, positionals, co
       homeDir,
       workspaceRoot: flags.workspace || null,
       scope: flags.scope || "global",
+      packId: flags.pack || null,
+      skillRoot: SKILL_ROOT,
       freshWorkerPerTask: flags["fresh-worker-per-task"],
       apply: Boolean(flags.apply)
     });

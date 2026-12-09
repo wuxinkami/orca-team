@@ -15,17 +15,13 @@ export async function secretaryCommand({ sub, flags, multi, homeDir, context }) 
       forward: hasTask ? readBody(flags, { textKey: "forward-text", fileKey: "forward-file" }) : undefined });
   }
   if (sub === "bind") {
-    let orch = null;
-    const eff = workspaceConfig(ctx, homeDir, flags.pack, { allowUninitialized: true });
-    if (eff.initialized || flags.pack !== undefined) {
-      // Never swallow disabled/missing orchestration errors once configuration is initialized!
-      orch = resolveActiveOrchestration({
-        homeDir,
-        workspaceRoot: ctx.workspace.workspaceRoot,
-        id: eff.active_orchestration || "default",
-        disabledOrchestrations: eff.disabled_orchestrations || []
-      });
-    }
+    const eff = workspaceConfig(ctx, homeDir, flags.pack, { allowUninitialized: false });
+    const orch = resolveActiveOrchestration({
+      homeDir,
+      workspaceRoot: ctx.workspace.workspaceRoot,
+      id: eff.active_orchestration || eff.active_pack || "default",
+      disabledOrchestrations: eff.disabled_orchestrations || []
+    });
     result = secretaryBind({ runtimeDir: ctx.runtimeDir, workspace: ctx.workspace, caller: ctx.caller, orchestration: orch,
       packId: eff.active_pack, packSource: ["round", "cli"].includes(eff.active_pack_source) ? "round" : "config",
       title: flags.title || null, homeDir });

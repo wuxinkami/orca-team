@@ -399,7 +399,7 @@ test("configured chat and CLI launches override host preferences; omitted and au
   run(["setup", "set-role", "--scope=workspace", "--role=backend", "--candidate=claude", "--agent=claude",
     "--surface=chat", "--set-default", "--apply"]);
   run(["setup", "set-role", "--scope=workspace", "--role=frontend", "--candidate=codex", "--surface=cli", "--apply"]);
-  const file = path.join(wsDir, ".agents", "orca-team", "routing.json");
+  const file = path.join(wsDir, ".agents", "orca-team", "packs", "default", "routing.json");
   const before = fs.readFileSync(file, "utf8");
   const form = run(["setup", "form", "--pack=mattpocock"]);
   assert.equal(form.active_pack, "mattpocock");
@@ -438,9 +438,10 @@ test("configured chat and CLI launches override host preferences; omitted and au
 test("a round records its members and surfaces in the temporary home without changing routing or earlier history", t => {
   const { wsDir, secEnv, homeDir } = createFixture(t);
   const run = args => runCli([...args, "--workspace", wsDir, "--json"], secEnv).result;
-  run(["setup", "set-role", "--scope=workspace", "--role=grill", "--candidate=codex",
+  run(["setup", "init", "--scope=workspace", "--pack=mattpocock", "--apply"]);
+  run(["setup", "set-role", "--scope=workspace", "--pack=mattpocock", "--role=grill", "--candidate=codex",
     "--model=gpt-6.2-astra", "--effort=high", "--surface=chat", "--apply"]);
-  const file = path.join(wsDir, ".agents", "orca-team", "routing.json");
+  const file = path.join(wsDir, ".agents", "orca-team", "packs", "mattpocock", "routing.json");
   const routing = fs.readFileSync(file, "utf8");
   run(["secretary", "bind", "--title=准备轮"]);
   run(["roster", "kickoff-confirm", "--phase=all"]);
@@ -485,7 +486,7 @@ test("a round records its members and surfaces in the temporary home without cha
 
 test("a PM dispatches a writer, the successor verifies native handoff mail, and the PM releases the completed claim", t => {
   const { root, homeDir, wsDir, secEnv, binPath, statePath, logPath } = createFixture(t);
-  const wsRoutingPath = path.join(wsDir, ".agents", "orca-team", "routing.json");
+  const wsRoutingPath = path.join(wsDir, ".agents", "orca-team", "packs", "default", "routing.json");
   const wsRouting = JSON.parse(fs.readFileSync(wsRoutingPath, "utf8"));
   wsRouting.roles.backend.candidates["agy"] = { enabled: true, agent: "antigravity", model: "gemini-4-neon-xhigh", surface: "terminal" };
   fs.writeFileSync(wsRoutingPath, JSON.stringify(wsRouting, null, 2));
@@ -735,6 +736,7 @@ test("a PM dispatches a writer, the successor verifies native handoff mail, and 
   assert.equal(transfer.new_claim.recipient_orca_session_id, "sess_gen2_first");
 
   // A pack switch does not change the frozen orchestration of an existing assignment.
+  runCli(["setup", "init", "--scope", "workspace", "--workspace", wsDir, "--pack", "mattpocock", "--apply"], secEnv);
   const switched = runCli(["setup", "pack", "use", "mattpocock", "--workspace", wsDir], secEnv);
   assert.equal(switched.result.active_pack, "mattpocock");
 
@@ -926,6 +928,7 @@ test("one secretary command opens two standby PMs and reports the count when onl
 
 test("secretary open launches a standby grill and forwards the user's original text in a separate native message", t => {
   const { wsDir, secEnv, binPath, logPath } = createFixture(t);
+  runCli(["setup", "init", "--scope", "workspace", "--workspace", wsDir, "--pack", "mattpocock", "--apply"], secEnv);
   runCli(["setup", "pack", "use", "mattpocock", "--workspace", wsDir], secEnv);
   runCli(["secretary", "bind", "--workspace", wsDir], secEnv);
   runCli(["roster", "kickoff-confirm", "--workspace", wsDir, "--phase=design"], secEnv);
@@ -957,6 +960,7 @@ test("roster finds the same merger seat by both names after a pack switch withou
   run(["secretary", "bind"]);
   run(["roster", "kickoff-confirm", "--phase=all"]);
   const seat = run(["member", "spawn", "--role", "merge"]).seat;
+  run(["setup", "init", "--scope=workspace", "--pack=mattpocock", "--apply"]);
   run(["setup", "pack", "use", "mattpocock"]);
   for (const alias of ["merger", "merge"]) {
     const found = run(["roster", "list", "--role", alias]);
@@ -981,6 +985,7 @@ test("ordinary and sealed mail resolve a third pack's alias, and exact addresses
   const run = args => JSON.parse(execFileSync(process.execPath, [script, ...args, "--workspace", wsDir, "--json"],
     { encoding: "utf8", stdio: "pipe", env: { ...childEnv, ...secEnv } })).result;
   const send = (target, ...options) => run(["mail", "quick-send", "--to", target, "--subject=Review", "--body=Read the brief", ...options]);
+  run(["setup", "init", "--scope=workspace", "--pack=editing", "--apply"]);
   run(["secretary", "bind", "--pack=editing"]);
   run(["roster", "kickoff-confirm", "--pack=editing", "--phase=all"]);
   const { member } = run(["member", "spawn", "--role=backend"]);
@@ -999,7 +1004,7 @@ test("ordinary and sealed mail resolve a third pack's alias, and exact addresses
   run(["setup", "pack", "use", "editing"]);
   run(["round", "start"]);
   assert.equal(send("scribe").to, member.address);
-  fs.writeFileSync(path.join(wsDir, ".agents", "orca-team", "routing.json"), "{");
+  fs.writeFileSync(path.join(wsDir, ".agents", "orca-team", "config.json"), "{");
   for (const target of [member.member_id, member.seat_id, member.address]) assert.equal(send(target).to, member.address);
   assert.equal(send(member.address, "--pack=removed").to, member.address);
   assert.throws(() => send("scribe", "--pack=removed"), err => JSON.parse(err.stderr).error.code === "ERR_UNKNOWN_PACK");
@@ -1011,8 +1016,9 @@ test("mattpocock CLI moves from lead-grill design work to single-PM implementati
   const { root, wsDir, secEnv, binPath, logPath } = createFixture(t);
   const run = (args, env = secEnv) => runCli([...args, "--workspace", wsDir, "--json"], env).result;
   const rejects = (args, env, code) => expectCliError([...args, "--workspace", wsDir, "--json"], env, code);
+  run(["setup", "init", "--scope", "workspace", "--pack", "mattpocock", "--apply"]);
   assert.equal(run(["setup", "pack", "use", "mattpocock"]).active_pack, "mattpocock");
-  run(["setup", "set-role", "--scope", "workspace", "--role", "grill", "--candidate", "second", "--agent", "claude", "--apply"]);
+  run(["setup", "set-role", "--scope", "workspace", "--pack", "mattpocock", "--role", "grill", "--candidate", "second", "--agent", "claude", "--apply"]);
   const { workspace_key: key } = run(["secretary", "bind"]);
   run(["roster", "kickoff-confirm", "--phase=design"]);
   const task = "task_delivery";

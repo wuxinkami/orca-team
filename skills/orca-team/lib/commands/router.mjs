@@ -23,11 +23,11 @@ const handlers = { setup: setupCommand, secretary: secretaryCommand, roster: ros
 const packetOptions = "kind action packet-id task seat round from-role to-role to-member to-gen to-address pack orchestration-id active-skills-mode skill write-claim-id write-scope require-ack in-reply-to-packet handoff-id phase body body-file continues-packet";
 const common = "help json workspace repo-id worktree main-worktree";
 const commands = {
-  "setup doctor": "", "setup init": "scope apply", "setup form": "role markdown pack",
-  "setup set-role": "scope role candidate agent model effort surface enabled default-active set-default remove-candidate review-lead review-participant clear-review dual-review-lead dual-review-participant clear-dual-review from-json apply",
-  "setup set-policy": "scope fresh-worker-per-task apply",
-  "setup bind-skill": "scope role add remove apply", "setup link": "target apply",
-  "setup pack list": "global", "setup pack use": "global",
+  "setup doctor": "", "setup init": "scope pack apply", "setup form": "role markdown pack",
+  "setup set-role": "scope pack role candidate agent model effort surface enabled default-active set-default remove-candidate review-lead review-participant clear-review dual-review-lead dual-review-participant clear-dual-review from-json apply",
+  "setup set-policy": "scope pack fresh-worker-per-task apply",
+  "setup bind-skill": "scope pack role add remove apply", "setup link": "target apply",
+  "setup pack list": "global", "setup pack use": "global scope",
   "round start": "pack title", "round list": "",
   "secretary bind": "pack title", "secretary takeover": "approval-ref", "secretary transfer": "to-address handoff-id approval-ref",
   "secretary open": "role candidate count lead task forward-text forward-file pack surface",

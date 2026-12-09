@@ -26,9 +26,9 @@ node "$team_cli" secretary open --workspace "$workspace" --role "$role" --json
 
 ## 调度模式与成员开工
 
-用 `setup pack list` 查看从 [orchestrations/](orchestrations/) 发现的模式。秘书用 `round start --pack <id>` 选本轮模式；支持 `--pack <id>` 的命令也可只覆盖一次。多个模式可在同一工作区共存，两种选法都不改 `routing.json`。
+用 `setup pack list` 查看从 [orchestrations/](orchestrations/) 发现的模式及各策略独立配置状态。**每套蜂群策略各自独立保存 `packs/<pack>/routing.json`，只有已配置过的策略才能被 `orca-team` 使用**（未配置策略会直接报 `ERR_PACK_NOT_CONFIGURED`，须先运行 `orca-team-setup` 配置）。秘书用 `round start --pack <id>` 选本轮模式；支持 `--pack <id>` 的命令也可只覆盖一次。多个模式可在同一工作区共存，两种选法都不改 `config.json` 或 `packs/<pack>/routing.json`。
 成员收到任务或换代核验邮件后，按邮件头由代码给出的路径自读 `orchestrations/<pack>/orchestration.md`、`roles/<role>.md` 与激活技能。核验不授写权。
-开窗载体取自已确认的调度表（默认沿用 `routing.json`），未指定或 `auto` 时跟随 Orca 对该 Agent 的聊天或终端设置。`orca-team.mjs` 自动把本次已确认调度模型和成员历史写入 `~/.agents/orca-team/session/`，秘书不用手改 Markdown。
+开窗载体取自已确认的调度表（默认沿用该策略独立的 `packs/<pack>/routing.json`），未指定或 `auto` 时跟随 Orca 对该 Agent 的聊天或终端设置。`orca-team.mjs` 自动把本次已确认调度模型和成员历史写入 `~/.agents/orca-team/session/`，秘书不用手改 Markdown。所有配置与运行态均仅存于全局 `~/.agents/orca-team/`（及可选项目覆盖 `<workspace>/.agents/orca-team/`），不写入其他目录，手动删除即可彻底清理并重新初始化。
 
 ## 命令速查
 

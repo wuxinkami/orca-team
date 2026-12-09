@@ -24,9 +24,9 @@ export function callerSeatPackId(ctx) {
 export async function roundCommand({ sub, flags, homeDir, context }) {
   const ctx = context ?? await resolveContext(flags, { homeDir, requireCaller: sub !== "list" });
   if (sub === "list") return listRounds({ runtimeDir: ctx.runtimeDir });
-  // A new round without --pack follows routing.json, not the previous round's explicit choice.
+  // A new round without --pack follows configured active_pack, and ONLY configured packs may be used.
   const { pack, disabled_orchestrations } = loadEffectiveConfig({
-    homeDir, workspaceRoot: ctx.workspace.workspaceRoot, packId: flags.pack, allowUninitialized: true
+    homeDir, workspaceRoot: ctx.workspace.workspaceRoot, packId: flags.pack, allowUninitialized: false
   });
   if (disabled_orchestrations.includes(pack.pack_id)) {
     throw new OrcaTeamError("ERR_ORCHESTRATION_DISABLED", `The selected pack "${pack.pack_id}" is disabled.`);

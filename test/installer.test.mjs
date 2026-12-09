@@ -246,15 +246,18 @@ test("doctor, init (preview & apply), help, version, and Windows home resolution
   // Non-TTY without command prints help.
   assert.match(runCli([]).stdout, /用法：/);
 
-  // Init preview does not write, --apply writes routing.json, repeated --apply preserves existing.
+  // Init preview does not write, --apply writes packs/default/routing.json + config.json, repeated --apply preserves existing.
   const preview = runCli(["init", "--global"]);
   assert.match(preview.stdout, /预览模式/);
-  const globalRouting = path.join(profile, ".agents", "orca-team", "routing.json");
+  const globalRouting = path.join(profile, ".agents", "orca-team", "packs", "default", "routing.json");
+  const globalConfig = path.join(profile, ".agents", "orca-team", "config.json");
   assert.ok(!fs.existsSync(globalRouting));
+  assert.ok(!fs.existsSync(globalConfig));
 
   const applied = runCli(["init", "--global", "--apply"]);
   assert.match(applied.stdout, /已生成路由配置/);
   assert.ok(fs.existsSync(globalRouting));
+  assert.ok(fs.existsSync(globalConfig));
 
   const preserved = runCli(["init", "--global", "--apply"]);
   assert.match(preserved.stdout, /保留已有路由配置/);

@@ -1,5 +1,5 @@
 import os from "node:os";
-import { loadHostConfig, loadEffectiveConfig } from "../config/routing.mjs";
+import { inspectAllPacks, loadEffectiveConfig, loadHostConfig } from "../config/routing.mjs";
 import { discoverOrchestrations } from "../config/documents.mjs";
 import { AGENT_CAPABILITIES } from "../orca/capabilities.mjs";
 import { resolveOrcaCli } from "../orca/client.mjs";
@@ -97,6 +97,21 @@ export async function setupDoctor({
 
   const skillCandidates = scanLocalSkillCandidates(homeDir, workspaceRoot, env);
 
+  let packStatuses = [];
+  try {
+    packStatuses = inspectAllPacks({ homeDir, workspaceRoot }).map((p) => ({
+      pack_id: p.pack_id,
+      configured: Boolean(p.configured),
+      configured_scopes: p.configured_scopes || [],
+      global_routing_file: p.global_routing_file || null,
+      workspace_routing_file: p.workspace_routing_file || null,
+      fresh_worker_per_task: p.fresh_worker_per_task ?? null,
+      ...(p.error ? { error: p.error } : {})
+    }));
+  } catch {
+    packStatuses = [];
+  }
+
   return {
     scope: workspaceRoot ? "global+workspace" : "global_only",
     workspace_root: workspaceRoot,
@@ -107,7 +122,11 @@ export async function setupDoctor({
     installed_agents_error: installedAgentsError,
     config: {
       initialized: Boolean(configView.initialized),
+      pack_configured: Boolean(configView.pack_configured ?? configView.initialized),
+      configured_packs: packStatuses.filter((p) => p.configured).map((p) => p.pack_id),
+      packs: packStatuses,
       sources: configView.sources || { global: null, workspace: null },
+      active_pack: configView.active_pack || configView.active_orchestration || "default",
       active_orchestration: configView.active_orchestration || "default",
       disabled_orchestrations: configView.disabled_orchestrations || [],
       roles: roleHealth,
