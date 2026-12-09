@@ -11,6 +11,35 @@ description: 配置本机的 Orca 团队技能。用于检查 CLI 与已装 Agen
 
 ## 配置流程（未获最终确认前不落盘）
 
+支持**两种交互方式**：优先使用**临时可视化配置页（推荐，方便多策略切换与一键增删副角色）**，也支持纯对话表格确认。**无论哪种方式，最终正式写入 `.agents/orca-team/` 均须经 Agent 检验并获用户确认后执行。**
+
+### 方式 A：临时本地可视化配置页（推荐）
+
+1. **启动临时配置页（优先在 Orca 内置浏览器打开）**
+   ```bash
+   node "$team_cli" setup ui --workspace "$workspace" --json
+   ```
+   - 该命令启动一个仅监听 `127.0.0.1` 的临时 Node 页面（带一次性 token 与自动超时关闭），优先调用 `orca tab create` 在 Orca 内置浏览器打开，非 Orca 环境自动回退系统浏览器并输出本机 URL。
+   - 向用户发回配置页链接并提示：在页面中可选择**全局（默认）或当前项目**、勾选要独立配置的蜂群策略（`default`、`mattpocock` 等）、切换默认激活策略、开关 `fresh_worker_per_task`、点「+ 添加副角色」为 `grill` / `pm` / `reviewer` 增删副角色、按需点「查模型」拉取本机真实模型。**改完点击「暂存草稿并关闭服务」**后回到本会话回复（网页绝不直接修改正式 `routing.json`，点击后临时 Node 端口立即自动关闭）。
+
+2. **用户回到会话回复后，读取并检验草稿**
+   ```bash
+   node "$team_cli" setup ui-draft --workspace "$workspace" --draft "$draft_file" --json
+   ```
+   - 草稿保存在 `~/.agents/orca-team/.setup-drafts/draft_*.json`（仍严格位于 `.agents/orca-team/` 内）。
+   - 仔细核查 `errors`、`warnings` 和 `draft` 中的每个字段（如用户手写拼错 Agent 名为 `codez`、填写了本机未装 Agent、无模型却选了思考等级、技能名拼错、或 `active_pack` 未包含在已配置策略内）。
+   - 若有错误或可疑项：向用户指出问题并确认修改方案（或用 `setup ui --workspace "$workspace" --draft "$draft_file" --json` 重新载入草稿让用户修改），**绝不直接强行写入错误配置**。
+
+3. **检验无误后，由 Agent 按确认范围正式落盘并清理草稿**
+   - 按用户草稿确认的 `scope`（全局统一 `--scope global` / `--global`；当前项目统一 `--scope workspace --workspace "$workspace"`），逐套策略执行正式 `setup init`、`setup set-policy`、`setup set-role`、`setup bind-skill` 与 `setup pack use` 写入 `.agents/orca-team/`。
+   - 正式落盘成功后，关闭可能残留的临时进程并清理草稿文件：
+     ```bash
+     node "$team_cli" setup ui-stop --draft "$draft_file" --clean-draft --json
+     ```
+   - 最后对已配置策略运行 `setup form --workspace "$workspace" --pack "$pack" --markdown` 回显落盘后的完整 8 列配置表。
+
+### 方式 B：纯对话表格配置
+
 1. **探查现状并生成各策略的全量配置表（只读）**
    运行以下只读命令收集环境、各蜂群策略配置状态与岗位表（需要查询某款 Agent 的可选模型时，再按需调用 `orca-ide agent models --agent <id> --json`）：
    ```bash

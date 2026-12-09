@@ -246,6 +246,25 @@ if (cmd === "orchestration" && sub === "check") {
   }));
   process.exit(0);
 }
+if (cmd === "agent" && sub === "models") {
+  const ag = argVal("--agent") || "codex";
+  const catalog = {
+    codex: [{ id: "gpt-6.2-astra" }, { id: "gpt-6.1-sol" }],
+    claude: [{ id: "deepseek-v4.1-flash" }],
+    antigravity: [{ id: "gemini-4-neon-xhigh" }]
+  };
+  console.log(JSON.stringify({ ok: true, result: { agent: ag, models: catalog[ag] || [] } }));
+  process.exit(0);
+}
+if (cmd === "tab" && sub === "create") {
+  const url = argVal("--url") || "";
+  state.tabs = state.tabs || [];
+  const pageId = "page_" + (state.tabs.length + 1);
+  state.tabs.push({ browserPageId: pageId, url, focus: args.includes("--focus") });
+  save();
+  console.log(JSON.stringify({ ok: true, result: { browserPageId: pageId, url } }));
+  process.exit(0);
+}
 if (cmd === "orchestration" && sub === "inbox") {
   const explicitTerm = argVal("--terminal");
   const rows = explicitTerm ? state.messages.filter((m) => m.to_handle === explicitTerm) : state.messages;

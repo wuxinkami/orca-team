@@ -1975,20 +1975,24 @@ test("setup form lists all configurable items (default global scope, per-pack in
   assert.match(md, /本策略默认审查组合（`default_review`）/);
   assert.match(md, /\| 身份 \| 默认状态 \| Agent \| 模型 \| 思考等级 \| 载体（来源） \| 默认启用 Skill \| 说明 \|/);
   assert.match(md, /\| `pm\(主\)` \| 默认激活 \|.*最少1主0副，可以多副，主角色接管副角色统一汇总报告 \|/);
-  assert.match(md, /\| `reviewer\(主\)` \| 按需动态启用 \| `antigravity` \|.*最少1主0副，可以多副，主角色接管副角色统一汇总报告 \|/);
-  assert.match(md, /\| `reviewer\(副\)` \| 按需动态启用 \| `codex` \|.*副角色/);
-  assert.ok(md.indexOf("| `reviewer(主)` |") < md.indexOf("| `reviewer(副)` |"), "reviewer(主) must appear before reviewer(副)");
+  assert.match(md, /\| `reviewer\(主\)` \| 按需动态启用 \| `codex` \|.*最少1主0副，可以多副，主角色接管副角色统一汇总报告 \|/);
+  assert.doesNotMatch(md, /\| `reviewer\(副\)` \|/, "default template reviewer starts as 1 primary 0 deputy");
   assert.doesNotMatch(md, /reviewer\s*\(`?(?:codex|agy)`?\)/, "candidate IDs must not appear in identity column");
   assert.match(md, /\| `backend` \| 按需动态启用 \|.*\| tdd \| 后端开发：/);
   assert.match(md, /\| `searcher` \| 已禁用 \|.*\| 只读调研：/);
   assert.match(md, /最终确认项/);
 
-  // Adding a deputy PM shows pm(主) + pm(副) cleanly without candidate IDs, in BOTH setup form AND kickoff-plan!
+  // Adding a deputy PM and a deputy reviewer shows (主) before (副) cleanly without candidate IDs, in BOTH setup form AND kickoff-plan!
   runCli(["setup", "set-role", "--scope", "global", "--pack", "default", "--role", "pm", "--candidate", "co_claude", "--agent", "claude", "--apply"], baseEnv);
+  runCli(["setup", "set-role", "--scope", "global", "--pack", "default", "--role", "reviewer", "--candidate", "agy", "--agent", "antigravity", "--review-lead", "agy", "--review-participant", "agy", "--review-participant", "codex", "--apply"], baseEnv);
   const pmDeputyMd = runCli(["setup", "form", "--workspace", wsDir, "--pack", "default"], baseEnv).result.markdown_form;
   assert.match(pmDeputyMd, /\| `pm\(主\)` \| 默认激活 \| `codex` \|.*最少1主0副，可以多副，主角色接管副角色统一汇总报告 \|/);
   assert.match(pmDeputyMd, /\| `pm\(副\)` \| 默认激活 \| `claude` \|.*副角色/);
+  assert.match(pmDeputyMd, /\| `reviewer\(主\)` \| 按需动态启用 \| `antigravity` \|.*最少1主0副，可以多副，主角色接管副角色统一汇总报告 \|/);
+  assert.match(pmDeputyMd, /\| `reviewer\(副\)` \| 按需动态启用 \| `codex` \|.*副角色/);
+  assert.ok(pmDeputyMd.indexOf("| `reviewer(主)` |") < pmDeputyMd.indexOf("| `reviewer(副)` |"), "reviewer(主) must appear before reviewer(副)");
   assert.doesNotMatch(pmDeputyMd, /pm\s*\(`?(?:codex|co_claude)`?\)/);
+  assert.doesNotMatch(pmDeputyMd, /reviewer\s*\(`?(?:codex|agy)`?\)/);
 
   const kickoffMd = runCli(["roster", "kickoff-plan", "--workspace", wsDir, "--pack", "default"], baseEnv).result.markdown_plan;
   assert.match(kickoffMd, /\| 身份 \| Agent \| 模型 \| 思考等级 \| 载体（来源） \| 默认启用 Skill \| 当前在线 \| 说明 \|/);
@@ -2078,4 +2082,183 @@ test("all orca-team config and runtime files stay strictly under .agents/orca-te
   const reinit = runCli(["setup", "init", "--scope", "global", "--apply"], baseEnv);
   assert.equal(reinit.result.written.length, 2);
   assert.equal(fs.realpathSync(reinit.result.target_file), fs.realpathSync(path.join(homeDir, ".agents", "orca-team", "packs", "default", "routing.json")));
+});
+
+test("setup ui opens temporary loopback configurator in Orca tab, writes draft only inside .agents/orca-team/, auto-closes port on submit, and setup ui-draft detects typos like codez", async (t) => {
+  const { homeDir, wsDir, statePath, baseEnv } = createCliFixture(t);
+  t.after(() => {
+    try { runCli(["setup", "ui-stop", "--clean-draft"], baseEnv, { expectOk: false }); } catch { /* ignore */ }
+  });
+
+  // Record formal routing bytes before UI session to verify web UI NEVER mutates formal config directly
+  const formalDefaultPath = path.join(homeDir, ".agents", "orca-team", "packs", "default", "routing.json");
+  const formalDefaultBefore = fs.readFileSync(formalDefaultPath, "utf8");
+  const formalMattPath = path.join(homeDir, ".agents", "orca-team", "packs", "mattpocock", "routing.json");
+  assert.equal(fs.existsSync(formalMattPath), false);
+
+  // 1. Launch temporary setup UI in background mode -> opens Orca embedded browser tab (`orca tab create`)
+  const started = runCli(["setup", "ui", "--workspace", wsDir, "--timeout-sec", "60"], baseEnv).result;
+  assert.equal(started.opened_via, "orca_tab");
+  assert.equal(started.tab_page_id, "page_1");
+  assert.ok(started.port > 0);
+  assert.ok(started.pid > 0);
+  assert.ok(started.url.startsWith(`http://127.0.0.1:${started.port}/?token=`));
+  assert.ok(
+    fs.realpathSync(path.dirname(started.draft_file)).startsWith(fs.realpathSync(path.join(homeDir, ".agents", "orca-team")) + path.sep),
+    "draft file MUST stay strictly under ~/.agents/orca-team/"
+  );
+
+  // Verify Orca fake state recorded tab create with --focus
+  const fakeTabs = readState(statePath).tabs || [];
+  assert.equal(fakeTabs.length, 1);
+  assert.equal(fakeTabs[0].url, started.url);
+  assert.equal(fakeTabs[0].focus, true);
+
+  const parsedUrl = new URL(started.url);
+  const token = parsedUrl.searchParams.get("token");
+  const baseUrl = `http://127.0.0.1:${started.port}`;
+
+  // 2. Security checks: bad token and cross-origin POST MUST be rejected with 403
+  assert.equal((await fetch(`${baseUrl}/?token=wrong`)).status, 403);
+  assert.equal((await fetch(`${baseUrl}/api/state`)).status, 403);
+  const badOrigin = await fetch(`${baseUrl}/api/submit`, {
+    method: "POST",
+    headers: {
+      "X-Orca-Setup-Token": token,
+      "Origin": "http://evil.example",
+      "Content-Type": "application/json"
+    },
+    body: JSON.stringify({})
+  });
+  assert.equal(badOrigin.status, 403);
+
+  // 3. Valid HTML & live state fetch (zero fake data; reviewer starts 1 primary 0 deputy)
+  const htmlRes = await fetch(started.url);
+  assert.equal(htmlRes.status, 200);
+  const htmlText = await htmlRes.text();
+  assert.match(htmlText, /Orca Team 配置台/);
+  assert.match(htmlText, /暂存草稿并关闭服务/);
+
+  const stateRes = await (await fetch(`${baseUrl}/api/state`, { headers: { "X-Orca-Setup-Token": token } })).json();
+  assert.equal(stateRes.ok, true);
+  assert.equal(stateRes.initial_scope, "global");
+  assert.ok(stateRes.installed_agents.some((a) => a.id === "codex"));
+  const mpPackState = stateRes.packs.find((p) => p.pack_id === "mattpocock");
+  assert.ok(mpPackState);
+  assert.equal(mpPackState.roles.find((r) => r.role === "reviewer").candidates.length, 1, "default template reviewer starts with 1 primary 0 deputy");
+  assert.equal(mpPackState.roles.find((r) => r.role === "grill").primary_deputy_mode, true);
+
+  // On-demand real model lookup works via Orca CLI
+  const modelsRes = await (await fetch(`${baseUrl}/api/models?agent=codex`, { headers: { "X-Orca-Setup-Token": token } })).json();
+  assert.equal(modelsRes.ok, true);
+  assert.deepEqual(modelsRes.models, ["gpt-6.2-astra", "gpt-6.1-sol"]);
+
+  // 4. Submit draft containing typo `codez` on backend + added deputy on reviewer & grill
+  const draftPayload = {
+    scope: "global",
+    workspace_root: wsDir,
+    active_pack: "mattpocock",
+    packs: {
+      default: {
+        configure: true,
+        fresh_worker_per_task: false,
+        roles: stateRes.packs.find((p) => p.pack_id === "default").roles.map((r) => ({
+          role: r.role,
+          enabled: r.enabled,
+          default_active: r.default_active,
+          default_skills: r.default_skills,
+          candidates: r.candidates
+        }))
+      },
+      mattpocock: {
+        configure: true,
+        fresh_worker_per_task: true,
+        roles: mpPackState.roles.map((r) => {
+          if (r.role === "backend") {
+            return {
+              role: "backend", enabled: true, default_active: false, default_skills: [],
+              candidates: [{ candidate_id: "codex", agent: "codez", model: null, effort: null, surface: null }]
+            };
+          }
+          if (r.role === "reviewer") {
+            return {
+              role: "reviewer", enabled: true, default_active: false, default_skills: [],
+              candidates: [
+                { candidate_id: "primary", agent: "antigravity", model: null, effort: null, surface: null },
+                { candidate_id: "deputy_1", agent: "codex", model: null, effort: null, surface: null }
+              ]
+            };
+          }
+          if (r.role === "grill") {
+            return {
+              role: "grill", enabled: true, default_active: true, default_skills: [],
+              candidates: [
+                { candidate_id: "codex", agent: "codex", model: null, effort: null, surface: null },
+                { candidate_id: "deputy_1", agent: "claude", model: null, effort: null, surface: null }
+              ]
+            };
+          }
+          return {
+            role: r.role, enabled: r.enabled, default_active: r.default_active,
+            default_skills: r.default_skills, candidates: r.candidates
+          };
+        })
+      }
+    }
+  };
+
+  const submitRes = await (await fetch(`${baseUrl}/api/submit`, {
+    method: "POST",
+    headers: { "X-Orca-Setup-Token": token, "Content-Type": "application/json" },
+    body: JSON.stringify(draftPayload)
+  })).json();
+  assert.equal(submitRes.ok, true);
+  assert.equal(submitRes.draft_file, started.draft_file);
+  assert.equal(submitRes.validation.valid, false);
+  assert.ok(submitRes.validation.errors.some((e) => e.code === "ERR_UNKNOWN_AGENT" && e.value === "codez" && e.suggestion === "codex"));
+
+  // 5. Formal routing files MUST remain 100% untouched (web UI only writes draft!)
+  assert.equal(fs.readFileSync(formalDefaultPath, "utf8"), formalDefaultBefore);
+  assert.equal(fs.existsSync(formalMattPath), false, "web UI MUST NOT directly write formal mattpocock routing.json");
+
+  // 6. Temporary server port MUST auto-close shortly after submit
+  let closed = false;
+  for (let i = 0; i < 20; i++) {
+    try {
+      await fetch(`${baseUrl}/api/state`, { headers: { "X-Orca-Setup-Token": token } });
+      await new Promise((r) => setTimeout(r, 80));
+    } catch {
+      closed = true;
+      break;
+    }
+  }
+  assert.equal(closed, true, "temporary setup UI server port MUST auto-close after submit");
+
+  // 7. Agent runs `setup ui-draft` -> catches `codez -> codex` typo and exposes normalized_packs with reviewer lead+participants
+  const inspected = runCli(["setup", "ui-draft", "--workspace", wsDir, "--draft", started.draft_file], baseEnv).result;
+  assert.equal(inspected.valid, false);
+  const typoErr = inspected.errors.find((e) => e.code === "ERR_UNKNOWN_AGENT" && e.value === "codez");
+  assert.ok(typoErr, "setup ui-draft MUST flag typo agent codez");
+  assert.equal(typoErr.suggestion, "codex");
+  assert.deepEqual(inspected.normalized_packs.mattpocock.roles.reviewer.default_review, {
+    lead: "primary",
+    participants: ["primary", "deputy_1"]
+  });
+  assert.equal(inspected.normalized_packs.mattpocock.roles.grill.default_candidate, "codex");
+
+  // 8. `setup ui-stop --clean-draft` cleanly deletes draft and empty .setup-drafts folder
+  const cleaned = runCli(["setup", "ui-stop", "--draft", started.draft_file, "--clean-draft"], baseEnv).result;
+  assert.equal(cleaned.cleaned_drafts.length, 1);
+  assert.equal(fs.existsSync(started.draft_file), false);
+
+  // 9. Cancel flow also auto-closes server without writing any draft file
+  const started2 = runCli(["setup", "ui", "--workspace", wsDir, "--no-open", "--timeout-sec", "60"], baseEnv).result;
+  assert.equal(started2.opened_via, "manual_url");
+  const tok2 = new URL(started2.url).searchParams.get("token");
+  const cancelRes = await (await fetch(`http://127.0.0.1:${started2.port}/api/cancel`, {
+    method: "POST",
+    headers: { "X-Orca-Setup-Token": tok2 }
+  })).json();
+  assert.equal(cancelRes.ok, true);
+  assert.equal(fs.existsSync(started2.draft_file), false);
 });

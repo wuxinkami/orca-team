@@ -27,6 +27,9 @@ const commands = {
   "setup set-role": "scope pack role candidate agent model effort surface enabled default-active set-default remove-candidate review-lead review-participant clear-review dual-review-lead dual-review-participant clear-dual-review from-json apply",
   "setup set-policy": "scope pack fresh-worker-per-task apply",
   "setup bind-skill": "scope pack role add remove apply", "setup link": "target apply",
+  "setup ui": "pack draft timeout-sec session-id foreground no-open handshake-stdout",
+  "setup ui-draft": "draft",
+  "setup ui-stop": "session draft clean-draft",
   "setup pack list": "global", "setup pack use": "global scope",
   "round start": "pack title", "round list": "",
   "secretary bind": "pack title", "secretary takeover": "approval-ref", "secretary transfer": "to-address handoff-id approval-ref",
@@ -54,7 +57,7 @@ const commands = {
   "worktree create": "repo name branch base-branch no-parent parent-worktree approval-file approval-ref retry-request",
   "pm delegate": "task seat revoke pack", status: "pack"
 };
-const booleanFlags = new Set("help json main-worktree apply markdown global require-ack no-parent unassign inline-snapshot set-default remove-candidate clear-review clear-dual-review enabled default-active revoke discard-readonly".split(" "));
+const booleanFlags = new Set("help json main-worktree apply markdown global require-ack no-parent unassign inline-snapshot set-default remove-candidate clear-review clear-dual-review enabled default-active revoke discard-readonly foreground no-open handshake-stdout clean-draft".split(" "));
 const repeatable = new Set("role candidate path write-scope skill add remove target bind participant review-participant dual-review-participant source-packet-id new-packet-id question-id design-artifact-path".split(" "));
 
 function spec(names) {

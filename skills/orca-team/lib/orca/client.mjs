@@ -567,6 +567,19 @@ export function createOrcaClient({ command, source = null, runner = defaultRunne
     execJson,
     status: (opts = {}) => execJson(["status", "--json"], opts),
     agentInstalled: (opts = {}) => execJson(["agent", "installed", "--json"], opts),
+    agentModels: (agentId, { worktree } = {}, opts = {}) => {
+      const args = ["agent", "models", "--agent", String(agentId)];
+      if (worktree) args.push("--worktree", worktree);
+      args.push("--json");
+      return execJson(args, opts);
+    },
+    tabCreate: ({ url, worktree, focus = true } = {}, opts = {}) => {
+      const args = ["tab", "create", "--url", String(url)];
+      if (worktree) args.push("--worktree", worktree);
+      if (focus) args.push("--focus");
+      args.push("--json");
+      return execJson(args, opts);
+    },
     skillsInstalled: (opts = {}) => execJson(["skills", "installed", "--json"], opts),
     worktreePs: (extraArgs = [], opts = {}) => execJson(["worktree", "ps", ...extraArgs, "--json"], opts),
     agentList: ({ worktree, environment } = {}, opts = {}) => {

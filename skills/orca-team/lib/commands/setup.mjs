@@ -1,7 +1,22 @@
 import fs from "node:fs";
+import path from "node:path";
 import { OrcaTeamError } from "../errors.mjs";
 import { resolveWorkspacePackId } from "../domain/rounds.mjs";
-import { setupBindSkill, setupDoctor, setupForm, setupInit, setupLink, setupPackList, setupPackUse, setupSetPolicy, setupSetRole } from "../setup.mjs";
+import {
+  launchSetupUiBackground,
+  runSetupUiServer,
+  setupBindSkill,
+  setupDoctor,
+  setupForm,
+  setupInit,
+  setupLink,
+  setupPackList,
+  setupPackUse,
+  setupSetPolicy,
+  setupSetRole,
+  setupUiInspectDraft,
+  setupUiStop
+} from "../setup.mjs";
 import { SKILL_ROOT, getClient, resolveContext } from "./context.mjs";
 
 export async function setupCommand({ sub, flags, multi, homeDir, positionals, context }) {
@@ -123,6 +138,63 @@ export async function setupCommand({ sub, flags, multi, homeDir, positionals, co
       homeDir,
       targets: multi.target || [],
       apply: Boolean(flags.apply)
+    });
+  } else if (sub === "ui") {
+    let orcaClient = context?.orcaClient || null;
+    if (!orcaClient) {
+      try { orcaClient = getClient(homeDir); } catch { orcaClient = null; }
+    }
+    const workspaceRoot = flags.workspace ? path.resolve(flags.workspace) : null;
+    const timeoutSec = flags["timeout-sec"] ? Number(flags["timeout-sec"]) : undefined;
+    if (flags.foreground) {
+      const out = await runSetupUiServer({
+        homeDir,
+        workspaceRoot,
+        skillRoot: SKILL_ROOT,
+        orcaClient,
+        worktree: flags.worktree || null,
+        packId: flags.pack || null,
+        seedDraftPath: flags.draft || null,
+        sessionId: flags["session-id"] || null,
+        timeoutSec,
+        noOpen: Boolean(flags["no-open"]),
+        onReady: flags["handshake-stdout"]
+          ? (info) => { process.stdout.write(`ORCA_SETUP_UI_READY ${JSON.stringify(info)}\n`); }
+          : null
+      });
+      if (flags["handshake-stdout"]) return;
+      result = out;
+    } else {
+      result = await launchSetupUiBackground({
+        cliScriptPath: path.join(SKILL_ROOT, "scripts", "orca-team.mjs"),
+        homeDir,
+        workspaceRoot,
+        orcaClient,
+        worktree: flags.worktree || null,
+        packId: flags.pack || null,
+        seedDraftPath: flags.draft || null,
+        timeoutSec,
+        noOpen: Boolean(flags["no-open"])
+      });
+    }
+  } else if (sub === "ui-draft") {
+    let orcaClient = context?.orcaClient || null;
+    if (!orcaClient) {
+      try { orcaClient = getClient(homeDir); } catch { orcaClient = null; }
+    }
+    result = await setupUiInspectDraft({
+      homeDir,
+      workspaceRoot: flags.workspace ? path.resolve(flags.workspace) : null,
+      draftPath: flags.draft || null,
+      skillRoot: SKILL_ROOT,
+      orcaClient
+    });
+  } else if (sub === "ui-stop") {
+    result = setupUiStop({
+      homeDir,
+      sessionId: flags.session || null,
+      draftPath: flags.draft || null,
+      cleanDraft: Boolean(flags["clean-draft"])
     });
   } else {
     throw new OrcaTeamError("ERR_UNKNOWN_COMMAND", `Unknown setup subcommand "${sub}".`);

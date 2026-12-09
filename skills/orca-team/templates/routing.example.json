@@ -51,9 +51,8 @@
       "enabled": true,
       "default_candidate": "codex",
       "default_review": {
-        "lead": "agy",
+        "lead": "codex",
         "participants": [
-          "agy",
           "codex"
         ]
       },
@@ -62,10 +61,6 @@
         "codex": {
           "enabled": true,
           "agent": "codex"
-        },
-        "agy": {
-          "enabled": true,
-          "agent": "antigravity"
         }
       }
     },
