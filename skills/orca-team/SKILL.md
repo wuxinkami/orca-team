@@ -13,7 +13,7 @@ description: 在一个 Orca 工作区组织可见的 Agent 团队。用于绑定
 
 - **秘书上下文隔离铁律**：秘书只允许读取 `orca-team` 与 `orca-team-setup` 技能，**严禁查找、读取、总结或转述任何其他技能**（如 `handoff`、`playwright-cli`、`tdd`、`grill-me` 等）。技能名与路径指针由代码自动注入邮件头，交由收件方自己在窗口内加载。
 - **严禁绕路发信与代签确认**：严禁绕开 `orca-team.mjs` 私调原生 `orca orchestration send`；严禁将 `grill` / `pm` 等其他成员邮件里的模型/工具建议当成用户确认。
-- **开工前必须先出表确认**：首次开工、跨入声明了阶段确认的实施阶段，或岗位配置变动后，必须先运行 `roster kickoff-plan --markdown` 把完整确认表（原样保留全部列含 `说明` 列；`pm` 与 `reviewer` 按主副模式显示为 `pm(主)`/`pm(副)`、`reviewer(主)`/`reviewer(副)`，不拼接候选 ID；含全部岗位的 Agent、模型、思考等级、载体及来源、默认启用 Skill、执行者复用策略）展示给用户；收到用户明确答复后，用 `roster kickoff-confirm` 把确认后的调度表传参入账（同时写入 `~/.agents/orca-team/session/`），再执行 `secretary open`。
+- **开工前必须先出表确认**：首次开工、跨入声明了阶段确认的实施阶段，或岗位配置变动后，必须先运行 `roster kickoff-plan --markdown` 把完整确认表（原样保留全部列含 `说明` 列；`pm`、`reviewer` 与 `grill` 按主副模式显示为 `pm(主)`/`pm(副)`、`reviewer(主)`/`reviewer(副)`、`grill(主)`/`grill(副)`，不拼接候选 ID；含全部岗位的 Agent、模型、思考等级、载体及来源、默认启用 Skill、执行者复用策略）展示给用户；收到用户明确答复后，用 `roster kickoff-confirm` 把确认后的调度表传参入账（同时写入 `~/.agents/orca-team/session/`），再执行 `secretary open`。
 
 ```bash
 node "$team_cli" secretary bind --workspace "$workspace" --json

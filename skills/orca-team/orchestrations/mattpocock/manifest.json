@@ -85,6 +85,7 @@
       "file": "grill.md",
       "title": "需求访谈",
       "summary": "需求访谈：澄清需求与取舍，产出规格/工单并管理设计阶段写单",
+      "primary_deputy_mode": true,
       "headed_only": true,
       "multi_candidate_lead_mode": true,
       "user_facing": true

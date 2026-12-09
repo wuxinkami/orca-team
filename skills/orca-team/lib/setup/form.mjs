@@ -38,7 +38,7 @@ const PRIMARY_DEPUTY_RULE = "最少1主0副，可以多副，主角色接管副�
 
 function isPrimaryDeputyRole(roleRow) {
   if (roleRow?.primary_deputy_mode === true) return true;
-  return roleRow?.role === "pm" || roleRow?.role === "reviewer";
+  return roleRow?.role === "pm" || roleRow?.role === "reviewer" || roleRow?.role === "grill";
 }
 
 function orderCandidatesPrimaryFirst(roleRow, cands) {
@@ -277,7 +277,7 @@ export async function setupForm({
     const defaultActive =
       roleCfg.default_active !== undefined ? Boolean(roleCfg.default_active) : pack.manifest.default_active_roles.includes(roleName);
     const manifestRole = pack.roles[roleName] || {};
-    const primaryDeputyMode = manifestRole.primary_deputy_mode === true || roleName === "pm" || roleName === "reviewer";
+    const primaryDeputyMode = manifestRole.primary_deputy_mode === true || roleName === "pm" || roleName === "reviewer" || roleName === "grill";
     const rowObj = {
       role: roleName,
       title: manifestRole.title || roleName,

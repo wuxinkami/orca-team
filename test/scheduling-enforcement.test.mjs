@@ -1997,6 +1997,18 @@ test("setup form lists all configurable items (default global scope, per-pack in
   assert.match(kickoffMd, /\| `reviewer\(主\)` \| `antigravity` \|.*最少1主0副，可以多副，主角色接管副角色统一汇总报告 \|/);
   assert.match(kickoffMd, /\| `reviewer\(副\)` \| `codex` \|.*副角色/);
   assert.doesNotMatch(kickoffMd, /reviewer\s*\(`?(?:codex|agy)`?\)/);
+
+  // grill in mattpocock ALSO uses primary/deputy mode: grill(主) + grill(副) with full 说明!
+  runCli(["setup", "set-role", "--scope", "global", "--pack", "mattpocock", "--role", "grill", "--candidate", "deputy_claude", "--agent", "claude", "--apply"], baseEnv);
+  const mpFormMd = runCli(["setup", "form", "--workspace", wsDir, "--pack", "mattpocock"], baseEnv).result.markdown_form;
+  assert.match(mpFormMd, /\| `grill\(主\)` \| 默认激活 \| `codex` \|.*最少1主0副，可以多副，主角色接管副角色统一汇总报告 \|/);
+  assert.match(mpFormMd, /\| `grill\(副\)` \| 默认激活 \| `claude` \|.*副角色/);
+  assert.doesNotMatch(mpFormMd, /grill\s*\(`?(?:codex|deputy_claude)`?\)/);
+
+  const mpKickoffMd = runCli(["roster", "kickoff-plan", "--workspace", wsDir, "--pack", "mattpocock"], baseEnv).result.markdown_plan;
+  assert.match(mpKickoffMd, /\| `grill\(主\)` \| `codex` \|.*最少1主0副，可以多副，主角色接管副角色统一汇总报告 \|/);
+  assert.match(mpKickoffMd, /\| `grill\(副\)` \| `claude` \|.*副角色/);
+  assert.doesNotMatch(mpKickoffMd, /grill\s*\(`?(?:codex|deputy_claude)`?\)/);
 });
 
 test("all orca-team config and runtime files stay strictly under .agents/orca-team/ and deleting it cleanly resets everything", (t) => {
