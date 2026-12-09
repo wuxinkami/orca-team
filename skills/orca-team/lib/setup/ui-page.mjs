@@ -1,4 +1,6 @@
 // Self-contained local setup configurator page (no external CDNs, no fake data).
+// Uses pure in-DOM floating menus (zero native <select>/<datalist>/alert) so embedded
+// Electron/Orca webviews never suffer popup coordinate drift or horizontal clipping.
 // All agents, effort levels, local skills, packs, and role rows are fetched live from /api/state.
 
 export function renderSetupUiHtml({ token }) {
@@ -14,12 +16,15 @@ export function renderSetupUiHtml({ token }) {
       --bg: #0f1117;
       --panel: #161a23;
       --panel-2: #1c2230;
+      --panel-3: #22293a;
       --border: #2a3245;
-      --border-strong: #3a4660;
+      --border-strong: #3d4a66;
       --text: #e6ebf5;
-      --muted: #93a0b8;
+      --muted: #94a2bc;
+      --muted-2: #6f7d99;
       --accent: #5b8cff;
       --accent-hover: #749fff;
+      --accent-soft: rgba(91, 140, 255, 0.14);
       --green: #38c172;
       --green-bg: rgba(56, 193, 114, 0.12);
       --amber: #f5b041;
@@ -27,10 +32,12 @@ export function renderSetupUiHtml({ token }) {
       --red: #f16a6a;
       --red-bg: rgba(241, 106, 106, 0.14);
       --radius: 10px;
+      --shadow: 0 14px 36px rgba(0, 0, 0, 0.55), 0 0 0 1px rgba(91, 140, 255, 0.18);
       --mono: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
       --sans: -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Noto Sans CJK SC", sans-serif;
     }
     * { box-sizing: border-box; }
+    html, body { height: 100%; }
     body {
       margin: 0;
       background: var(--bg);
@@ -38,20 +45,28 @@ export function renderSetupUiHtml({ token }) {
       font-family: var(--sans);
       font-size: 13px;
       line-height: 1.5;
+      overflow-x: hidden;
+    }
+    code {
+      font-family: var(--mono);
+      font-size: 12px;
+      background: rgba(255, 255, 255, 0.05);
+      padding: 1px 5px;
+      border-radius: 4px;
     }
     .wrap {
-      max-width: 1380px;
+      max-width: 1340px;
       margin: 0 auto;
-      padding: 20px 24px 96px;
+      padding: 18px 20px 96px;
     }
     .topbar {
       display: flex;
       align-items: center;
       justify-content: space-between;
-      gap: 16px;
-      padding-bottom: 16px;
+      gap: 14px;
+      padding-bottom: 14px;
       border-bottom: 1px solid var(--border);
-      margin-bottom: 18px;
+      margin-bottom: 16px;
       flex-wrap: wrap;
     }
     .title-group h1 {
@@ -82,6 +97,7 @@ export function renderSetupUiHtml({ token }) {
       font-size: 12px;
       color: var(--muted);
       font-family: var(--mono);
+      white-space: nowrap;
     }
     .badge.live { color: var(--green); border-color: rgba(56, 193, 114, 0.35); background: var(--green-bg); }
     .dot { width: 7px; height: 7px; border-radius: 50%; background: currentColor; }
@@ -89,8 +105,8 @@ export function renderSetupUiHtml({ token }) {
       background: var(--panel);
       border: 1px solid var(--border);
       border-radius: var(--radius);
-      padding: 16px 18px;
-      margin-bottom: 16px;
+      padding: 15px 16px;
+      margin-bottom: 14px;
     }
     .card-title {
       font-size: 13px;
@@ -101,10 +117,11 @@ export function renderSetupUiHtml({ token }) {
       align-items: center;
       justify-content: space-between;
       gap: 12px;
+      flex-wrap: wrap;
     }
     .grid-2 {
       display: grid;
-      grid-template-columns: repeat(auto-fit, minmax(320px, 1fr));
+      grid-template-columns: repeat(auto-fit, minmax(290px, 1fr));
       gap: 16px;
     }
     .radio-row {
@@ -113,7 +130,8 @@ export function renderSetupUiHtml({ token }) {
       flex-wrap: wrap;
     }
     .radio-card {
-      flex: 1 1 220px;
+      flex: 1 1 210px;
+      min-width: 0;
       display: flex;
       align-items: flex-start;
       gap: 10px;
@@ -122,63 +140,69 @@ export function renderSetupUiHtml({ token }) {
       border-radius: 8px;
       background: var(--panel-2);
       cursor: pointer;
-      transition: border-color 0.15s;
+      transition: border-color 0.15s, background 0.15s;
     }
     .radio-card:hover { border-color: var(--border-strong); }
-    .radio-card.selected { border-color: var(--accent); background: rgba(91, 140, 255, 0.09); }
+    .radio-card.selected { border-color: var(--accent); background: rgba(91, 140, 255, 0.1); }
     .radio-card.disabled { opacity: 0.45; cursor: not-allowed; }
-    .radio-card input { margin-top: 3px; accent-color: var(--accent); }
+    .radio-card input { margin-top: 3px; accent-color: var(--accent); flex-shrink: 0; }
+    .radio-card > div { min-width: 0; }
     .radio-card strong { display: block; font-size: 13px; }
     .radio-card span { display: block; font-size: 11px; color: var(--muted); word-break: break-all; margin-top: 2px; font-family: var(--mono); }
     .hint {
       font-size: 12px;
       color: var(--muted);
-      margin-top: 8px;
+      margin-top: 7px;
     }
     .tabs {
       display: flex;
-      gap: 10px;
+      gap: 8px;
       flex-wrap: wrap;
-      margin-bottom: 14px;
+      margin-bottom: 12px;
     }
     .tab-btn {
       display: inline-flex;
       align-items: center;
-      gap: 8px;
-      padding: 8px 14px;
+      gap: 7px;
+      padding: 7px 13px;
       border-radius: 8px;
       border: 1px solid var(--border);
       background: var(--panel-2);
       color: var(--text);
       cursor: pointer;
       font-size: 13px;
+      white-space: nowrap;
       transition: border-color 0.15s, background 0.15s;
     }
     .tab-btn:hover { border-color: var(--border-strong); }
     .tab-btn.active {
       border-color: var(--accent);
-      background: rgba(91, 140, 255, 0.15);
+      background: rgba(91, 140, 255, 0.16);
     }
     .pill {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
       font-size: 11px;
-      padding: 1px 7px;
+      padding: 2px 8px;
       border-radius: 999px;
       border: 1px solid var(--border);
       color: var(--muted);
+      white-space: nowrap;
+      line-height: 1.35;
     }
     .pill.ok { color: var(--green); border-color: rgba(56, 193, 114, 0.4); background: var(--green-bg); }
-    .pill.primary { color: var(--accent); border-color: rgba(91, 140, 255, 0.45); background: rgba(91, 140, 255, 0.12); }
+    .pill.primary { color: #9dbbff; border-color: rgba(91, 140, 255, 0.45); background: rgba(91, 140, 255, 0.14); }
     .pack-controls {
-      display: flex;
-      align-items: center;
-      justify-content: space-between;
-      gap: 16px;
-      flex-wrap: wrap;
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(280px, 1fr));
+      align-items: start;
+      gap: 14px 20px;
       padding: 12px 14px;
       background: var(--panel-2);
       border: 1px solid var(--border);
       border-radius: 8px;
-      margin-bottom: 14px;
+      margin-bottom: 12px;
     }
     .check-label {
       display: inline-flex;
@@ -187,78 +211,205 @@ export function renderSetupUiHtml({ token }) {
       cursor: pointer;
       font-weight: 500;
     }
-    .check-label input { accent-color: var(--accent); width: 15px; height: 15px; }
-    .table-wrap {
-      overflow-x: auto;
+    .check-label input { accent-color: var(--accent); width: 15px; height: 15px; flex-shrink: 0; }
+
+    /* Structured responsive role list (zero horizontal cramping in Orca split-panes) */
+    .roles-shell {
       border: 1px solid var(--border);
       border-radius: 8px;
+      overflow: hidden;
+      background: var(--panel);
     }
-    table {
-      width: 100%;
-      border-collapse: collapse;
-      min-width: 1060px;
-    }
-    th, td {
-      padding: 9px 10px;
-      border-bottom: 1px solid var(--border);
-      text-align: left;
-      vertical-align: top;
-    }
-    th {
+    .roles-head {
+      display: grid;
+      grid-template-columns: 140px 118px 136px minmax(210px, 1.35fr) 104px 114px minmax(150px, 1fr);
+      gap: 10px;
+      padding: 9px 12px;
       background: var(--panel-2);
+      border-bottom: 1px solid var(--border);
       color: var(--muted);
       font-size: 12px;
       font-weight: 600;
-      white-space: nowrap;
+      align-items: center;
     }
-    tr:last-child td { border-bottom: none; }
-    tr.deputy-row td { background: rgba(91, 140, 255, 0.04); }
-    .role-cell {
-      white-space: nowrap;
-      min-width: 138px;
+    .role-group {
+      border-bottom: 1px solid var(--border);
+    }
+    .role-group:last-child { border-bottom: none; }
+    .role-row {
+      padding: 10px 12px;
+      transition: background 0.12s;
+    }
+    .role-row:hover { background: rgba(255, 255, 255, 0.015); }
+    .role-row.deputy-row {
+      background: rgba(91, 140, 255, 0.045);
+      border-top: 1px dashed rgba(91, 140, 255, 0.22);
+      box-shadow: inset 3px 0 0 rgba(91, 140, 255, 0.55);
+    }
+    .role-grid {
+      display: grid;
+      grid-template-columns: 140px 118px 136px minmax(210px, 1.35fr) 104px 114px minmax(150px, 1fr);
+      gap: 10px;
+      align-items: start;
+    }
+    .cell { min-width: 0; }
+    .cell-label {
+      display: none;
+      font-size: 11px;
+      color: var(--muted-2);
+      margin-bottom: 4px;
+      font-weight: 500;
+    }
+    .role-desc {
+      margin-top: 7px;
+      padding-top: 6px;
+      border-top: 1px solid rgba(42, 50, 69, 0.55);
+      font-size: 12px;
+      color: var(--muted);
+      line-height: 1.45;
+      display: flex;
+      align-items: baseline;
+      gap: 6px;
+    }
+    .role-desc-tag {
+      font-size: 11px;
+      color: var(--muted-2);
+      flex-shrink: 0;
     }
     .role-tag {
-      display: inline-block;
+      display: inline-flex;
+      align-items: center;
       font-family: var(--mono);
       font-size: 12px;
-      padding: 2px 7px;
+      padding: 3px 8px;
       border-radius: 6px;
       background: var(--panel-2);
       border: 1px solid var(--border);
       color: var(--text);
+      white-space: nowrap;
     }
-    .role-tag.primary { border-color: rgba(91, 140, 255, 0.45); color: #9dbbff; }
+    .role-tag.primary { border-color: rgba(91, 140, 255, 0.5); color: #a7c2ff; background: rgba(91, 140, 255, 0.1); }
     .role-tag.deputy { border-color: rgba(147, 160, 184, 0.35); color: var(--muted); }
     .role-actions {
       display: flex;
-      gap: 6px;
+      gap: 5px;
       margin-top: 6px;
       flex-wrap: wrap;
     }
-    input[type="text"], select {
+
+    /* Unified inputs, comboboxes & pure-DOM select buttons */
+    .control-input {
       width: 100%;
+      min-width: 0;
+      height: 31px;
       background: var(--bg);
       color: var(--text);
       border: 1px solid var(--border);
       border-radius: 6px;
-      padding: 6px 8px;
+      padding: 0 8px;
       font-size: 12px;
       font-family: var(--mono);
       outline: none;
     }
-    select { font-family: var(--sans); }
-    input[type="text"]:focus, select:focus { border-color: var(--accent); }
-    input[type="text"]:disabled, select:disabled { opacity: 0.5; cursor: not-allowed; }
+    .control-input:focus { border-color: var(--accent); box-shadow: 0 0 0 2px rgba(91, 140, 255, 0.18); }
+    .control-input:disabled { opacity: 0.5; cursor: not-allowed; }
+    .combo-wrap {
+      display: flex;
+      align-items: stretch;
+      width: 100%;
+      min-width: 0;
+      background: var(--bg);
+      border: 1px solid var(--border);
+      border-radius: 6px;
+      overflow: hidden;
+      transition: border-color 0.15s, box-shadow 0.15s;
+    }
+    .combo-wrap:focus-within {
+      border-color: var(--accent);
+      box-shadow: 0 0 0 2px rgba(91, 140, 255, 0.18);
+    }
+    .combo-wrap.disabled { opacity: 0.5; }
+    .combo-wrap input {
+      flex: 1 1 auto;
+      min-width: 0;
+      height: 29px;
+      border: none;
+      background: transparent;
+      color: var(--text);
+      padding: 0 8px;
+      font-size: 12px;
+      font-family: var(--mono);
+      outline: none;
+    }
+    .combo-caret {
+      flex: 0 0 26px;
+      border: none;
+      border-left: 1px solid var(--border);
+      background: rgba(255, 255, 255, 0.02);
+      color: var(--muted);
+      cursor: pointer;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      padding: 0;
+    }
+    .combo-caret:hover:not(:disabled) { background: var(--panel-3); color: var(--text); }
+    .combo-caret:disabled { cursor: not-allowed; }
+    .caret-icon {
+      display: inline-block;
+      width: 6px;
+      height: 6px;
+      border-right: 1.5px solid currentColor;
+      border-bottom: 1.5px solid currentColor;
+      transform: rotate(45deg) translate(-1px, -1px);
+      flex-shrink: 0;
+    }
     .inline-group {
       display: flex;
-      gap: 4px;
+      gap: 5px;
+      align-items: stretch;
+      min-width: 0;
+    }
+    .picker-btn {
+      width: 100%;
+      min-width: 0;
+      height: 31px;
+      display: inline-flex;
       align-items: center;
+      justify-content: space-between;
+      gap: 6px;
+      background: var(--bg);
+      color: var(--text);
+      border: 1px solid var(--border);
+      border-radius: 6px;
+      padding: 0 9px;
+      font-size: 12px;
+      font-family: var(--sans);
+      cursor: pointer;
+      text-align: left;
+      transition: border-color 0.15s, background 0.15s;
+    }
+    .picker-btn:hover:not(:disabled) { border-color: var(--border-strong); background: #131722; }
+    .picker-btn.open { border-color: var(--accent); box-shadow: 0 0 0 2px rgba(91, 140, 255, 0.18); }
+    .picker-btn:disabled { opacity: 0.5; cursor: not-allowed; }
+    .picker-btn-text {
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+      min-width: 0;
+    }
+    .picker-btn-arrow {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      color: var(--muted);
+      flex-shrink: 0;
     }
     .btn {
       display: inline-flex;
       align-items: center;
       justify-content: center;
-      gap: 6px;
+      gap: 5px;
       padding: 7px 14px;
       border-radius: 7px;
       border: 1px solid var(--border);
@@ -268,62 +419,236 @@ export function renderSetupUiHtml({ token }) {
       font-weight: 500;
       cursor: pointer;
       white-space: nowrap;
+      flex-shrink: 0;
+      transition: border-color 0.15s, background 0.15s;
     }
-    .btn:hover { border-color: var(--border-strong); background: #232b3d; }
+    .btn:hover:not(:disabled) { border-color: var(--border-strong); background: var(--panel-3); }
     .btn:disabled { opacity: 0.45; cursor: not-allowed; }
-    .btn-sm { padding: 3px 7px; font-size: 11px; border-radius: 5px; }
+    .btn-sm { height: 26px; padding: 0 8px; font-size: 11px; border-radius: 5px; }
+    .btn-field { height: 31px; padding: 0 9px; font-size: 11px; border-radius: 6px; }
     .btn-primary { background: var(--accent); border-color: var(--accent); color: #fff; }
-    .btn-primary:hover { background: var(--accent-hover); border-color: var(--accent-hover); }
+    .btn-primary:hover:not(:disabled) { background: var(--accent-hover); border-color: var(--accent-hover); }
     .btn-danger { color: var(--red); border-color: rgba(241, 106, 106, 0.35); }
-    .btn-danger:hover { background: var(--red-bg); }
-    .desc-cell {
-      font-size: 12px;
-      color: var(--muted);
-      min-width: 240px;
-      max-width: 340px;
-      line-height: 1.45;
-    }
-    .skills-cell { min-width: 175px; }
-    .skill-chips {
+    .btn-danger:hover:not(:disabled) { background: var(--red-bg); }
+
+    /* Compact Skill summary box */
+    .skills-box {
       display: flex;
-      gap: 4px;
       flex-wrap: wrap;
-      margin-top: 5px;
+      align-items: center;
+      gap: 5px;
+      min-height: 31px;
     }
-    .chip {
-      font-size: 11px;
-      font-family: var(--mono);
-      padding: 1px 6px;
+    .skill-pill {
+      display: inline-flex;
+      align-items: center;
+      gap: 4px;
+      padding: 2px 6px 2px 7px;
       border-radius: 5px;
-      background: var(--panel-2);
-      border: 1px solid var(--border);
-      color: var(--muted);
+      background: rgba(91, 140, 255, 0.16);
+      border: 1px solid rgba(91, 140, 255, 0.42);
+      color: #c2d6ff;
+      font-family: var(--mono);
+      font-size: 11px;
+      max-width: 100%;
+    }
+    .skill-pill span {
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+      max-width: 120px;
+    }
+    .skill-pill button {
+      border: none;
+      background: transparent;
+      color: #9bb8ff;
       cursor: pointer;
+      padding: 0 2px;
+      font-size: 12px;
+      line-height: 1;
     }
-    .chip.selected {
-      background: rgba(91, 140, 255, 0.18);
-      border-color: var(--accent);
-      color: #bcd2ff;
+    .skill-pill button:hover { color: #fff; }
+    .muted-cell {
+      height: 31px;
+      display: inline-flex;
+      align-items: center;
+      color: var(--muted);
+      font-size: 12px;
+      white-space: nowrap;
     }
+    .agent-warn {
+      font-size: 11px;
+      color: var(--amber);
+      margin-top: 4px;
+      line-height: 1.35;
+    }
+
+    /* Top-level in-DOM floating popover menu (immune to Electron/Orca native popup offset) */
+    .float-menu {
+      position: fixed;
+      z-index: 1200;
+      background: #1a202e;
+      border: 1px solid var(--border-strong);
+      border-radius: 9px;
+      box-shadow: var(--shadow);
+      display: flex;
+      flex-direction: column;
+      overflow: hidden;
+      max-width: calc(100vw - 20px);
+    }
+    .float-menu[hidden] { display: none; }
+    .float-head {
+      padding: 8px;
+      border-bottom: 1px solid var(--border);
+      background: var(--panel);
+      display: flex;
+      flex-direction: column;
+      gap: 6px;
+    }
+    .float-head-title {
+      font-size: 11px;
+      color: var(--muted);
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+    }
+    .float-search {
+      width: 100%;
+      height: 28px;
+      background: var(--bg);
+      color: var(--text);
+      border: 1px solid var(--border);
+      border-radius: 6px;
+      padding: 0 8px;
+      font-size: 12px;
+      outline: none;
+    }
+    .float-search:focus { border-color: var(--accent); }
+    .float-list {
+      overflow-y: auto;
+      max-height: 260px;
+      padding: 4px;
+    }
+    .float-item {
+      width: 100%;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      padding: 7px 9px;
+      border: none;
+      border-radius: 6px;
+      background: transparent;
+      color: var(--text);
+      font-size: 12px;
+      cursor: pointer;
+      text-align: left;
+    }
+    .float-item:hover { background: var(--panel-3); }
+    .float-item.active { background: var(--accent-soft); color: #bcd2ff; }
+    .float-item-main {
+      min-width: 0;
+      display: flex;
+      flex-direction: column;
+      gap: 1px;
+    }
+    .float-item-label {
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+    }
+    .float-item-label.mono { font-family: var(--mono); }
+    .float-item-sub {
+      font-size: 11px;
+      color: var(--muted);
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+    }
+    .float-check {
+      flex-shrink: 0;
+      font-size: 12px;
+      color: var(--accent);
+      font-weight: 700;
+    }
+    .float-checkbox-row {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      padding: 6px 8px;
+      border-radius: 6px;
+      cursor: pointer;
+      font-size: 12px;
+      user-select: none;
+    }
+    .float-checkbox-row:hover { background: var(--panel-3); }
+    .float-checkbox-row input { accent-color: var(--accent); width: 14px; height: 14px; flex-shrink: 0; }
+    .float-checkbox-row span {
+      font-family: var(--mono);
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+    }
+    .float-empty {
+      padding: 14px 10px;
+      text-align: center;
+      color: var(--muted);
+      font-size: 12px;
+    }
+    .float-foot {
+      padding: 8px;
+      border-top: 1px solid var(--border);
+      background: var(--panel);
+      display: flex;
+      gap: 6px;
+      align-items: center;
+    }
+
+    /* Issues banner & non-blocking toast */
     .issues {
       display: none;
-      margin-bottom: 16px;
-      padding: 12px 14px;
+      margin-bottom: 14px;
+      padding: 11px 14px;
       border-radius: 8px;
       border: 1px solid var(--amber);
       background: var(--amber-bg);
     }
     .issues.has-errors { border-color: var(--red); background: var(--red-bg); }
+    .issues.ok-box { border-color: var(--green); background: var(--green-bg); }
     .issues.visible { display: block; }
     .issues ul { margin: 6px 0 0; padding-left: 18px; }
     .issues li { margin: 3px 0; font-size: 12px; }
+    .toast {
+      position: fixed;
+      right: 20px;
+      bottom: 68px;
+      z-index: 1300;
+      max-width: min(440px, calc(100vw - 40px));
+      padding: 9px 13px;
+      border-radius: 8px;
+      background: #1d2434;
+      border: 1px solid var(--border-strong);
+      color: var(--text);
+      font-size: 12px;
+      box-shadow: var(--shadow);
+      opacity: 0;
+      transform: translateY(6px);
+      pointer-events: none;
+      transition: opacity 0.16s, transform 0.16s;
+    }
+    .toast.visible { opacity: 1; transform: translateY(0); }
+    .toast.error { border-color: var(--red); background: #2c191d; color: #ffd4d4; }
+    .toast.ok { border-color: var(--green); background: #14261e; color: #ccf2dc; }
+
+    /* Sticky footer & done view */
     .footer {
       position: fixed;
       left: 0; right: 0; bottom: 0;
-      background: rgba(15, 17, 23, 0.94);
+      background: rgba(15, 17, 23, 0.95);
       backdrop-filter: blur(8px);
       border-top: 1px solid var(--border);
-      padding: 12px 24px;
+      padding: 11px 20px;
       display: flex;
       align-items: center;
       justify-content: space-between;
@@ -337,13 +662,14 @@ export function renderSetupUiHtml({ token }) {
       overflow: hidden;
       text-overflow: ellipsis;
       white-space: nowrap;
+      min-width: 0;
     }
-    .footer-actions { display: flex; gap: 10px; }
+    .footer-actions { display: flex; gap: 8px; flex-shrink: 0; }
     .done-overlay {
       display: none;
       max-width: 720px;
-      margin: 48px auto;
-      padding: 28px;
+      margin: 44px auto;
+      padding: 26px;
       border-radius: 12px;
       background: var(--panel);
       border: 1px solid var(--green);
@@ -361,10 +687,25 @@ export function renderSetupUiHtml({ token }) {
       overflow-x: auto;
       color: var(--text);
     }
-    .agent-warn {
-      font-size: 11px;
-      color: var(--amber);
-      margin-top: 3px;
+
+    /* Narrow Orca split-pane breakpoint: clean 2-row card layout, ZERO horizontal scroll */
+    @media (max-width: 1040px) {
+      .roles-head { display: none; }
+      .role-grid {
+        grid-template-columns: repeat(3, minmax(0, 1fr));
+        gap: 10px 12px;
+      }
+      .cell-label { display: block; }
+      .cell-role { grid-column: span 1; }
+      .cell-model { grid-column: span 2; }
+      .cell-skills { grid-column: span 2; }
+    }
+    @media (max-width: 680px) {
+      .wrap { padding: 14px 12px 104px; }
+      .role-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+      .cell-role, .cell-model, .cell-skills { grid-column: span 2; }
+      .footer { flex-direction: column; align-items: stretch; }
+      .footer-actions { justify-content: flex-end; flex-wrap: wrap; }
     }
   </style>
 </head>
@@ -391,10 +732,13 @@ export function renderSetupUiHtml({ token }) {
           <div class="hint">全部配置与运行态仅存放在 <code>.agents/orca-team/</code> 目录内，手动删除即可彻底清理并重新初始化。</div>
         </div>
         <div>
-          <label for="activePackSelect" style="display:block;font-size:12px;color:var(--muted);margin-bottom:6px;">
+          <div style="font-size:12px;color:var(--muted);margin-bottom:6px;">
             默认激活的蜂群策略（写入 <code>config.json</code> 的 <code>active_pack</code>；仅限已配置策略）
-          </label>
-          <select id="activePackSelect"></select>
+          </div>
+          <button type="button" class="picker-btn" id="activePackBtn">
+            <span class="picker-btn-text" id="activePackBtnText">加载中...</span>
+            <span class="picker-btn-arrow"><span class="caret-icon"></span></span>
+          </button>
           <div class="hint" id="installedAgentsHint"></div>
         </div>
       </div>
@@ -403,7 +747,7 @@ export function renderSetupUiHtml({ token }) {
     <div class="card">
       <div class="card-title">
         <span>2. 各蜂群策略独立配置（每套独立 <code>packs/&lt;策略&gt;/routing.json</code>）</span>
-        <span style="font-size:12px;color:var(--muted);font-weight:400;">只有勾选配置的策略才会被 orca-team 使用</span>
+        <span style="font-size:12px;color:var(--muted);font-weight:400;">只有勾选启用的策略才会被 orca-team 使用</span>
       </div>
       <div class="tabs" id="packTabs"></div>
       <div id="packPanel"></div>
@@ -421,7 +765,8 @@ export function renderSetupUiHtml({ token }) {
     </div>
   </div>
 
-  <datalist id="installedAgentsList"></datalist>
+  <div id="floatingMenu" class="float-menu" hidden></div>
+  <div id="toast" class="toast" role="status" aria-live="polite"></div>
 
   <script>
     const TOKEN = ${safeTokenJson};
@@ -435,6 +780,26 @@ export function renderSetupUiHtml({ token }) {
       expiresAt: 0,
       closed: false
     };
+
+    const floatState = {
+      open: false,
+      kind: null,
+      key: null,
+      anchor: null,
+      width: 220,
+      onClose: null
+    };
+
+    let toastTimer = null;
+    function showToast(msg, tone = "info") {
+      const el = document.getElementById("toast");
+      el.textContent = String(msg || "");
+      el.className = "toast visible" + (tone === "error" ? " error" : tone === "ok" ? " ok" : "");
+      if (toastTimer) clearTimeout(toastTimer);
+      toastTimer = setTimeout(() => {
+        el.className = "toast";
+      }, 3200);
+    }
 
     function apiFetch(url, options = {}) {
       const headers = Object.assign({ "X-Orca-Setup-Token": TOKEN }, options.headers || {});
@@ -465,6 +830,281 @@ export function renderSetupUiHtml({ token }) {
       if (!Array.isArray(list)) return null;
       return new Set(list.map((a) => a.id));
     }
+
+    function getAgentOptions() {
+      const installed = Array.isArray(state.loaded?.installed_agents) ? state.loaded.installed_agents : [];
+      if (installed.length > 0) {
+        return installed.map((a) => {
+          const cap = getAgentCap(a.id);
+          const subParts = [];
+          if (a.default) subParts.push("Orca 默认");
+          if (cap?.launchModel === "none") subParts.push("不支持指定模型");
+          else if (cap?.requiresProviderSlashId) subParts.push("模型格式 provider/id");
+          if (Array.isArray(cap?.effortLevels)) {
+            subParts.push(cap.effortLevels.length ? ("effort: " + cap.effortLevels.join("/")) : "无 effort");
+          }
+          return { value: a.id, label: a.id, sub: subParts.join(" · "), mono: true };
+        });
+      }
+      return Object.keys(state.loaded?.known_agents || {}).map((id) => ({
+        value: id, label: id, sub: "官方 Agent ID", mono: true
+      }));
+    }
+
+    function roleStateLabel(r) {
+      if (!r.enabled) return "已禁用";
+      return r.default_active ? "默认激活" : "按需启用";
+    }
+
+    function surfaceLabel(val) {
+      if (val === "chat") return "chat";
+      if (val === "terminal") return "terminal";
+      return "跟随 Orca";
+    }
+
+    function closeFloatingMenu() {
+      const menu = document.getElementById("floatingMenu");
+      if (floatState.anchor) floatState.anchor.classList.remove("open");
+      const prevClose = floatState.onClose;
+      floatState.open = false;
+      floatState.kind = null;
+      floatState.key = null;
+      floatState.anchor = null;
+      floatState.onClose = null;
+      menu.hidden = true;
+      menu.innerHTML = "";
+      if (typeof prevClose === "function") prevClose();
+    }
+
+    function positionFloatingMenu(anchorEl, minWidth = 180) {
+      const menu = document.getElementById("floatingMenu");
+      if (!anchorEl || !document.body.contains(anchorEl)) {
+        closeFloatingMenu();
+        return;
+      }
+      const rect = anchorEl.getBoundingClientRect();
+      if (rect.bottom < 0 || rect.top > window.innerHeight) {
+        closeFloatingMenu();
+        return;
+      }
+      const vw = window.innerWidth;
+      const vh = window.innerHeight;
+      const margin = 10;
+      const width = Math.min(Math.max(rect.width, minWidth), vw - margin * 2);
+      menu.style.width = width + "px";
+
+      let left = rect.left;
+      if (left + width > vw - margin) left = Math.max(margin, vw - width - margin);
+      if (left < margin) left = margin;
+
+      const spaceBelow = vh - rect.bottom - margin;
+      const spaceAbove = rect.top - margin;
+      const openAbove = spaceBelow < 210 && spaceAbove > spaceBelow;
+
+      menu.style.left = Math.round(left) + "px";
+      if (openAbove) {
+        const maxH = Math.max(120, Math.min(340, spaceAbove - 6));
+        menu.style.maxHeight = maxH + "px";
+        menu.style.top = "auto";
+        menu.style.bottom = Math.round(vh - rect.top + 4) + "px";
+      } else {
+        const maxH = Math.max(120, Math.min(340, spaceBelow - 6));
+        menu.style.maxHeight = maxH + "px";
+        menu.style.bottom = "auto";
+        menu.style.top = Math.round(rect.bottom + 4) + "px";
+      }
+    }
+
+    function openSingleMenu({ key, anchorEl, title = null, options = [], currentValue = "", searchable = false, searchPlaceholder = "筛选...", minWidth = 190, onSelect }) {
+      if (floatState.open && floatState.key === key) {
+        closeFloatingMenu();
+        return;
+      }
+      closeFloatingMenu();
+      const menu = document.getElementById("floatingMenu");
+      floatState.open = true;
+      floatState.kind = "single";
+      floatState.key = key;
+      floatState.anchor = anchorEl;
+      floatState.width = minWidth;
+      anchorEl.classList.add("open");
+
+      let query = "";
+      function draw() {
+        const q = query.trim().toLowerCase();
+        const filtered = q
+          ? options.filter((o) =>
+              String(o.label || "").toLowerCase().includes(q) ||
+              String(o.value || "").toLowerCase().includes(q) ||
+              String(o.sub || "").toLowerCase().includes(q)
+            )
+          : options;
+
+        let listHtml = "";
+        if (filtered.length === 0) {
+          listHtml = '<div class="float-empty">没有匹配项</div>';
+        } else {
+          listHtml = filtered.map((o, idx) => {
+            const active = String(o.value ?? "") === String(currentValue ?? "");
+            return '<button type="button" class="float-item ' + (active ? "active" : "") + '" data-opt-idx="' + idx + '">' +
+              '<span class="float-item-main">' +
+                '<span class="float-item-label ' + (o.mono ? "mono" : "") + '">' + escapeHtml(o.label) + '</span>' +
+                (o.sub ? '<span class="float-item-sub">' + escapeHtml(o.sub) + '</span>' : '') +
+              '</span>' +
+              (active ? '<span class="float-check">✓</span>' : '') +
+            '</button>';
+          }).join("");
+        }
+
+        const listEl = menu.querySelector(".float-list");
+        if (listEl) {
+          listEl.innerHTML = listHtml;
+        } else {
+          let headHtml = "";
+          if (title || searchable) {
+            headHtml = '<div class="float-head">' +
+              (title ? '<div class="float-head-title"><span>' + escapeHtml(title) + '</span><span>' + options.length + ' 项</span></div>' : '') +
+              (searchable ? '<input type="text" class="float-search" placeholder="' + escapeHtml(searchPlaceholder) + '" value="' + escapeHtml(query) + '" />' : '') +
+            '</div>';
+          }
+          menu.innerHTML = headHtml + '<div class="float-list">' + listHtml + '</div>';
+          const searchInput = menu.querySelector(".float-search");
+          if (searchInput) {
+            searchInput.addEventListener("input", () => {
+              query = searchInput.value;
+              draw();
+            });
+            setTimeout(() => searchInput.focus(), 0);
+          }
+        }
+
+        menu.querySelectorAll("[data-opt-idx]").forEach((btn) => {
+          btn.onclick = () => {
+            const picked = filtered[Number(btn.dataset.optIdx)];
+            closeFloatingMenu();
+            if (picked) onSelect(picked.value);
+          };
+        });
+      }
+
+      menu.hidden = false;
+      draw();
+      positionFloatingMenu(anchorEl, minWidth);
+    }
+
+    function openSkillMultiMenu({ key, anchorEl, roleObj, allowedSkills, isSecretary, onChange }) {
+      if (floatState.open && floatState.key === key) {
+        closeFloatingMenu();
+        return;
+      }
+      closeFloatingMenu();
+      const menu = document.getElementById("floatingMenu");
+      floatState.open = true;
+      floatState.kind = "skills";
+      floatState.key = key;
+      floatState.anchor = anchorEl;
+      floatState.width = 320;
+      anchorEl.classList.add("open");
+
+      let query = "";
+      function getAllListedSkills() {
+        const merged = new Set(allowedSkills);
+        for (const s of roleObj.default_skills) merged.add(s);
+        return Array.from(merged);
+      }
+
+      function drawList() {
+        const listEl = menu.querySelector(".float-list");
+        const countEl = menu.querySelector("[data-skill-count]");
+        const all = getAllListedSkills();
+        if (countEl) countEl.textContent = "已选 " + roleObj.default_skills.length + " / 共 " + all.length;
+        const q = query.trim().toLowerCase();
+        const filtered = q ? all.filter((s) => s.toLowerCase().includes(q)) : all;
+
+        if (filtered.length === 0) {
+          listEl.innerHTML = '<div class="float-empty">未匹配到技能，可在下方手动添加</div>';
+          return;
+        }
+        listEl.innerHTML = filtered.map((sk) => {
+          const checked = roleObj.default_skills.includes(sk);
+          return '<label class="float-checkbox-row">' +
+            '<input type="checkbox" data-sk="' + escapeHtml(sk) + '"' + (checked ? " checked" : "") + ' />' +
+            '<span title="' + escapeHtml(sk) + '">' + escapeHtml(sk) + '</span>' +
+          '</label>';
+        }).join("");
+
+        listEl.querySelectorAll("input[data-sk]").forEach((cb) => {
+          cb.onchange = () => {
+            const sk = cb.dataset.sk;
+            if (cb.checked) {
+              if (!roleObj.default_skills.includes(sk)) roleObj.default_skills = [...roleObj.default_skills, sk];
+            } else {
+              roleObj.default_skills = roleObj.default_skills.filter((x) => x !== sk);
+            }
+            onChange();
+            if (countEl) countEl.textContent = "已选 " + roleObj.default_skills.length + " / 共 " + getAllListedSkills().length;
+          };
+        });
+      }
+
+      menu.innerHTML =
+        '<div class="float-head">' +
+          '<div class="float-head-title">' +
+            '<span>' + (isSecretary ? "秘书仅限 orca-team 技能" : "选择本岗位默认启用 Skill") + '</span>' +
+            '<span data-skill-count></span>' +
+          '</div>' +
+          '<input type="text" class="float-search" placeholder="搜索本机已装 Skill..." />' +
+        '</div>' +
+        '<div class="float-list"></div>' +
+        '<div class="float-foot">' +
+          '<input type="text" class="float-search" data-manual-skill placeholder="' + (isSecretary ? "如 orca-team" : "手动输入技能名，回车添加") + '" />' +
+          '<button type="button" class="btn btn-sm btn-primary" data-close-skills>完成</button>' +
+        '</div>';
+
+      menu.hidden = false;
+      drawList();
+      positionFloatingMenu(anchorEl, 320);
+
+      const searchEl = menu.querySelector(".float-head .float-search");
+      searchEl.addEventListener("input", () => {
+        query = searchEl.value;
+        drawList();
+      });
+      const manualEl = menu.querySelector("[data-manual-skill]");
+      manualEl.addEventListener("keydown", (e) => {
+        if (e.key !== "Enter") return;
+        e.preventDefault();
+        const raw = manualEl.value.trim();
+        if (!raw) return;
+        const parts = raw.split(",").map((s) => s.trim()).filter(Boolean);
+        roleObj.default_skills = Array.from(new Set([...roleObj.default_skills, ...parts]));
+        manualEl.value = "";
+        onChange();
+        drawList();
+      });
+      menu.querySelector("[data-close-skills]").onclick = () => closeFloatingMenu();
+      setTimeout(() => searchEl.focus(), 0);
+    }
+
+    document.addEventListener("mousedown", (e) => {
+      if (!floatState.open) return;
+      const menu = document.getElementById("floatingMenu");
+      if (menu.contains(e.target)) return;
+      if (floatState.anchor && floatState.anchor.contains(e.target)) return;
+      closeFloatingMenu();
+    });
+    document.addEventListener("keydown", (e) => {
+      if (e.key === "Escape" && floatState.open) closeFloatingMenu();
+    });
+    window.addEventListener("scroll", (e) => {
+      if (!floatState.open || !floatState.anchor) return;
+      const menu = document.getElementById("floatingMenu");
+      if (menu && e.target instanceof Node && menu.contains(e.target)) return;
+      positionFloatingMenu(floatState.anchor, floatState.width);
+    }, true);
+    window.addEventListener("resize", () => {
+      if (floatState.open && floatState.anchor) positionFloatingMenu(floatState.anchor, floatState.width);
+    });
 
     function collectPayload() {
       const packsOut = {};
@@ -539,20 +1179,36 @@ export function renderSetupUiHtml({ token }) {
         });
       });
 
-      const select = document.getElementById("activePackSelect");
       const selectable = Object.values(state.packs).filter((p) => p.configure || p.already_configured);
       const list = selectable.length ? selectable : Object.values(state.packs);
       if (!list.some((p) => p.pack_id === state.activePack) && list.length > 0) {
         state.activePack = list[0].pack_id;
       }
-      select.innerHTML = list.map((p) => {
-        const tag = p.configure ? "本次配置" : (p.already_configured ? "已配置" : "未配置");
-        return '<option value="' + escapeHtml(p.pack_id) + '"' + (p.pack_id === state.activePack ? " selected" : "") + '>' +
-          escapeHtml(p.pack_id + "（" + (p.title || p.pack_id) + "｜" + tag + "）") + '</option>';
-      }).join("");
-      select.onchange = () => {
-        state.activePack = select.value;
-        renderTabs();
+      const curPackObj = list.find((p) => p.pack_id === state.activePack) || list[0];
+      const curTag = curPackObj ? (curPackObj.configure ? "已启用" : (curPackObj.already_configured ? "已配置" : "未启用")) : "";
+      document.getElementById("activePackBtnText").textContent = curPackObj
+        ? (curPackObj.pack_id + "（" + (curPackObj.title || curPackObj.pack_id) + "｜" + curTag + "）")
+        : "未选择";
+
+      const activeBtn = document.getElementById("activePackBtn");
+      activeBtn.onclick = () => {
+        openSingleMenu({
+          key: "active_pack",
+          anchorEl: activeBtn,
+          title: "选择默认激活策略",
+          currentValue: state.activePack,
+          minWidth: 280,
+          options: list.map((p) => ({
+            value: p.pack_id,
+            label: p.pack_id + "（" + (p.title || p.pack_id) + "）",
+            sub: (p.configure ? "已启用" : (p.already_configured ? "已配置" : "未启用")) + (p.description ? (" · " + p.description) : "")
+          })),
+          onSelect: (val) => {
+            state.activePack = val;
+            renderScopeAndActivePack();
+            renderTabs();
+          }
+        });
       };
     }
 
@@ -561,8 +1217,8 @@ export function renderSetupUiHtml({ token }) {
       wrap.innerHTML = Object.values(state.packs).map((p) => {
         const active = p.pack_id === state.currentTab;
         const statusPill = p.configure
-          ? '<span class="pill ok">本次配置</span>'
-          : (p.already_configured ? '<span class="pill">已配置</span>' : '<span class="pill">未配置</span>');
+          ? '<span class="pill ok">已启用</span>'
+          : (p.already_configured ? '<span class="pill">已配置</span>' : '<span class="pill">未启用</span>');
         const defPill = p.pack_id === state.activePack ? '<span class="pill primary">默认激活</span>' : "";
         return '<button type="button" class="tab-btn ' + (active ? "active" : "") + '" data-pack="' + escapeHtml(p.pack_id) + '">' +
           '<span>' + escapeHtml(p.pack_id) + '</span>' + statusPill + defPill +
@@ -570,6 +1226,7 @@ export function renderSetupUiHtml({ token }) {
       }).join("");
       wrap.querySelectorAll(".tab-btn").forEach((btn) => {
         btn.addEventListener("click", () => {
+          closeFloatingMenu();
           state.currentTab = btn.dataset.pack;
           renderTabs();
           renderPackPanel();
@@ -577,40 +1234,155 @@ export function renderSetupUiHtml({ token }) {
       });
     }
 
-    function renderPackPanel() {
+    function renderSkillsCellHtml(r, rIdx, isSecretary) {
+      const chips = r.default_skills.map((sk) =>
+        '<span class="skill-pill" title="' + escapeHtml(sk) + '">' +
+          '<span>' + escapeHtml(sk) + '</span>' +
+          '<button type="button" aria-label="移除 ' + escapeHtml(sk) + '" data-remove-skill="' + rIdx + ':' + escapeHtml(sk) + '">×</button>' +
+        '</span>'
+      ).join("");
+      const btnText = r.default_skills.length > 0 ? "+ 管理" : (isSecretary ? "默认无" : "+ 选择");
+      return '<div class="skills-box">' +
+        chips +
+        '<button type="button" class="btn btn-sm" data-open-skills="' + rIdx + '">' + btnText + '</button>' +
+      '</div>';
+    }
+
+    function updateSkillsCellDom(panel, p, rIdx) {
+      const slot = panel.querySelector('[data-skills-slot="' + rIdx + '"]');
+      if (!slot) return;
+      const r = p.roles[rIdx];
+      const isSecretary = r.role === "secretary";
+      slot.innerHTML = renderSkillsCellHtml(r, rIdx, isSecretary);
+      bindSkillsCellEvents(panel, p, rIdx);
+    }
+
+    function bindSkillsCellEvents(panel, p, rIdx) {
+      const slot = panel.querySelector('[data-skills-slot="' + rIdx + '"]');
+      if (!slot) return;
+      const r = p.roles[rIdx];
+      const isSecretary = r.role === "secretary";
+      const localSkills = state.loaded.local_skills || [];
+      const allowedSkills = isSecretary
+        ? localSkills.filter((s) => s === "orca-team" || s === "orca-team-setup")
+        : localSkills;
+
+      slot.querySelectorAll("[data-remove-skill]").forEach((btn) => {
+        btn.onclick = () => {
+          const idx = btn.dataset.removeSkill.indexOf(":");
+          const sk = btn.dataset.removeSkill.slice(idx + 1);
+          r.default_skills = r.default_skills.filter((x) => x !== sk);
+          updateSkillsCellDom(panel, p, rIdx);
+        };
+      });
+      const openBtn = slot.querySelector("[data-open-skills]");
+      if (openBtn) {
+        openBtn.onclick = () => {
+          openSkillMultiMenu({
+            key: "skills:" + p.pack_id + ":" + rIdx,
+            anchorEl: openBtn,
+            roleObj: r,
+            allowedSkills,
+            isSecretary,
+            onChange: () => updateSkillsCellDom(panel, p, rIdx)
+          });
+        };
+      }
+    }
+
+    function openModelPickerFor(panel, p, rIdx, cIdx, anchorEl) {
+      const cand = p.roles[rIdx].candidates[cIdx];
+      const agentId = String(cand.agent || "").trim();
+      const models = state.modelsCache[agentId] || [];
+      const options = [
+        { value: "", label: "留空（沿用 CLI 默认）", sub: "不强制传 --model", mono: false },
+        ...models.map((m) => ({ value: m, label: m, sub: agentId + " 可选模型", mono: true }))
+      ];
+      openSingleMenu({
+        key: "model:" + p.pack_id + ":" + rIdx + ":" + cIdx,
+        anchorEl,
+        title: agentId ? (agentId + " 模型列表") : "模型列表",
+        currentValue: cand.model || "",
+        searchable: true,
+        searchPlaceholder: "搜索模型 ID...",
+        minWidth: 260,
+        options,
+        onSelect: (val) => {
+          cand.model = val || null;
+          const inp = panel.querySelector('[data-cand-input="' + rIdx + ':' + cIdx + ':model"]');
+          if (inp) inp.value = cand.model || "";
+        }
+      });
+    }
+
+    async function fetchAndOpenModels(panel, p, rIdx, cIdx, btnEl) {
+      const cand = p.roles[rIdx].candidates[cIdx];
+      const agentId = String(cand.agent || "").trim();
+      if (!agentId) {
+        showToast("请先填写或选择一个 Agent", "error");
+        return;
+      }
+      const prevText = btnEl.textContent;
+      btnEl.disabled = true;
+      btnEl.textContent = "查询中...";
+      try {
+        const res = await apiFetch("/api/models?agent=" + encodeURIComponent(agentId));
+        const list = Array.isArray(res.models) ? res.models : [];
+        state.modelsCache[agentId] = list;
+        btnEl.disabled = false;
+        btnEl.textContent = prevText;
+        const comboAnchor = panel.querySelector('[data-model-combo="' + rIdx + ':' + cIdx + '"]') || btnEl;
+        if (list.length === 0) {
+          showToast("Orca 返回 " + agentId + " 暂无可选模型，留空将沿用 CLI 默认。", "info");
+        } else {
+          showToast("已加载 " + agentId + " 的 " + list.length + " 个可选模型", "ok");
+          openModelPickerFor(panel, p, rIdx, cIdx, comboAnchor);
+        }
+      } catch (err) {
+        btnEl.disabled = false;
+        btnEl.textContent = prevText;
+        showToast("查询模型失败：" + err.message, "error");
+      }
+    }
+
+    function renderPackPanel({ preserveScroll = true } = {}) {
+      const savedScrollY = preserveScroll ? window.scrollY : 0;
+      closeFloatingMenu();
+
       const p = state.packs[state.currentTab];
       const panel = document.getElementById("packPanel");
       if (!p) { panel.innerHTML = ""; return; }
 
       const installedSet = getInstalledAgentSet();
-      const localSkills = state.loaded.local_skills || [];
 
       let html = '<div class="pack-controls">' +
         '<div>' +
           '<label class="check-label">' +
             '<input type="checkbox" id="packConfigureToggle" ' + (p.configure ? "checked" : "") + ' />' +
-            '<span>独立配置策略 <code>' + escapeHtml(p.pack_id) + '</code>（' + escapeHtml(p.title || "") + '）</span>' +
+            '<span>启用 <code>' + escapeHtml(p.pack_id) + '</code>（' + escapeHtml(p.title || "") + '）</span>' +
           '</label>' +
           '<div class="hint" style="margin-top:4px;">' + escapeHtml(p.description || "") + '</div>' +
         '</div>' +
-        '<div style="display:flex;align-items:center;gap:12px;flex-wrap:wrap;">' +
-          '<label class="check-label" title="开启后执行成员完成单次任务并释放写权即关闭/退役，下个任务新开窗口">' +
+        '<div>' +
+          '<label class="check-label">' +
             '<input type="checkbox" id="packFreshToggle" ' + (p.fresh_worker_per_task ? "checked" : "") + ' />' +
             '<span>不复用执行 Agent（<code>fresh_worker_per_task</code>）</span>' +
           '</label>' +
+          '<div class="hint" style="margin-top:4px;">开启后每个小步任务都会新开 Agent，从而保证会话干净的上下文。</div>' +
         '</div>' +
       '</div>';
 
-      html += '<div class="table-wrap"><table><thead><tr>' +
-        '<th>身份</th><th>默认状态</th><th>Agent</th><th>模型</th><th>思考等级</th><th>载体</th><th>默认启用 Skill</th><th>说明</th>' +
-      '</tr></thead><tbody>';
+      html += '<div class="roles-shell">' +
+        '<div class="roles-head">' +
+          '<div>身份</div><div>默认状态</div><div>Agent</div><div>模型</div><div>思考等级</div><div>载体</div><div>默认启用 Skill</div>' +
+        '</div>';
 
       p.roles.forEach((r, rIdx) => {
         const cands = r.candidates.length ? r.candidates : [{ candidate_id: "primary", agent: "codex", model: null, effort: null, surface: null }];
         r.candidates = cands;
         const isSecretary = r.role === "secretary";
-        const stateVal = !r.enabled ? "disabled" : (r.default_active ? "default_active" : "on_demand");
 
+        html += '<div class="role-group">';
         cands.forEach((c, cIdx) => {
           const isPrimary = cIdx === 0;
           const displayRole = r.primary_deputy_mode ? (r.role + (isPrimary ? "(主)" : "(副)")) : r.role;
@@ -621,8 +1393,6 @@ export function renderSetupUiHtml({ token }) {
           const effortLevels = Array.isArray(cap?.effortLevels) ? cap.effortLevels : null;
           const effortDisabled = Boolean(cap && Array.isArray(cap.effortLevels) && cap.effortLevels.length === 0);
           const modelDisabled = Boolean(cap && cap.launchModel === "none");
-          const modelListId = "models_" + p.pack_id + "_" + rIdx + "_" + cIdx;
-          const cachedModels = state.modelsCache[agentClean] || [];
 
           const desc = r.primary_deputy_mode
             ? (isPrimary
@@ -630,10 +1400,12 @@ export function renderSetupUiHtml({ token }) {
                 : escapeHtml(r.title || r.role) + "（副角色）：独立协作与提交意见，由主角色接管并统一汇总报告")
             : escapeHtml(r.summary);
 
-          html += '<tr class="' + (r.primary_deputy_mode && !isPrimary ? "deputy-row" : "") + '">';
+          html += '<div class="role-row ' + (r.primary_deputy_mode && !isPrimary ? "deputy-row" : "") + '">';
+          html += '<div class="role-grid">';
 
-          // 身份列
-          html += '<td class="role-cell">' +
+          // 1. 身份
+          html += '<div class="cell cell-role">' +
+            '<div class="cell-label">身份</div>' +
             '<span class="role-tag ' + (r.primary_deputy_mode ? (isPrimary ? "primary" : "deputy") : "") + '">' + escapeHtml(displayRole) + '</span>' +
             '<div class="role-actions">';
           if (r.primary_deputy_mode && isPrimary) {
@@ -643,93 +1415,87 @@ export function renderSetupUiHtml({ token }) {
             html += '<button type="button" class="btn btn-sm" data-promote="' + rIdx + ':' + cIdx + '">设为(主)</button>';
             html += '<button type="button" class="btn btn-sm btn-danger" data-del-deputy="' + rIdx + ':' + cIdx + '">删除</button>';
           }
-          html += '</div></td>';
+          html += '</div></div>';
 
-          // 默认状态
+          // 2. 默认状态
+          html += '<div class="cell"><div class="cell-label">默认状态</div>';
           if (isSecretary) {
-            html += '<td><span class="pill">当前会话</span></td>';
+            html += '<div class="muted-cell"><span class="pill">当前会话</span></div>';
           } else if (isPrimary) {
-            html += '<td><select data-role-state="' + rIdx + '">' +
-              '<option value="default_active"' + (stateVal === "default_active" ? " selected" : "") + '>默认激活</option>' +
-              '<option value="on_demand"' + (stateVal === "on_demand" ? " selected" : "") + '>按需动态启用</option>' +
-              '<option value="disabled"' + (stateVal === "disabled" ? " selected" : "") + '>已禁用</option>' +
-            '</select></td>';
+            html += '<button type="button" class="picker-btn" data-pick-state="' + rIdx + '">' +
+              '<span class="picker-btn-text">' + escapeHtml(roleStateLabel(r)) + '</span>' +
+              '<span class="picker-btn-arrow"><span class="caret-icon"></span></span>' +
+            '</button>';
           } else {
-            html += '<td><span style="color:var(--muted);font-size:12px;">跟随主角色</span></td>';
+            html += '<div class="muted-cell">跟随主角色</div>';
           }
+          html += '</div>';
 
-          // Agent
-          html += '<td style="min-width:140px;">' +
-            '<input type="text" list="installedAgentsList" value="' + escapeHtml(c.agent || "") + '" placeholder="如 codex" data-cand-field="' + rIdx + ':' + cIdx + ':agent" />' +
-            (unknownAgent ? '<div class="agent-warn">未识别 Agent，保存后将由模型核对</div>' :
-              (notInstalled ? '<div class="agent-warn">本机未检测到已装此 Agent</div>' : '')) +
-          '</td>';
-
-          // 模型
-          html += '<td style="min-width:190px;">' +
-            '<div class="inline-group">' +
-              '<input type="text" list="' + escapeHtml(modelListId) + '" value="' + escapeHtml(c.model || "") + '" placeholder="' + (modelDisabled ? "不支持指定模型" : "留空 = CLI 默认") + '"' + (modelDisabled ? " disabled" : "") + ' data-cand-field="' + rIdx + ':' + cIdx + ':model" />' +
-              (modelDisabled ? "" : '<button type="button" class="btn btn-sm" title="按需从本机 Orca 查询该 Agent 真实可选模型" data-fetch-models="' + rIdx + ':' + cIdx + '">查模型</button>') +
+          // 3. Agent
+          html += '<div class="cell"><div class="cell-label">Agent</div>' +
+            '<div class="combo-wrap" data-agent-combo="' + rIdx + ':' + cIdx + '">' +
+              '<input type="text" value="' + escapeHtml(c.agent || "") + '" placeholder="如 codex" autocomplete="off" spellcheck="false" data-cand-input="' + rIdx + ':' + cIdx + ':agent" />' +
+              '<button type="button" class="combo-caret" title="从本机已装 Agent 中选择" data-pick-agent="' + rIdx + ':' + cIdx + '"><span class="caret-icon"></span></button>' +
             '</div>' +
-            '<datalist id="' + escapeHtml(modelListId) + '">' +
-              cachedModels.map((m) => '<option value="' + escapeHtml(m) + '"></option>').join("") +
-            '</datalist>' +
-          '</td>';
+            '<div data-agent-warn="' + rIdx + ':' + cIdx + '">' +
+              (unknownAgent ? '<div class="agent-warn">未识别 Agent，保存后由模型核对</div>' :
+                (notInstalled ? '<div class="agent-warn">本机未检测到已装此 Agent</div>' : '')) +
+            '</div>' +
+          '</div>';
 
-          // 思考等级
-          html += '<td style="min-width:115px;">';
+          // 4. 模型
+          html += '<div class="cell cell-model" data-model-cell="' + rIdx + ':' + cIdx + '"><div class="cell-label">模型</div>' +
+            '<div class="inline-group">' +
+              '<div class="combo-wrap' + (modelDisabled ? " disabled" : "") + '" data-model-combo="' + rIdx + ':' + cIdx + '">' +
+                '<input type="text" value="' + escapeHtml(c.model || "") + '" placeholder="' + (modelDisabled ? "不支持指定模型" : "留空 = CLI 默认") + '"' + (modelDisabled ? " disabled" : "") + ' autocomplete="off" spellcheck="false" data-cand-input="' + rIdx + ':' + cIdx + ':model" />' +
+                (modelDisabled ? "" : '<button type="button" class="combo-caret" title="展开模型列表" data-pick-model="' + rIdx + ':' + cIdx + '"><span class="caret-icon"></span></button>') +
+              '</div>' +
+              (modelDisabled ? "" : '<button type="button" class="btn btn-field" title="按需从本机 Orca 查询该 Agent 真实可选模型" data-fetch-models="' + rIdx + ':' + cIdx + '">查模型</button>') +
+            '</div>' +
+          '</div>';
+
+          // 5. 思考等级
+          html += '<div class="cell" data-effort-cell="' + rIdx + ':' + cIdx + '"><div class="cell-label">思考等级</div>';
           if (effortDisabled) {
-            html += '<select disabled><option>不支持</option></select>';
+            html += '<button type="button" class="picker-btn" disabled><span class="picker-btn-text">不支持</span><span class="picker-btn-arrow"><span class="caret-icon"></span></span></button>';
           } else if (effortLevels && effortLevels.length > 0) {
-            const curEff = String(c.effort || "");
-            const hasCustom = curEff && !effortLevels.includes(curEff);
-            html += '<select data-cand-field="' + rIdx + ':' + cIdx + ':effort">' +
-              '<option value="">默认</option>' +
-              effortLevels.map((lv) => '<option value="' + escapeHtml(lv) + '"' + (curEff === lv ? " selected" : "") + '>' + escapeHtml(lv) + '</option>').join("") +
-              (hasCustom ? '<option value="' + escapeHtml(curEff) + '" selected>' + escapeHtml(curEff) + '</option>' : '') +
-            '</select>';
+            html += '<button type="button" class="picker-btn" data-pick-effort="' + rIdx + ':' + cIdx + '">' +
+              '<span class="picker-btn-text">' + escapeHtml(c.effort || "默认") + '</span>' +
+              '<span class="picker-btn-arrow"><span class="caret-icon"></span></span>' +
+            '</button>';
           } else {
-            html += '<input type="text" value="' + escapeHtml(c.effort || "") + '" placeholder="默认" data-cand-field="' + rIdx + ':' + cIdx + ':effort" />';
+            html += '<input type="text" class="control-input" value="' + escapeHtml(c.effort || "") + '" placeholder="默认" autocomplete="off" spellcheck="false" data-cand-input="' + rIdx + ':' + cIdx + ':effort" />';
           }
-          html += '</td>';
+          html += '</div>';
 
-          // 载体
-          const curSurf = c.surface || "";
-          html += '<td style="min-width:120px;"><select data-cand-field="' + rIdx + ':' + cIdx + ':surface">' +
-            '<option value=""' + (!curSurf ? " selected" : "") + '>跟随 Orca</option>' +
-            '<option value="chat"' + (curSurf === "chat" ? " selected" : "") + '>chat</option>' +
-            '<option value="terminal"' + (curSurf === "terminal" ? " selected" : "") + '>terminal</option>' +
-          '</select></td>';
+          // 6. 载体
+          html += '<div class="cell"><div class="cell-label">载体</div>' +
+            '<button type="button" class="picker-btn" data-pick-surface="' + rIdx + ':' + cIdx + '">' +
+              '<span class="picker-btn-text">' + escapeHtml(surfaceLabel(c.surface)) + '</span>' +
+              '<span class="picker-btn-arrow"><span class="caret-icon"></span></span>' +
+            '</button>' +
+          '</div>';
 
-          // 默认启用 Skill
+          // 7. 默认启用 Skill
+          html += '<div class="cell cell-skills"><div class="cell-label">默认启用 Skill</div>';
           if (isPrimary) {
-            const skillCsv = r.default_skills.join(", ");
-            const allowedChips = isSecretary
-              ? localSkills.filter((s) => s === "orca-team" || s === "orca-team-setup")
-              : localSkills;
-            html += '<td class="skills-cell">' +
-              '<input type="text" value="' + escapeHtml(skillCsv) + '" placeholder="' + (isSecretary ? "仅限 orca-team" : "逗号分隔，可留空") + '" data-role-skills="' + rIdx + '" />' +
-              (allowedChips.length > 0
-                ? '<div class="skill-chips">' + allowedChips.slice(0, 12).map((sk) => {
-                    const sel = r.default_skills.includes(sk);
-                    return '<span class="chip ' + (sel ? "selected" : "") + '" data-toggle-skill="' + rIdx + ':' + escapeHtml(sk) + '">' + escapeHtml(sk) + '</span>';
-                  }).join("") + '</div>'
-                : '') +
-            '</td>';
+            html += '<div data-skills-slot="' + rIdx + '">' + renderSkillsCellHtml(r, rIdx, isSecretary) + '</div>';
           } else {
-            html += '<td><span style="color:var(--muted);font-size:12px;">共用本岗位 Skill</span></td>';
+            html += '<div class="muted-cell">共用本岗位 Skill</div>';
           }
+          html += '</div>';
 
-          // 说明
-          html += '<td class="desc-cell">' + desc + '</td>';
-          html += '</tr>';
+          html += '</div>'; // .role-grid
+          html += '<div class="role-desc"><span class="role-desc-tag">说明：</span><span>' + desc + '</span></div>';
+          html += '</div>'; // .role-row
         });
+        html += '</div>'; // .role-group
       });
 
-      html += '</tbody></table></div>';
+      html += '</div>'; // .roles-shell
       panel.innerHTML = html;
 
-      // Wire events
+      // Wire top pack toggles
       document.getElementById("packConfigureToggle").onchange = (e) => {
         p.configure = e.target.checked;
         renderScopeAndActivePack();
@@ -738,6 +1504,8 @@ export function renderSetupUiHtml({ token }) {
       document.getElementById("packFreshToggle").onchange = (e) => {
         p.fresh_worker_per_task = e.target.checked;
       };
+
+      // Wire primary/deputy actions
       panel.querySelectorAll("[data-add-deputy]").forEach((btn) => {
         btn.onclick = () => {
           const r = p.roles[Number(btn.dataset.addDeputy)];
@@ -776,87 +1544,194 @@ export function renderSetupUiHtml({ token }) {
           }
         };
       });
-      panel.querySelectorAll("[data-role-state]").forEach((sel) => {
-        sel.onchange = () => {
-          const r = p.roles[Number(sel.dataset.roleState)];
-          if (sel.value === "disabled") { r.enabled = false; r.default_active = false; }
-          else if (sel.value === "default_active") { r.enabled = true; r.default_active = true; }
-          else { r.enabled = true; r.default_active = false; }
+
+      // Wire custom state pickers
+      panel.querySelectorAll("[data-pick-state]").forEach((btn) => {
+        btn.onclick = () => {
+          const rIdx = Number(btn.dataset.pickState);
+          const r = p.roles[rIdx];
+          const curVal = !r.enabled ? "disabled" : (r.default_active ? "default_active" : "on_demand");
+          openSingleMenu({
+            key: "state:" + p.pack_id + ":" + rIdx,
+            anchorEl: btn,
+            currentValue: curVal,
+            minWidth: 170,
+            options: [
+              { value: "default_active", label: "默认激活", sub: "开工时默认拉起" },
+              { value: "on_demand", label: "按需启用", sub: "需要时再拉起" },
+              { value: "disabled", label: "已禁用", sub: "本策略不启用" }
+            ],
+            onSelect: (val) => {
+              if (val === "disabled") { r.enabled = false; r.default_active = false; }
+              else if (val === "default_active") { r.enabled = true; r.default_active = true; }
+              else { r.enabled = true; r.default_active = false; }
+              btn.querySelector(".picker-btn-text").textContent = roleStateLabel(r);
+            }
+          });
         };
       });
-      panel.querySelectorAll("[data-cand-field]").forEach((el) => {
-        const handler = () => {
-          const [rIdxStr, cIdxStr, field] = el.dataset.candField.split(":");
-          const cand = p.roles[Number(rIdxStr)].candidates[Number(cIdxStr)];
-          const val = el.value.trim();
+
+      // Wire custom Agent dropdown carets
+      panel.querySelectorAll("[data-pick-agent]").forEach((btn) => {
+        btn.onclick = () => {
+          const [rIdx, cIdx] = btn.dataset.pickAgent.split(":").map(Number);
+          const cand = p.roles[rIdx].candidates[cIdx];
+          const comboAnchor = panel.querySelector('[data-agent-combo="' + rIdx + ':' + cIdx + '"]') || btn;
+          openSingleMenu({
+            key: "agent:" + p.pack_id + ":" + rIdx + ":" + cIdx,
+            anchorEl: comboAnchor,
+            title: "选择本机已装 Agent",
+            currentValue: cand.agent || "",
+            minWidth: 230,
+            options: getAgentOptions(),
+            onSelect: (val) => {
+              const changed = cand.agent !== val;
+              cand.agent = val;
+              if (changed) {
+                const cap = getAgentCap(val);
+                if (cap && cap.launchModel === "none") { cand.model = null; cand.effort = null; }
+                else if (cap && Array.isArray(cap.effortLevels) && cap.effortLevels.length === 0) { cand.effort = null; }
+                renderPackPanel();
+              }
+            }
+          });
+        };
+      });
+
+      // Wire text inputs (update in-place while typing, NEVER lose focus)
+      panel.querySelectorAll("[data-cand-input]").forEach((inp) => {
+        const [rIdxStr, cIdxStr, field] = inp.dataset.candInput.split(":");
+        const rIdx = Number(rIdxStr);
+        const cIdx = Number(cIdxStr);
+        const cand = p.roles[rIdx].candidates[cIdx];
+        let prevAgent = cand.agent;
+
+        inp.addEventListener("input", () => {
+          const val = inp.value.trim();
           if (field === "agent") {
-            const changed = cand.agent !== val;
             cand.agent = val;
-            if (changed) {
+            const warnEl = panel.querySelector('[data-agent-warn="' + rIdx + ':' + cIdx + '"]');
+            if (warnEl) {
               const cap = getAgentCap(val);
-              if (cap && cap.launchModel === "none") { cand.model = null; cand.effort = null; }
-              else if (cap && Array.isArray(cap.effortLevels) && cap.effortLevels.length === 0) { cand.effort = null; }
-              renderPackPanel();
+              const unk = val && !cap;
+              const uninst = val && cap && installedSet && !installedSet.has(val);
+              warnEl.innerHTML = unk
+                ? '<div class="agent-warn">未识别 Agent，保存后由模型核对</div>'
+                : (uninst ? '<div class="agent-warn">本机未检测到已装此 Agent</div>' : "");
             }
           } else if (field === "model") {
             cand.model = val || null;
           } else if (field === "effort") {
             cand.effort = val || null;
-          } else if (field === "surface") {
-            cand.surface = val || null;
           }
-        };
-        el.onchange = handler;
-        if (el.tagName === "INPUT" && el.dataset.candField.endsWith(":model")) {
-          el.oninput = handler;
+        });
+
+        if (field === "agent") {
+          inp.addEventListener("blur", () => {
+            const val = inp.value.trim();
+            if (val !== prevAgent) {
+              const oldCap = getAgentCap(prevAgent);
+              const newCap = getAgentCap(val);
+              prevAgent = val;
+              const oldModelOff = Boolean(oldCap && oldCap.launchModel === "none");
+              const newModelOff = Boolean(newCap && newCap.launchModel === "none");
+              const oldEffSig = Array.isArray(oldCap?.effortLevels) ? oldCap.effortLevels.join(",") : "*";
+              const newEffSig = Array.isArray(newCap?.effortLevels) ? newCap.effortLevels.join(",") : "*";
+              if (newModelOff) { cand.model = null; cand.effort = null; }
+              else if (newCap && Array.isArray(newCap.effortLevels) && newCap.effortLevels.length === 0) { cand.effort = null; }
+              if (oldModelOff !== newModelOff || oldEffSig !== newEffSig) {
+                setTimeout(() => {
+                  if (!floatState.open) renderPackPanel();
+                }, 150);
+              }
+            }
+          });
         }
       });
-      panel.querySelectorAll("[data-role-skills]").forEach((el) => {
-        el.onchange = () => {
-          const r = p.roles[Number(el.dataset.roleSkills)];
-          r.default_skills = Array.from(new Set(el.value.split(",").map((s) => s.trim()).filter(Boolean)));
-          renderPackPanel();
-        };
-      });
-      panel.querySelectorAll("[data-toggle-skill]").forEach((chip) => {
-        chip.onclick = () => {
-          const idx = chip.dataset.toggleSkill.indexOf(":");
-          const rIdx = Number(chip.dataset.toggleSkill.slice(0, idx));
-          const sk = chip.dataset.toggleSkill.slice(idx + 1);
-          const r = p.roles[rIdx];
-          if (r.default_skills.includes(sk)) {
-            r.default_skills = r.default_skills.filter((s) => s !== sk);
-          } else {
-            r.default_skills = [...r.default_skills, sk];
+
+      // Wire Model dropdown carets & 查模型 buttons
+      panel.querySelectorAll("[data-pick-model]").forEach((btn) => {
+        btn.onclick = () => {
+          const [rIdx, cIdx] = btn.dataset.pickModel.split(":").map(Number);
+          const cand = p.roles[rIdx].candidates[cIdx];
+          const agentId = String(cand.agent || "").trim();
+          const comboAnchor = panel.querySelector('[data-model-combo="' + rIdx + ':' + cIdx + '"]') || btn;
+          if (!state.modelsCache[agentId]) {
+            const fetchBtn = panel.querySelector('[data-fetch-models="' + rIdx + ':' + cIdx + '"]');
+            if (fetchBtn) {
+              fetchAndOpenModels(panel, p, rIdx, cIdx, fetchBtn);
+              return;
+            }
           }
-          renderPackPanel();
+          openModelPickerFor(panel, p, rIdx, cIdx, comboAnchor);
         };
       });
       panel.querySelectorAll("[data-fetch-models]").forEach((btn) => {
-        btn.onclick = async () => {
+        btn.onclick = () => {
           const [rIdx, cIdx] = btn.dataset.fetchModels.split(":").map(Number);
-          const cand = p.roles[rIdx].candidates[cIdx];
-          const agentId = String(cand.agent || "").trim();
-          if (!agentId) return;
-          btn.disabled = true;
-          btn.textContent = "查询中...";
-          try {
-            const res = await apiFetch("/api/models?agent=" + encodeURIComponent(agentId));
-            state.modelsCache[agentId] = res.models || [];
-            renderPackPanel();
-            if (!res.models || res.models.length === 0) {
-              alert("Orca 返回该 Agent 暂无可选模型列表，留空将沿用 CLI 默认模型。");
-            }
-          } catch (err) {
-            alert("查询模型失败：" + err.message);
-            btn.disabled = false;
-            btn.textContent = "查模型";
-          }
+          fetchAndOpenModels(panel, p, rIdx, cIdx, btn);
         };
       });
+
+      // Wire Effort pickers
+      panel.querySelectorAll("[data-pick-effort]").forEach((btn) => {
+        btn.onclick = () => {
+          const [rIdx, cIdx] = btn.dataset.pickEffort.split(":").map(Number);
+          const cand = p.roles[rIdx].candidates[cIdx];
+          const cap = getAgentCap(cand.agent);
+          const levels = Array.isArray(cap?.effortLevels) ? cap.effortLevels : [];
+          const opts = [
+            { value: "", label: "默认", sub: "沿用 CLI/模型默认" },
+            ...levels.map((lv) => ({ value: lv, label: lv, mono: true }))
+          ];
+          if (cand.effort && !levels.includes(cand.effort)) {
+            opts.push({ value: cand.effort, label: cand.effort, sub: "当前自定义值", mono: true });
+          }
+          openSingleMenu({
+            key: "effort:" + p.pack_id + ":" + rIdx + ":" + cIdx,
+            anchorEl: btn,
+            currentValue: cand.effort || "",
+            minWidth: 150,
+            options: opts,
+            onSelect: (val) => {
+              cand.effort = val || null;
+              btn.querySelector(".picker-btn-text").textContent = cand.effort || "默认";
+            }
+          });
+        };
+      });
+
+      // Wire Surface pickers
+      panel.querySelectorAll("[data-pick-surface]").forEach((btn) => {
+        btn.onclick = () => {
+          const [rIdx, cIdx] = btn.dataset.pickSurface.split(":").map(Number);
+          const cand = p.roles[rIdx].candidates[cIdx];
+          openSingleMenu({
+            key: "surface:" + p.pack_id + ":" + rIdx + ":" + cIdx,
+            anchorEl: btn,
+            currentValue: cand.surface || "",
+            minWidth: 180,
+            options: [
+              { value: "", label: "跟随 Orca", sub: "按 Orca 默认模式启动" },
+              { value: "chat", label: "chat", sub: "Orca 原生聊天界面", mono: true },
+              { value: "terminal", label: "terminal", sub: "Orca 终端 CLI", mono: true }
+            ],
+            onSelect: (val) => {
+              cand.surface = val || null;
+              btn.querySelector(".picker-btn-text").textContent = surfaceLabel(cand.surface);
+            }
+          });
+        };
+      });
+
+      // Wire Skill cells
+      p.roles.forEach((_, rIdx) => bindSkillsCellEvents(panel, p, rIdx));
+
+      if (preserveScroll) window.scrollTo(0, savedScrollY);
     }
 
     function showDone({ cancelled, draftFile, validation }) {
+      closeFloatingMenu();
       state.closed = true;
       document.getElementById("appWrap").style.display = "none";
       document.getElementById("footerBar").style.display = "none";
@@ -928,12 +1803,6 @@ export function renderSetupUiHtml({ token }) {
         };
       }
 
-      const dl = document.getElementById("installedAgentsList");
-      const agentOptions = Array.isArray(data.installed_agents) && data.installed_agents.length > 0
-        ? data.installed_agents.map((a) => a.id)
-        : Object.keys(data.known_agents || {});
-      dl.innerHTML = agentOptions.map((id) => '<option value="' + escapeHtml(id) + '"></option>').join("");
-
       const hint = document.getElementById("installedAgentsHint");
       if (Array.isArray(data.installed_agents) && data.installed_agents.length > 0) {
         hint.textContent = "本机 Orca 已装 Agent：" + data.installed_agents.map((a) => a.id).join("、");
@@ -945,7 +1814,7 @@ export function renderSetupUiHtml({ token }) {
 
       renderScopeAndActivePack();
       renderTabs();
-      renderPackPanel();
+      renderPackPanel({ preserveScroll: false });
       tickTimer();
 
       document.getElementById("validateBtn").onclick = async () => {
@@ -958,13 +1827,14 @@ export function renderSetupUiHtml({ token }) {
           renderIssues(res.validation);
           if (res.validation.valid && (!res.validation.warnings || res.validation.warnings.length === 0)) {
             const box = document.getElementById("issuesBox");
-            box.className = "issues visible";
-            box.style.borderColor = "var(--green)";
-            box.style.background = "var(--green-bg)";
+            box.className = "issues visible ok-box";
             box.innerHTML = "<strong>预检通过，未发现错误或拼写警告。</strong>";
+            showToast("预检通过，无错误", "ok");
+          } else {
+            window.scrollTo({ top: 0, behavior: "smooth" });
           }
         } catch (err) {
-          alert("预检失败：" + err.message);
+          showToast("预检失败：" + err.message, "error");
         }
       };
 
@@ -980,7 +1850,7 @@ export function renderSetupUiHtml({ token }) {
           });
           showDone({ cancelled: false, draftFile: res.draft_file, validation: res.validation });
         } catch (err) {
-          alert("保存草稿失败：" + err.message);
+          showToast("保存草稿失败：" + err.message, "error");
           btn.disabled = false;
           btn.textContent = "暂存草稿并关闭服务";
         }

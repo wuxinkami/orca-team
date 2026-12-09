@@ -444,23 +444,11 @@ function isAllowedLoopbackHost(hostHeader, port) {
   return normalized === `127.0.0.1:${port}` || normalized === `localhost:${port}`;
 }
 
-export async function openSetupUrl({ url, orcaClient = null, worktree = null, noOpen = false, platform = process.platform } = {}) {
+export async function openSetupUrl({ url, noOpen = false, platform = process.platform, spawnFn = spawn } = {}) {
   if (noOpen) return { opened_via: "manual_url", tab_page_id: null };
 
-  // 1. Prefer Orca's embedded browser tab via `orca tab create --url <url> --focus --json`
-  if (orcaClient && typeof orcaClient.tabCreate === "function") {
-    try {
-      const res = await orcaClient.tabCreate({ url, worktree, focus: true }, { allowErrorEnvelope: true });
-      if (res?.ok === true) {
-        const pageId = res.result?.browserPageId || res.result?.tab?.browserPageId || res.result?.pageId || res.result?.id || null;
-        return { opened_via: "orca_tab", tab_page_id: pageId };
-      }
-    } catch {
-      // Fall through to system browser
-    }
-  }
-
-  // 2. Fallback to system default browser
+  // Open in the user's system default browser (Edge/Chrome/Safari/etc.) so interactive
+  // controls work reliably without Orca embedded webview quirks.
   try {
     let cmd;
     let args;
@@ -474,9 +462,24 @@ export async function openSetupUrl({ url, orcaClient = null, worktree = null, no
       cmd = "xdg-open";
       args = [url];
     }
-    const child = spawn(cmd, args, { detached: true, stdio: "ignore" });
-    child.on("error", () => {});
-    child.unref();
+    const child = spawnFn(cmd, args, { detached: true, stdio: "ignore" });
+    const spawned = await new Promise((resolve) => {
+      let settled = false;
+      const done = (ok) => {
+        if (settled) return;
+        settled = true;
+        resolve(ok);
+      };
+      if (child && typeof child.once === "function") {
+        child.once("error", () => done(false));
+        child.once("spawn", () => done(true));
+        setTimeout(() => done(true), 120).unref();
+      } else {
+        done(true);
+      }
+    });
+    if (!spawned) return { opened_via: "manual_url", tab_page_id: null };
+    if (child && typeof child.unref === "function") child.unref();
     return { opened_via: "system_browser", tab_page_id: null };
   } catch {
     return { opened_via: "manual_url", tab_page_id: null };

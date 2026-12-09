@@ -2084,7 +2084,43 @@ test("all orca-team config and runtime files stay strictly under .agents/orca-te
   assert.equal(fs.realpathSync(reinit.result.target_file), fs.realpathSync(path.join(homeDir, ".agents", "orca-team", "packs", "default", "routing.json")));
 });
 
-test("setup ui opens temporary loopback configurator in Orca tab, writes draft only inside .agents/orca-team/, auto-closes port on submit, and setup ui-draft detects typos like codez", async (t) => {
+test("openSetupUrl opens the system default browser across platforms without using Orca embedded tabs", async () => {
+  const { openSetupUrl } = await import("../skills/orca-team/lib/setup/ui-server.mjs");
+  const calls = [];
+  const makeFakeSpawn = ({ fail = false } = {}) => (cmd, args, opts) => {
+    calls.push({ cmd, args, opts });
+    const listeners = {};
+    const child = {
+      once(ev, fn) { listeners[ev] = fn; return child; },
+      unref() {}
+    };
+    setImmediate(() => {
+      if (fail) listeners.error?.(new Error("ENOENT"));
+      else listeners.spawn?.();
+    });
+    return child;
+  };
+
+  const url = "http://127.0.0.1:41234/?token=abc";
+  assert.deepEqual(await openSetupUrl({ url, noOpen: true, spawnFn: makeFakeSpawn() }), { opened_via: "manual_url", tab_page_id: null });
+  assert.equal(calls.length, 0);
+
+  assert.deepEqual(await openSetupUrl({ url, platform: "linux", spawnFn: makeFakeSpawn() }), { opened_via: "system_browser", tab_page_id: null });
+  assert.deepEqual(calls.at(-1).cmd, "xdg-open");
+  assert.deepEqual(calls.at(-1).args, [url]);
+
+  assert.deepEqual(await openSetupUrl({ url, platform: "darwin", spawnFn: makeFakeSpawn() }), { opened_via: "system_browser", tab_page_id: null });
+  assert.deepEqual(calls.at(-1).cmd, "open");
+  assert.deepEqual(calls.at(-1).args, [url]);
+
+  assert.deepEqual(await openSetupUrl({ url, platform: "win32", spawnFn: makeFakeSpawn() }), { opened_via: "system_browser", tab_page_id: null });
+  assert.deepEqual(calls.at(-1).cmd, "cmd");
+  assert.deepEqual(calls.at(-1).args, ["/c", "start", "", url]);
+
+  assert.deepEqual(await openSetupUrl({ url, platform: "linux", spawnFn: makeFakeSpawn({ fail: true }) }), { opened_via: "manual_url", tab_page_id: null });
+});
+
+test("setup ui opens temporary loopback configurator without Orca tab, writes draft only inside .agents/orca-team/, auto-closes port on submit, and setup ui-draft detects typos like codez", async (t) => {
   const { homeDir, wsDir, statePath, baseEnv } = createCliFixture(t);
   t.after(() => {
     try { runCli(["setup", "ui-stop", "--clean-draft"], baseEnv, { expectOk: false }); } catch { /* ignore */ }
@@ -2096,10 +2132,10 @@ test("setup ui opens temporary loopback configurator in Orca tab, writes draft o
   const formalMattPath = path.join(homeDir, ".agents", "orca-team", "packs", "mattpocock", "routing.json");
   assert.equal(fs.existsSync(formalMattPath), false);
 
-  // 1. Launch temporary setup UI in background mode -> opens Orca embedded browser tab (`orca tab create`)
-  const started = runCli(["setup", "ui", "--workspace", wsDir, "--timeout-sec", "60"], baseEnv).result;
-  assert.equal(started.opened_via, "orca_tab");
-  assert.equal(started.tab_page_id, "page_1");
+  // 1. Launch temporary setup UI in background mode (--no-open in test to avoid popping a real desktop browser)
+  const started = runCli(["setup", "ui", "--workspace", wsDir, "--no-open", "--timeout-sec", "60"], baseEnv).result;
+  assert.equal(started.opened_via, "manual_url");
+  assert.equal(started.tab_page_id, null);
   assert.ok(started.port > 0);
   assert.ok(started.pid > 0);
   assert.ok(started.url.startsWith(`http://127.0.0.1:${started.port}/?token=`));
@@ -2108,11 +2144,9 @@ test("setup ui opens temporary loopback configurator in Orca tab, writes draft o
     "draft file MUST stay strictly under ~/.agents/orca-team/"
   );
 
-  // Verify Orca fake state recorded tab create with --focus
+  // Verify Orca embedded tab is NOT opened (system browser is used instead)
   const fakeTabs = readState(statePath).tabs || [];
-  assert.equal(fakeTabs.length, 1);
-  assert.equal(fakeTabs[0].url, started.url);
-  assert.equal(fakeTabs[0].focus, true);
+  assert.equal(fakeTabs.length, 0);
 
   const parsedUrl = new URL(started.url);
   const token = parsedUrl.searchParams.get("token");
@@ -2138,6 +2172,11 @@ test("setup ui opens temporary loopback configurator in Orca tab, writes draft o
   const htmlText = await htmlRes.text();
   assert.match(htmlText, /Orca Team 配置台/);
   assert.match(htmlText, /暂存草稿并关闭服务/);
+  assert.match(htmlText, /启用 <code>/);
+  assert.match(htmlText, /开启后每个小步任务都会新开 Agent，从而保证会话干净的上下文。/);
+  assert.doesNotMatch(htmlText, /<select[\s>]/i, "must avoid native <select> popups that drift in Orca embedded webview");
+  assert.doesNotMatch(htmlText, /<datalist[\s>]/i, "must avoid native <datalist> popups that drift in Orca embedded webview");
+  assert.doesNotMatch(htmlText, /\balert\s*\(/, "must avoid blocking alert() in Orca embedded webview");
 
   const stateRes = await (await fetch(`${baseUrl}/api/state`, { headers: { "X-Orca-Setup-Token": token } })).json();
   assert.equal(stateRes.ok, true);
