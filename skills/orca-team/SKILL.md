@@ -22,7 +22,8 @@ node "$team_cli" setup pack list --workspace "$workspace" --json
 
 - **无秘书冷启动与后补秘书**：工作区不以绑定秘书为开工前提。即便是含秘书角色的策略，也可跳过 `secretary bind`，经用户授权后直接由当前会话调用 `round start` / `roster kickoff-confirm` / `member open` 开工；后续随时可补绑 `secretary bind`（自动保留已有席位、成员、写单与本轮分工表，不清空名册）。
 - **开窗资格软约束，执行命令硬封装**：谁应该开窗由当前策略的 `orchestration.md` / `roles/*.md` 软约定；所有实际开窗动作统一经 `orca-team.mjs` 封装执行。调用 `status` 或 `roster list` 可查看 `secretary_status`（`unbound` / `active` / `offline` / `unverifiable`）：若存在已核实在岗秘书（`active`）且策略约定由秘书集中开窗，默认向秘书发开窗请求；否则按策略与用户授权直接调用 `member open`。
-- **唯一会话分工表（Session Schedule）**：每轮维护唯一一份经用户确认的角色与 Agent/模型/思考等级/载体绑定表（同步记录在 `~/.agents/orca-team/session/`）。若当前策略声明需要开工确认（默认开启），开工前必须先运行 `roster kickoff-plan --markdown` 向用户展示完整确认表，收到用户明确答复后再执行 `roster kickoff-confirm` 锁定本轮分工表。**分工表一经确立，任何成员（包括后补绑定的秘书）均不得私自篡改绑定**，策略目录内 `routing.json` 的改动亦不静默改写当前轮次绑定；开窗时由 `orca-team.mjs` 查表硬执行。
+- **唯一会话分工表（Session Schedule）与 Worktree 必答确认**：每轮维护唯一一份经用户确认的角色与 Agent/模型/思考等级/载体绑定表（同步记录在 `~/.agents/orca-team/session/`）。若当前策略声明需要开工确认（默认开启），开工前必须先运行 `roster kickoff-plan --markdown` 向用户展示完整确认表；在 Git 工作区中确认表会自动带出**任务临时 Worktree 选择**（`local` / `new` + `--base-branch` / `per_task`，默认 `ask` 必答），收到用户明确答复后再执行 `roster kickoff-confirm --worktree-choice ...` 锁定本轮分工表与 Worktree 策略。**分工表一经确立，任何成员（包括后补绑定的秘书）均不得私自篡改绑定**，策略目录内 `routing.json` 的改动亦不静默改写当前轮次绑定；开窗时由 `orca-team.mjs` 查表硬执行。
+- **多任务并行 PM 与托管子工作树（Managed Task Worktree）**：同任务的主/副 PM 始终视为 1 个 PM 组；若当前策略开启 `allow_multi_pm: true`，1 位当值秘书可在主控工作区同时开启多个不同任务的独立 PM（未指定 `--task` 时自动分配 `t01`、`t02`…）。启用新开临时 Worktree 模式时，`grill`、设计席位与 PM 领单留在主控工作区，首次为任务开启代码实施/测试/审查席位时由 `orca-team.mjs` 自动从基线分支懒创建临时 Orca Worktree 并绑定该任务；子工作树内成员共享主控名册与原生邮件，写单按工作树隔离互不冲突；任务代码经纯 Git 合入目标基线后，再经 `worktree close`（三重门禁：成员全退、无未结写单、分支已合入或显式 `--discard-unmerged`）关闭临时 Orca 工作区并清理 Git wt。
 
 ```bash
 # 可选：用户指定当前会话担任秘书时才绑定（Hermes Chat 不支持绑定）
@@ -31,7 +32,7 @@ node "$team_cli" secretary bind --workspace "$workspace" --json
 # 通用入场、分工表确认与开窗（有/无秘书均可用）
 node "$team_cli" round start --workspace "$workspace" --pack "$pack" --json
 node "$team_cli" roster kickoff-plan --workspace "$workspace" --markdown
-node "$team_cli" roster kickoff-confirm --workspace "$workspace" --plan-hash "$plan_hash" --user-reply "$reply" --json
+node "$team_cli" roster kickoff-confirm --workspace "$workspace" --plan-hash "$plan_hash" --worktree-choice "$choice" --base-branch "$base" --user-reply "$reply" --json
 node "$team_cli" member open --workspace "$workspace" --role "$role" --json
 ```
 
@@ -55,6 +56,7 @@ node "$team_cli" member open --workspace "$workspace" --role "$role" --json
 | 可选秘书任期管理 | `secretary bind`、`secretary transfer`、`secretary takeover` |
 | 发信、派工与技能 | [派工与技能](references/dispatch-and-skills.md) |
 | 写单核权与 Git | [写权与 Git](references/write-claims-and-git.md) |
+| 托管子工作树管理 | `worktree list`、`worktree close --task <id> [--delete-branch] [--discard-unmerged]` |
 | 受控交接换代 | `handoff request`；详见[交接协议](references/handoff-protocol.md) |
 | 独立审查与显式翻译 | [审查与翻译命令](references/dual-review-and-translator.md) |
 | 配置与创作编排策略 | [策略配置与创作技能](../orca-team-setup/SKILL.md) |

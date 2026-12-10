@@ -4,6 +4,8 @@ import { fileURLToPath } from "node:url";
 import { createOrcaClient, resolveOrcaCli } from "../orca-cli.mjs";
 import { loadHostConfig } from "../config.mjs";
 import { getRuntimeDir, resolveWorkspaceLive, verifyLiveCaller } from "../workspace.mjs";
+import { readRoster } from "../runtime/roster-store.mjs";
+import { getActiveManagedWorktrees, lookupHomeForWorktree } from "../domain/worktrees.mjs";
 
 export function getClient(homeDir, { forMail = false } = {}) {
   const hostConfig = loadHostConfig({ homeDir });
@@ -13,14 +15,61 @@ export function getClient(homeDir, { forMail = false } = {}) {
 
 export async function resolveContext(flags, { homeDir, forMail = false, requireCaller = true } = {}) {
   const orcaClient = getClient(homeDir, { forMail });
-  const workspace = await resolveWorkspaceLive({
+  const physicalWorkspace = await resolveWorkspaceLive({
     orcaClient,
     workspacePath: flags.workspace || null,
     repoId: flags["repo-id"] || null,
     worktreeAddress: flags.worktree || null,
     requireMainWorktree: Boolean(flags["main-worktree"])
   });
+
+  // ADR 0007 Federation: if caller runs inside a Managed Task Worktree, transparently resolve back to its Home Workspace Team!
+  let workspace = physicalWorkspace;
+  const link = lookupHomeForWorktree(homeDir, {
+    worktreeId: physicalWorkspace.worktreeId,
+    worktreeAddress: physicalWorkspace.address?.worktree || null,
+    workspacePath: physicalWorkspace.workspaceRoot
+  });
+  if (link && link.home_workspace_key && link.home_workspace_key !== physicalWorkspace.key) {
+    try {
+      workspace = await resolveWorkspaceLive({
+        orcaClient,
+        worktreeId: link.home_worktree_id || null,
+        worktreeAddress: link.home_worktree_address || null,
+        workspacePath: link.home_workspace_root || null
+      });
+    } catch {
+      workspace = {
+        key: link.home_workspace_key,
+        workspaceType: "worktree",
+        worktreeId: link.home_worktree_id || null,
+        repoId: physicalWorkspace.repoId || null,
+        hostId: physicalWorkspace.hostId || null,
+        workspaceRoot: link.home_workspace_root || physicalWorkspace.workspaceRoot,
+        address: {
+          environment: physicalWorkspace.address?.environment || null,
+          worktree: link.home_worktree_address || (link.home_worktree_id ? `id:${link.home_worktree_id}` : physicalWorkspace.address?.worktree)
+        }
+      };
+    }
+  }
+
   const runtimeDir = getRuntimeDir(workspace.key, { homeDir });
+  const storedRoster = readRoster(runtimeDir);
+  const activeManaged = getActiveManagedWorktrees(storedRoster);
+  const allowedWorkspaces = [
+    {
+      expectedWorktreeId: workspace.worktreeId,
+      expectedWorktree: workspace.address?.worktree || null,
+      expectedWorkspaceRoot: workspace.workspaceRoot
+    },
+    ...activeManaged.map((wt) => ({
+      expectedWorktreeId: wt.worktree_id,
+      expectedWorktree: wt.address_worktree || `id:${wt.worktree_id}`,
+      expectedWorkspaceRoot: wt.path
+    }))
+  ];
+
   let caller = null;
   if (requireCaller) {
     caller = await verifyLiveCaller({
@@ -29,10 +78,18 @@ export async function resolveContext(flags, { homeDir, forMail = false, requireC
       expectedWorktree: workspace.address.worktree,
       expectedWorkspaceRoot: workspace.workspaceRoot,
       expectedHostId: workspace.hostId,
-      expectedEnvironment: workspace.address.environment
+      expectedEnvironment: workspace.address.environment,
+      allowedWorkspaces
     });
   }
-  return { orcaClient, workspace, runtimeDir, caller };
+  return {
+    orcaClient,
+    workspace,
+    callerWorkspace: physicalWorkspace,
+    managedWorktrees: activeManaged,
+    runtimeDir,
+    caller
+  };
 }
 
 export const SKILL_ROOT = fileURLToPath(new URL("../../", import.meta.url));

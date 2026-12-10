@@ -73,6 +73,11 @@ export function deriveWorkspaceKey({ installationId, row } = {}) {
   }
 
   const rawPath = row.path || row.worktreePath || null;
+  const resolvedRepoId =
+    row.repoId ||
+    (row.repo && typeof row.repo === "object" ? row.repo.id : null) ||
+    (typeof rowWorktreeId === "string" && rowWorktreeId.includes("::") ? rowWorktreeId.split("::")[0] : null) ||
+    null;
   const hash = crypto.createHash("sha256").update(canonicalId, "utf8").digest("hex").slice(0, 24);
   return {
     key: `ws_${hash}`,
@@ -81,7 +86,7 @@ export function deriveWorkspaceKey({ installationId, row } = {}) {
     worktreeId: rowWorktreeId,
     workspaceRoot: rawPath ? safeRealpath(rawPath) : null,
     hostId,
-    repoId: row.repoId || null,
+    repoId: resolvedRepoId,
     address: {
       environment: row.address.environment || null,
       worktree: row.address.worktree
@@ -242,8 +247,22 @@ export async function verifyLiveCaller({
   expectedWorktree = null,
   expectedWorkspaceRoot = null,
   expectedHostId = null,
-  expectedEnvironment = null
+  expectedEnvironment = null,
+  allowedWorkspaces = null
 } = {}) {
+  const allowedList = Array.isArray(allowedWorkspaces) && allowedWorkspaces.length > 0
+    ? allowedWorkspaces
+    : ((expectedWorktreeId || expectedWorktree || expectedWorkspaceRoot)
+        ? [{ expectedWorktreeId, expectedWorktree, expectedWorkspaceRoot }]
+        : []);
+  const rowMatchesAnyAllowed = (row) => {
+    if (allowedList.length === 0) return true;
+    return allowedList.some((w) => rowMatchesWorkspace(row, {
+      expectedWorktreeId: w.expectedWorktreeId ?? w.worktreeId ?? null,
+      expectedWorktree: w.expectedWorktree ?? w.address?.worktree ?? w.worktree ?? null,
+      expectedWorkspaceRoot: w.expectedWorkspaceRoot ?? w.workspaceRoot ?? w.path ?? null
+    }));
+  };
   const statusRes = await orcaClient.status();
   if (!statusRes || statusRes.ok !== true || !statusRes.result) {
     throw new OrcaTeamError("ERR_CALLER_UNVERIFIED", "Cannot verify caller: Orca status unavailable.");
@@ -289,12 +308,24 @@ export async function verifyLiveCaller({
         term = null;
       }
     }
-    const [termRes, agentRes] = await Promise.all([
-      orcaClient.terminalList(listOpts),
-      orcaClient.agentList(listOpts)
-    ]);
-    const terminals = termRes?.result?.terminals || [];
-    const agents = agentRes?.result?.agents || [];
+    const listSelectors = allowedList.length > 0
+      ? Array.from(new Set(allowedList.map((w) => w.expectedWorktree ?? w.address?.worktree ?? w.worktree).filter(Boolean)))
+      : (expectedWorktree ? [expectedWorktree] : [null]);
+    const listBatches = await Promise.all(
+      listSelectors.map(async (wtSel) => {
+        const opts = wtSel ? { worktree: wtSel, environment: expectedEnvironment || undefined } : {};
+        const [tRes, aRes] = await Promise.all([
+          orcaClient.terminalList(opts),
+          orcaClient.agentList(opts)
+        ]);
+        return {
+          terminals: tRes?.result?.terminals || [],
+          agents: aRes?.result?.agents || []
+        };
+      })
+    );
+    const terminals = listBatches.flatMap((b) => b.terminals);
+    const agents = listBatches.flatMap((b) => b.agents);
 
     const listMatch = terminals.find((t) => t.handle === envHandle);
     if (!term && !listMatch) {
@@ -313,8 +344,8 @@ export async function verifyLiveCaller({
       );
     }
 
-    if (expectedWorktreeId || expectedWorktree || expectedWorkspaceRoot) {
-      if (!rowMatchesWorkspace(merged, { expectedWorktreeId, expectedWorktree, expectedWorkspaceRoot })) {
+    if (allowedList.length > 0) {
+      if (!rowMatchesAnyAllowed(merged)) {
         throw new OrcaTeamError(
           "ERR_CALLER_WRONG_WORKSPACE",
           `Caller terminal "${envHandle}" does not belong to target workspace.`,
@@ -459,8 +490,24 @@ export async function verifyLiveCaller({
       );
     }
     const bareId = statusSessionId;
-    const agentRes = await orcaClient.agentList(listOpts);
-    const agents = agentRes?.result?.agents || [];
+    const chatSelectors = allowedList.length > 0
+      ? Array.from(new Set(allowedList.map((w) => w.expectedWorktree ?? w.address?.worktree ?? w.worktree).filter(Boolean)))
+      : (expectedWorktree ? [expectedWorktree] : [null]);
+    const chatBatches = await Promise.all(
+      chatSelectors.map(async (wtSel) => {
+        const opts = wtSel ? { worktree: wtSel, environment: expectedEnvironment || undefined } : {};
+        const aRes = await orcaClient.agentList(opts);
+        return aRes?.result?.agents || [];
+      })
+    );
+    const seenAgentKeys = new Set();
+    const agents = [];
+    for (const row of chatBatches.flat()) {
+      const k = `${row.worktreeId || ""}|${row.orcaSessionId || ""}|${row.tabId || ""}|${row.leafId || ""}`;
+      if (seenAgentKeys.has(k)) continue;
+      seenAgentKeys.add(k);
+      agents.push(row);
+    }
     const matching = agents.filter((a) => (a.orcaSessionId || "").replace(/^orca_session_id:/, "") === bareId);
     if (matching.length === 0) {
       throw new OrcaTeamError(
@@ -477,8 +524,8 @@ export async function verifyLiveCaller({
       );
     }
     const agentRow = matching[0];
-    if (expectedWorktreeId || expectedWorktree || expectedWorkspaceRoot) {
-      if (!rowMatchesWorkspace(agentRow, { expectedWorktreeId, expectedWorktree, expectedWorkspaceRoot })) {
+    if (allowedList.length > 0) {
+      if (!rowMatchesAnyAllowed(agentRow)) {
         throw new OrcaTeamError(
           "ERR_CALLER_WRONG_WORKSPACE",
           `Caller session "${bareId}" does not belong to target workspace.`,

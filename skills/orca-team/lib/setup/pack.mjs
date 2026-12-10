@@ -11,6 +11,7 @@ import {
 } from "../config/routing.mjs";
 import { BUILTIN_SKILL_ROOT, listPresetPacks, loadPackForPreview, loadRunnablePack } from "../packs/registry.mjs";
 import { normalizeAgentModelEffort } from "../orca/capabilities.mjs";
+import { normalizeTaskWorktreeConfig } from "../packs/manifest.mjs";
 import { publishStrategyFolder, withConfigIndexLock } from "./routing-file.mjs";
 
 function checkWorkspaceOption(workspaceRoot) {
@@ -324,6 +325,10 @@ export function buildStrategySpecFromDraftPack(packId, draftPack, { homeDir = os
       : existingOrchMd
   ).trim();
 
+  const taskWorktree = draftPack.task_worktree !== undefined
+    ? normalizeTaskWorktreeConfig(draftPack.task_worktree, { field: "task_worktree", errorCode: "ERR_INVALID_CONFIG" })
+    : (basePack?.manifest?.task_worktree ? normalizeTaskWorktreeConfig(basePack.manifest.task_worktree, { field: "task_worktree", errorCode: "ERR_INVALID_CONFIG" }) : { mode: "ask", base_branch: null });
+
   return {
     pack_id: packId,
     manifest,
@@ -333,6 +338,7 @@ export function buildStrategySpecFromDraftPack(packId, draftPack, { homeDir = os
       schema_version: 2,
       pack_id: packId,
       fresh_worker_per_task: Boolean(draftPack.fresh_worker_per_task),
+      task_worktree: taskWorktree,
       roles: routingRoles
     }
   };

@@ -348,6 +348,21 @@ export function buildWorktreeCreateArgs({
   return args;
 }
 
+export function buildWorktreeRemoveArgs({
+  worktree,
+  force = false,
+  deleteBranch = false
+} = {}) {
+  if (!worktree || typeof worktree !== "string" || !worktree.trim()) {
+    throw new OrcaTeamError("ERR_MISSING_WORKTREE", "worktree rm requires an explicit --worktree selector.");
+  }
+  const args = ["worktree", "rm", "--worktree", worktree.trim()];
+  if (force) args.push("--force");
+  if (deleteBranch) args.push("--delete-branch");
+  args.push("--json");
+  return args;
+}
+
 export function verifyLaunchReceipt({
   requestedSurface = null,
   hasPrompt = false,
@@ -624,6 +639,7 @@ export function createOrcaClient({ command, source = null, runner = defaultRunne
       args.push("--json");
       return execJson(args, opts);
     },
-    createWorktree: (opts) => execJson(buildWorktreeCreateArgs(opts))
+    createWorktree: (opts) => execJson(buildWorktreeCreateArgs(opts)),
+    removeWorktree: (opts) => execJson(buildWorktreeRemoveArgs(opts))
   };
 }

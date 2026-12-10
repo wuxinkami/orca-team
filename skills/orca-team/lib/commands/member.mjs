@@ -24,6 +24,11 @@ export async function memberCommand({ sub, flags, multi, homeDir, context }) {
       secretaryOpen: false,
       packId: flags.pack,
       surface: flags.surface,
+      worktreeMode: flags["worktree-mode"] || null,
+      baseBranch: flags["base-branch"] || null,
+      branch: flags.branch || null,
+      worktreeName: flags["worktree-name"] || null,
+      newWorktree: Boolean(flags["new-worktree"]),
       forward: hasTask ? readBody(flags, { textKey: "forward-text", fileKey: "forward-file" }) : undefined
     });
   }

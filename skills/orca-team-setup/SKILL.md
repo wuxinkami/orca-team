@@ -26,7 +26,7 @@ description: 配置与创作本机的 Orca 团队编排策略。用于将出厂�
    - 向用户发回配置页链接并提示：在网页内可以：
      - 选择保存作用域：**全局（默认）** 或 **当前项目**（均为完整 `orchestrations/<策略>/` 文件夹）；
      - 从出厂模板（`default`、`mattpocock`）启用配置、编辑已有策略，或点 **「+ 新建自定义编排策略」** 创作全新蜂群模式（不要求有秘书、PM 或写单角色）；
-     - 在同一页面完整编辑策略元数据、开关 `fresh_worker_per_task` 与开工确认门槛、编辑 **`orchestration.md`**、增删岗位、为 `grill`/`pm`/`reviewer` 或自定义主副角色增删副角色、打开抽屉编辑每个岗位的 **`roles/<岗位>.md`**（也可只写简述交由 Agent 补全），并按需点「查模型」拉取本机真实模型与本机已装 Skill。
+     - 在同一页面完整编辑策略元数据、开关 `fresh_worker_per_task` / `allow_multi_pm`（多任务并行 PM）/ `task_worktree`（临时 Orca Worktree 模式 `ask`/`off`/`auto` 与默认基线分支）与开工确认门槛、编辑 **`orchestration.md`**、增删岗位、为 `grill`/`pm`/`reviewer` 或自定义主副角色增删副角色、打开抽屉编辑每个岗位的 **`roles/<岗位>.md`**（也可只写简述交由 Agent 补全），并按需点「查模型」拉取本机真实模型与本机已装 Skill。
    - **改完点击「暂存草稿并关闭服务」**后回到会话回复（网页绝不直接修改正式策略目录，点击后临时端口立即自动关闭）。
 
 2. **用户回到会话回复后，读取草稿、核查并按需代写补全**
@@ -84,8 +84,8 @@ node "$team_cli" setup init --scope global --pack "$pack" --apply --json
 # 2. 原子发布完整自定义或修改后的策略（支持 --draft 或 --from-json）
 node "$team_cli" setup pack publish --scope global --draft "$draft_file" --apply --json
 
-# 3. 修改指定策略的执行 Agent 复用开关（false 持续复用 / true 单任务新开）
-node "$team_cli" setup set-policy --scope global --pack "$pack" --fresh-worker-per-task false --apply --json
+# 3. 修改指定策略的执行 Agent 复用、多任务并行 PM 与临时 Worktree 策略
+node "$team_cli" setup set-policy --scope global --pack "$pack" --fresh-worker-per-task false --allow-multi-pm false --worktree-mode ask --base-branch dev --apply --json
 
 # 4. 修改指定策略的岗位工具、模型、思考等级、载体与默认审查组合
 node "$team_cli" setup set-role --scope global --pack "$pack" \

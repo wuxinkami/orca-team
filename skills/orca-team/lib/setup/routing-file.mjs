@@ -22,7 +22,7 @@ import {
 } from "../config/routing.mjs";
 import { normalizeAgentModelEffort, normalizeSurface, validateLaunchPreferences } from "../orca/capabilities.mjs";
 import { SECRETARY_ALLOWED_SKILLS, validateSkillName } from "../protocol/skills.mjs";
-import { isPackId, validatePackManifest } from "../packs/manifest.mjs";
+import { isPackId, normalizeTaskWorktreeConfig, validatePackManifest } from "../packs/manifest.mjs";
 import { BUILTIN_SKILL_ROOT, loadPackForPreview, loadPackFromDirectory } from "../packs/registry.mjs";
 
 export function configDirTarget({ homeDir = os.homedir(), workspaceRoot, scope = "global" }) {
@@ -301,10 +301,14 @@ function normalizePublishedRouting(rawRouting, manifest) {
     }
     rolesOut[roleName] = roleEntry;
   }
+  const normalizedTaskWorktree = rawRouting?.task_worktree !== undefined
+    ? normalizeTaskWorktreeConfig(rawRouting.task_worktree, { field: "task_worktree", errorCode: "ERR_INVALID_CONFIG" })
+    : (manifest.task_worktree ? normalizeTaskWorktreeConfig(manifest.task_worktree, { field: "task_worktree", errorCode: "ERR_INVALID_CONFIG" }) : null);
   return {
     schema_version: 2,
     pack_id: manifest.pack_id,
     fresh_worker_per_task: Boolean(rawRouting?.fresh_worker_per_task),
+    ...(normalizedTaskWorktree ? { task_worktree: normalizedTaskWorktree } : {}),
     roles: rolesOut
   };
 }

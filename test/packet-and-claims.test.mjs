@@ -983,10 +983,15 @@ test("the design lead can claim only design paths before the PM enters; the PM t
   const pm = addManager(roster, "pm", "dev_pm", "primary");
   roster.seats[pm.seat_id].task_id = "implementation_planning";
   atomicWriteJson(rosterFile, roster);
-  assert.throws(() => acquireWriteClaim(args), { code: "ERR_DESIGN_SCOPE_VIOLATION" });
+  // ADR 0007: Active PMs no longer block lead grill from issuing new design_artifacts claims (non-overlapping paths)!
+  const followUpDesign = acquireWriteClaim({ ...args, packetId: "pkt_design_followup", paths: ["docs/specs/followup.md"] });
+  assert.equal(followUpDesign.claim_scope_kind, "design_artifacts");
+  assert.equal(followUpDesign.issuer_role, "grill");
+  // Still blocks grill from claiming implementation source paths outside design_artifact_allowlist
+  assert.throws(() => acquireWriteClaim({ ...args, packetId: "pkt_bad_src", paths: ["src/app.mjs"] }), { code: "ERR_DESIGN_SCOPE_VIOLATION" });
   recordVerifiedReceipt({ runtimeDir, caller: callerFor(lead), packetId: claim.packet_id, evidenceMsgId: receipt.id, verifiedMessage: receipt });
-  assert.throws(() => releaseWriteClaim({ runtimeDir, caller: callerFor(lead), packetId: claim.packet_id, reason: "completed" }), { code: "ERR_DESIGN_SCOPE_VIOLATION" });
   assert.throws(() => delegatePmTask({ runtimeDir, caller: callerFor(pm), taskId: args.taskId, seatId: pm.seat_id }), { code: "ERR_SINGLE_PM_ONLY" });
+  // PM can still take over and release handed-over design claims with verified receipts
   assert.equal(releaseWriteClaim({ runtimeDir, caller: callerFor(pm), packetId: claim.packet_id, reason: "completed" }).release_evidence.released_by, pm.member_id);
   assert.equal(acquireWriteClaim({ ...args, caller: callerFor(pm), packetId: "pkt_dev", paths: ["src/app.mjs"] }).claim_scope_kind, "implementation");
 });

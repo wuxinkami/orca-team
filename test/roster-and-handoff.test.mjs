@@ -1993,7 +1993,9 @@ test("a third manifest names its design and development issuers, scopes, leaders
   assert.equal(design.pack_id, "studio");
   const dev = await open(single, "coordinator");
   await assert.rejects(open(single, "coordinator"), { code: "ERR_SINGLE_PM_ONLY" });
-  assert.throws(() => issue(single, first, "pkt_after", "drafts/update"), { code: "ERR_DESIGN_SCOPE_VIOLATION" });
+  // ADR 0007: Lead architect/grill can still issue design_artifacts claims even after coordinator/PM enters!
+  const afterDesign = issue(single, first, "pkt_after", "drafts/update");
+  assert.equal(afterDesign.claim_scope_kind, "design_artifacts");
   assert.equal(issue(single, dev, "pkt_dev", "src/module").claim_scope_kind, "implementation");
   assert.equal(releaseWriteClaim({ runtimeDir: team.runtimeDir, pack: single, caller: callerFor(dev),
     packetId: design.packet_id, reason: "completed", evidenceMsgId: "msg_done", verifiedMessage: {

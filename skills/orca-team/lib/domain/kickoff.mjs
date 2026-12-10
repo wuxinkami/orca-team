@@ -8,6 +8,7 @@ import { canonicalRoutingRoles, loadEffectiveConfig, normalizeRoleKey } from "..
 import { normalizeAgentModelEffort, normalizeSurface, validateLaunchPreferences } from "../orca/capabilities.mjs";
 import { validateSkillName } from "../protocol/skills.mjs";
 import { getRolePhase, listOtherPackExclusiveRoles } from "../packs/registry.mjs";
+import { isValidBranchName } from "../packs/manifest.mjs";
 import { assertControlCaller, readRoster } from "../runtime/roster-store.mjs";
 import { buildColdStartRoster, ensureActiveRoundInRoster, saveRosterWithSessionLogs, withSessionLogWarning } from "./rounds.mjs";
 
@@ -55,7 +56,7 @@ function applyScheduleOverrides(baseRoles, pack, scheduleInput) {
     : scheduleInput;
 
   for (const [rawKey, patch] of Object.entries(rawRoles)) {
-    if (["fresh_worker_per_task", "pack_id", "phase", "note", "user_reply"].includes(rawKey)) continue;
+    if (["fresh_worker_per_task", "pack_id", "phase", "note", "user_reply", "worktree_choice", "base_branch"].includes(rawKey)) continue;
     if (!patch || typeof patch !== "object" || Array.isArray(patch)) {
       throw new OrcaTeamError("ERR_INVALID_SCHEDULE", `Schedule entry for "${rawKey}" must be an object.`);
     }
@@ -308,6 +309,8 @@ export function confirmKickoffSchedule({
   scheduleInput = null,
   phase = null,
   note = null,
+  worktreeChoice = null,
+  baseBranch = null,
   onValidatedBeforeWrite = null,
   lockOptions = {}
 } = {}) {
@@ -345,6 +348,61 @@ export function confirmKickoffSchedule({
       sameRoundAndPack ? (prev.confirmed_phases || []) : []
     );
 
+    // ADR 0007: Enforce explicit task worktree choice during kickoff on Git worktrees when task_worktree.mode === "ask".
+    const rawChoiceInput = worktreeChoice ?? scheduleInput?.worktree_choice ?? null;
+    const rawBaseInput = baseBranch ?? scheduleInput?.base_branch ?? null;
+    const VALID_CHOICES = new Set(["local", "new", "per_task"]);
+    let explicitChoice = null;
+    if (rawChoiceInput !== null && rawChoiceInput !== undefined && String(rawChoiceInput).trim() !== "") {
+      explicitChoice = String(rawChoiceInput).trim().toLowerCase();
+      if (!VALID_CHOICES.has(explicitChoice)) {
+        throw new OrcaTeamError(
+          "ERR_INVALID_ARG",
+          `Invalid --worktree-choice "${rawChoiceInput}". Expected local, new, or per_task.`,
+          { worktreeChoice: rawChoiceInput }
+        );
+      }
+    }
+    let explicitBase = null;
+    if (rawBaseInput !== null && rawBaseInput !== undefined && String(rawBaseInput).trim() !== "") {
+      explicitBase = String(rawBaseInput).trim();
+      if (!isValidBranchName(explicitBase)) {
+        throw new OrcaTeamError("ERR_INVALID_ARG", `Invalid --base-branch "${explicitBase}".`, { baseBranch: explicitBase });
+      }
+    }
+
+    const isFolderWorkspace = workspace?.workspaceType === "folder";
+    const isGitWorktree = workspace?.workspaceType === "worktree";
+    const twPolicy = effective?.task_worktree || { mode: "ask", base_branch: null };
+    let resolvedWorktreeChoice = null;
+    let resolvedBaseBranch = null;
+    if (isFolderWorkspace) {
+      resolvedWorktreeChoice = "local";
+      resolvedBaseBranch = null;
+    } else {
+      resolvedWorktreeChoice = explicitChoice
+        ?? (sameRoundAndPack ? (prev.worktree_choice || null) : null)
+        ?? (twPolicy.mode === "off" ? "local" : twPolicy.mode === "auto" ? "new" : null);
+      if (isGitWorktree && !resolvedWorktreeChoice) {
+        throw new OrcaTeamError(
+          "ERR_WORKTREE_CHOICE_REQUIRED",
+          "Kickoff confirmation requires the user's explicit task worktree choice (--worktree-choice local|new|per_task). Show kickoff-plan to the user and pass their answer to orca-team.mjs.",
+          { packId: pack.pack_id, taskWorktreeMode: twPolicy.mode, defaultBaseBranch: twPolicy.base_branch || null }
+        );
+      }
+      resolvedBaseBranch = explicitBase
+        ?? (sameRoundAndPack ? (prev.base_branch || null) : null)
+        ?? twPolicy.base_branch
+        ?? null;
+      if (resolvedWorktreeChoice === "new" && !resolvedBaseBranch) {
+        throw new OrcaTeamError(
+          "ERR_BASE_BRANCH_REQUIRED",
+          "Kickoff confirmation with --worktree-choice new requires --base-branch <branch> (e.g. dev).",
+          { packId: pack.pack_id }
+        );
+      }
+    }
+
     let canonical = scheduleInput
       ? buildCanonicalSchedule({ effective, pack, scheduleInput, priorConfirmation })
       : previewBaseline;
@@ -377,6 +435,8 @@ export function confirmKickoffSchedule({
       plan_hash: canonical.plan_hash,
       confirmed_phases: confirmedPhases,
       fresh_worker_per_task: canonical.fresh_worker_per_task,
+      worktree_choice: resolvedWorktreeChoice || "local",
+      base_branch: resolvedBaseBranch,
       note: note ? String(note).trim() : null,
       confirmed_at: now,
       approved_schedule: canonical.schedule,

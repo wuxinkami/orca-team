@@ -32,6 +32,7 @@ export async function rosterCommand({ sub, flags, multi = {}, homeDir, context }
       skillRoot: SKILL_ROOT,
       homeDir,
       workspaceRoot,
+      workspaceType: ctx?.workspace?.workspaceType || null,
       orcaClient,
       liveRoster,
       storedRoster,
@@ -96,7 +97,7 @@ export async function rosterCommand({ sub, flags, multi = {}, homeDir, context }
         }
         const rawRoles = scheduleInput.roles && typeof scheduleInput.roles === "object" ? scheduleInput.roles : scheduleInput;
         for (const [k, v] of Object.entries(rawRoles)) {
-          if (["fresh_worker_per_task", "pack_id", "phase", "note", "user_reply"].includes(k)) continue;
+          if (["fresh_worker_per_task", "pack_id", "phase", "note", "user_reply", "worktree_choice", "base_branch"].includes(k)) continue;
           if (v && typeof v === "object") {
             touchedRoles.push(normalizeRoleKey(k, effective.pack));
           }
@@ -113,6 +114,8 @@ export async function rosterCommand({ sub, flags, multi = {}, homeDir, context }
         scheduleInput,
         phase: flags.phase || null,
         note: flags["user-reply"] || flags.note || null,
+        worktreeChoice: flags["worktree-choice"] || null,
+        baseBranch: flags["base-branch"] || null,
         onValidatedBeforeWrite: (saveScope && (touchedRoles.length > 0 || policyPatch !== undefined))
           ? ({ canonical }) => {
               // Build routing patch DIRECTLY from the canonical normalized schedule so default_candidate, candidates & default_skills match 100%!

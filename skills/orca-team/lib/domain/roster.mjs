@@ -28,6 +28,7 @@ import { getClaimsPath, readWriteClaims } from "../runtime/claim-store.mjs";
 import { normalizeWorkspacePath } from "../core/paths.mjs";
 import { verifyAndPinMemberLiveInstance } from "./session-sync.mjs";
 import { buildColdStartRoster, ensureActiveRoundInRoster, memberRoundIds, saveRosterWithSessionLogs, withSessionLogWarning } from "./rounds.mjs";
+import { getActiveManagedWorktrees, managedWorktreeToWorkspaceObject, resolveMemberWorkspace } from "./worktrees.mjs";
 
 import { assertControlCaller, assertOnDutySecretary, getRosterPath, readRoster } from "../runtime/roster-store.mjs";
 export { assertControlCaller, assertOnDutySecretary, getRosterPath, readRoster } from "../runtime/roster-store.mjs";
@@ -600,6 +601,7 @@ export async function spawnMember({
   runtimeDir,
   orcaClient,
   workspace,
+  targetWorkspace = null,
   caller,
   role,
   candidate,
@@ -619,6 +621,7 @@ export async function spawnMember({
   homeDir = null, sessionDir = null,
   lockOptions = {}
 } = {}) {
+  const launchWorkspace = targetWorkspace || workspace;
   let canonicalRole;
   if (!candidate || !candidate.agent) {
     throw new OrcaTeamError("ERR_MISSING_CANDIDATE", "member spawn requires a resolved candidate with an official agent ID.");
@@ -709,10 +712,14 @@ export async function spawnMember({
           effective: lockEffective
         });
       }
-      assertSinglePmReservation({ roster, pending, role: canonicalRole, pack: effectivePack, retryOpId: recoveredOp?.op_id });
       effectiveTaskId = recoveredOp?.task_id ?? taskId;
+      const requestedTier = seatTier ?? recoveredOp?.seat_role_tier ?? null;
+      assertSinglePmReservation({
+        roster, pending, role: canonicalRole, pack: effectivePack,
+        taskId: effectiveTaskId, seatTier: requestedTier, retryOpId: recoveredOp?.op_id
+      });
       effectiveTier = resolveLaunchSeatTier({ roster, pending, role: canonicalRole, taskId: effectiveTaskId, pack: effectivePack,
-        seatTier: seatTier ?? recoveredOp?.seat_role_tier ?? null, autoTier: !recoveredOp && autoTier, retryOpId: recoveredOp?.op_id });
+        seatTier: requestedTier, autoTier: !recoveredOp && autoTier, retryOpId: recoveredOp?.op_id });
       assertRuntimeConsistent(runtimeDir, { ignorePendingOpIds: recoveredOp ? new Set([recoveredOp.op_id]) : null });
       const reservedPaths = normalizeDesignScopes(recoveredOp?.design_artifact_paths, workspace);
       designArtifactPaths = normalizeDesignScopes(designArtifactPaths, workspace) ?? reservedPaths;
@@ -739,7 +746,7 @@ export async function spawnMember({
         displayName: finalDisplayName, seatTier: effectiveTier, isHandoff: false
       }, promptBuilder);
       if (recoveredOp && candidate.surface === undefined) requestedSurface = recoveredOp.launch_params.surface;
-      launchFingerprint = buildLaunchFingerprint({ role: canonicalRole, candidate, surface: requestedSurface, workspace, effectivePrompt });
+      launchFingerprint = buildLaunchFingerprint({ role: canonicalRole, candidate, surface: requestedSurface, workspace: launchWorkspace, effectivePrompt });
       if (recoveredOp && JSON.stringify(recoveredOp.launch_params) !== JSON.stringify(launchFingerprint)) {
         throw new OrcaTeamError("ERR_RETRY_PARAMS_MISMATCH", "Retry the original launch with the same agent, model, workspace and prompt.", { retryLaunch });
       }
@@ -784,15 +791,15 @@ export async function spawnMember({
       surface: requestedSurface,
       model: candidate.model || undefined,
       effort: candidate.effort || undefined,
-      worktree: workspace.address.worktree,
-      environment: workspace.address.environment || undefined,
+      worktree: launchWorkspace.address.worktree,
+      environment: launchWorkspace.address.environment || undefined,
       prompt: effectivePrompt || undefined,
       retryLaunch: retryLaunch || undefined
     });
     verified = verifyLaunchReceipt({
       requestedSurface,
       hasPrompt: Boolean(effectivePrompt),
-      expectedWorktreeId: workspace.worktreeId || null,
+      expectedWorktreeId: launchWorkspace.worktreeId || null,
       receipt
     });
     launchOperationId = verified.operationId || retryLaunch || null;
@@ -853,7 +860,7 @@ export async function spawnMember({
   let termInfo = null;
   const surface = verified.surface;
   if (surface === "terminal" && verified.handle) {
-    termInfo = await inspectTerminalInstance(orcaClient, verified.handle, workspace);
+    termInfo = await inspectTerminalInstance(orcaClient, verified.handle, launchWorkspace);
   }
 
   // Rename OUTSIDE lock and strictly verify handle + title match!
@@ -900,6 +907,10 @@ export async function spawnMember({
       task_id: effectiveTaskId || null,
       spec_path: effectiveSpecPath || null,
       display_name: finalDisplayName,
+      worktree_id: launchWorkspace.worktreeId || null,
+      worktree_address: launchWorkspace.address?.worktree || null,
+      worktree_path: launchWorkspace.workspaceRoot || null,
+      worktree_branch: launchWorkspace.branch || null,
       current_member_id: memberId,
       opened_by: openerRecord,
       next_gen: 2,
@@ -917,6 +928,10 @@ export async function spawnMember({
       effort: candidate.effort || null,
       pack_id: packId,
       round_id: roundId,
+      worktree_id: launchWorkspace.worktreeId || null,
+      worktree_address: launchWorkspace.address?.worktree || null,
+      worktree_path: launchWorkspace.workspaceRoot || null,
+      worktree_branch: launchWorkspace.branch || null,
       started_at: new Date().toISOString(),
       opened_by: openerRecord,
       requested_surface: requestedSurface || "auto",
@@ -1376,7 +1391,8 @@ export async function closeMember({
   };
 
   // Pre-close live instance identity verification (reject stale/mismatched/reused handles!)
-  const liveInst = await inspectTerminalInstance(orcaClient, target.address, workspace);
+  const targetWs = resolveMemberWorkspace(readRoster(runtimeDir), target, workspace);
+  const liveInst = await inspectTerminalInstance(orcaClient, target.address, targetWs);
   if (!liveInst) {
     rejectBeforeClose(
       "ERR_TARGET_INSTANCE_UNVERIFIED",
@@ -1384,7 +1400,7 @@ export async function closeMember({
       { memberId, handle: target.address }
     );
   }
-  if (workspace && !rowBelongsToWorkspace(liveInst, workspace)) {
+  if (targetWs && !rowBelongsToWorkspace(liveInst, targetWs)) {
     rejectBeforeClose(
       "ERR_TARGET_WRONG_WORKSPACE",
       `Terminal "${target.address}" does not belong to current workspace; refusing to close.`
@@ -1497,20 +1513,53 @@ export async function listRoster({
   const unmanaged = [];
   const liveHostByAddress = new Map();
   if (orcaClient && workspace) {
-    const listOpts = {
-      worktree: workspace.address.worktree,
-      environment: workspace.address.environment || undefined
-    };
-    const [termRes, agentRes] = await Promise.all([
-      orcaClient.terminalList(listOpts),
-      orcaClient.agentList(listOpts)
-    ]);
-    const terminals = termRes?.result?.terminals || [];
-    const agents = agentRes?.result?.agents || [];
+    const queryWorkspaces = [
+      workspace,
+      ...getActiveManagedWorktrees(roster).map((wt) => managedWorktreeToWorkspaceObject(wt, workspace))
+    ];
+    const seenWtKeys = new Set();
+    const dedupedWorkspaces = queryWorkspaces.filter((w) => {
+      const k = w?.worktreeId || w?.address?.worktree || w?.workspaceRoot;
+      if (!k || seenWtKeys.has(k)) return false;
+      seenWtKeys.add(k);
+      return true;
+    });
+    const rowBelongsToAnyTeamWorkspace = (row) => dedupedWorkspaces.some((w) => rowBelongsToWorkspace(row, w));
+    const batches = await Promise.all(
+      dedupedWorkspaces.map(async (w) => {
+        const listOpts = {
+          worktree: w.address.worktree,
+          environment: w.address.environment || undefined
+        };
+        const [tRes, aRes] = await Promise.all([
+          orcaClient.terminalList(listOpts),
+          orcaClient.agentList(listOpts)
+        ]);
+        return {
+          terminals: tRes?.result?.terminals || [],
+          agents: aRes?.result?.agents || []
+        };
+      })
+    );
+    const seenTerms = new Set();
+    const terminals = [];
+    for (const t of batches.flatMap((b) => b.terminals)) {
+      if (!t?.handle || seenTerms.has(t.handle)) continue;
+      seenTerms.add(t.handle);
+      terminals.push(t);
+    }
+    const seenAgents = new Set();
+    const agents = [];
+    for (const a of batches.flatMap((b) => b.agents)) {
+      const ak = `${a?.worktreeId || ""}|${a?.orcaSessionId || ""}|${a?.terminalHandle || ""}|${a?.tabId || ""}|${a?.leafId || ""}`;
+      if (seenAgents.has(ak)) continue;
+      seenAgents.add(ak);
+      agents.push(a);
+    }
 
-    // 1. Inspect all workspace terminals (both managed live-status enrichment AND unmanaged discovery)
+    // 1. Inspect all team terminals (Home Workspace + active Managed Task Worktrees)
     for (const t of terminals) {
-      if (!rowBelongsToWorkspace(t, workspace)) continue;
+      if (!rowBelongsToAnyTeamWorkspace(t)) continue;
       const tPaneKey = deriveCanonicalPaneKey(t);
       const tRecordedPaneKey = typeof t.recordedPaneKey === "string" && t.recordedPaneKey.trim() ? t.recordedPaneKey.trim() : null;
       const corrAgent = agents.find((a) => {
@@ -1572,7 +1621,7 @@ export async function listRoster({
     for (const a of agents) {
       const rowKind = a.kind || a.surface;
       if (rowKind !== "chat") continue;
-      if (!rowBelongsToWorkspace(a, workspace)) continue;
+      if (!rowBelongsToAnyTeamWorkspace(a)) continue;
       if (!a.orcaSessionId) continue;
       const bare = a.orcaSessionId.replace(/^orca_session_id:/, "");
       seenChatIds.set(bare, (seenChatIds.get(bare) || 0) + 1);
@@ -1581,7 +1630,7 @@ export async function listRoster({
     for (const a of agents) {
       const rowKind = a.kind || a.surface;
       if (rowKind !== "chat") continue;
-      if (!rowBelongsToWorkspace(a, workspace)) continue;
+      if (!rowBelongsToAnyTeamWorkspace(a)) continue;
       if (!a.orcaSessionId) continue;
       const bare = a.orcaSessionId.replace(/^orca_session_id:/, "");
       const addr = `orca_session_id:${bare}`;
@@ -1743,16 +1792,37 @@ export async function reconcileRoster({
   homeDir = null, sessionDir = null,
   lockOptions = {}
 } = {}) {
-  const listOpts = {
-    worktree: workspace.address.worktree,
-    environment: workspace.address.environment || undefined
-  };
-  const [termRes, agentRes] = await Promise.all([
-    orcaClient.terminalList(listOpts),
-    orcaClient.agentList(listOpts)
-  ]);
-  const liveTerminals = (termRes?.result?.terminals || []).filter((t) => rowBelongsToWorkspace(t, workspace));
-  const liveAgents = (agentRes?.result?.agents || []).filter((a) => rowBelongsToWorkspace(a, workspace));
+  const preRoster = readRoster(runtimeDir);
+  const queryWorkspaces = [
+    workspace,
+    ...getActiveManagedWorktrees(preRoster).map((wt) => managedWorktreeToWorkspaceObject(wt, workspace))
+  ];
+  const seenWtKeys = new Set();
+  const dedupedWorkspaces = queryWorkspaces.filter((w) => {
+    const k = w?.worktreeId || w?.address?.worktree || w?.workspaceRoot;
+    if (!k || seenWtKeys.has(k)) return false;
+    seenWtKeys.add(k);
+    return true;
+  });
+  const belongsToTeam = (row) => dedupedWorkspaces.some((w) => rowBelongsToWorkspace(row, w));
+  const batches = await Promise.all(
+    dedupedWorkspaces.map(async (w) => {
+      const listOpts = {
+        worktree: w.address.worktree,
+        environment: w.address.environment || undefined
+      };
+      const [tRes, aRes] = await Promise.all([
+        orcaClient.terminalList(listOpts),
+        orcaClient.agentList(listOpts)
+      ]);
+      return {
+        terminals: (tRes?.result?.terminals || []).filter(belongsToTeam),
+        agents: (aRes?.result?.agents || []).filter(belongsToTeam)
+      };
+    })
+  );
+  const liveTerminals = batches.flatMap((b) => b.terminals);
+  const liveAgents = batches.flatMap((b) => b.agents);
 
   const lock = acquireWorkspaceLock(runtimeDir, lockOptions);
   try {

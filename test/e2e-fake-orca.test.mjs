@@ -408,7 +408,7 @@ test("configured chat and CLI launches override host preferences; omitted and au
   assert.match(form.markdown_form, /跟随 Orca/);
 
   run(["secretary", "bind"]);
-  run(["roster", "kickoff-confirm", "--phase=all"]);
+  run(["roster", "kickoff-confirm", "--phase=all", "--worktree-choice=local"]);
   const chat = run(["secretary", "open", "--role=backend"]).opened[0];
   const cli = run(["member", "spawn", "--role=frontend"]);
   const inherited = run(["member", "spawn", "--role=reviewer", "--candidate=codex"]);
@@ -445,7 +445,7 @@ test("a round records its members and surfaces in the temporary home without cha
   const file = path.join(wsDir, ".agents", "orca-team", "orchestrations", "mattpocock", "routing.json");
   const routing = fs.readFileSync(file, "utf8");
   run(["secretary", "bind", "--title=准备轮"]);
-  run(["roster", "kickoff-confirm", "--phase=all"]);
+  run(["roster", "kickoff-confirm", "--phase=all", "--worktree-choice=local"]);
   const before = run(["member", "spawn", "--role=backend", "--name=准备员"]);
   const next = run(["round", "start", "--pack=mattpocock", "--title=访谈轮"]);
   const { round_id: roundId } = next.round;
@@ -459,7 +459,7 @@ test("a round records its members and surfaces in the temporary home without cha
   assert.match(initial, /访谈轮/);
   assert.match(initial, /\| 身份 \| 模式 \| 显示名 \| Agent \| 模型 \| 思考等级 \| 载体 \| 会话 ID \| 地址 \| 状态 \|/);
 
-  run(["roster", "kickoff-confirm", "--pack=mattpocock", "--phase=design"]);
+  run(["roster", "kickoff-confirm", "--pack=mattpocock", "--phase=design", "--worktree-choice=local"]);
   const opened = run(["secretary", "open", "--role=grill"]);
   const member = opened.opened[0].member;
   assert.equal(opened.round_id, roundId);
@@ -502,7 +502,7 @@ test("a PM dispatches a writer, the successor verifies native handoff mail, and 
 
   // 2. Secretary self-binds with cross-verified ORCA_PANE_KEY and confirms kickoff table
   const bindRes = runCli(["secretary", "bind", "--workspace", wsDir], secEnv);
-  runCli(["roster", "kickoff-confirm", "--workspace", wsDir, "--phase=all"], secEnv);
+  runCli(["roster", "kickoff-confirm", "--workspace", wsDir, "--phase=all", "--worktree-choice=local"], secEnv);
   assert.equal(bindRes.result.secretary.address, "term_sec_1");
 
   // 3. Spawn seat A (codex) & seat B (antigravity) under same role `backend`
@@ -674,7 +674,7 @@ test("a PM dispatches a writer, the successor verifies native handoff mail, and 
   // Mid-round disk edit is NOT injected into active Session Schedule until re-confirmed
   expectCliError(["handoff", "spawn-successor", "--workspace", wsDir, "--handoff-id", hoId, "--candidate", "paused"],
     secEnv, "ERR_CANDIDATE_NOT_FOUND");
-  runCli(["roster", "kickoff-confirm", "--workspace", wsDir, "--phase=all"], secEnv);
+  runCli(["roster", "kickoff-confirm", "--workspace", wsDir, "--phase=all", "--worktree-choice=local"], secEnv);
   expectCliError(["handoff", "spawn-successor", "--workspace", wsDir, "--handoff-id", hoId, "--candidate", "paused"],
     secEnv, "ERR_CANDIDATE_DISABLED");
   assert.equal(hostCalls(logPath).filter(args => args[0] === "agent" && args[1] === "launch").length, launchesBefore);
@@ -903,7 +903,7 @@ test("one secretary command opens two standby PMs and reports the count when onl
   const fixture = createFixture(t);
   const { wsDir, secEnv, logPath, statePath } = fixture;
   runCli(["secretary", "bind", "--workspace", wsDir], secEnv);
-  runCli(["roster", "kickoff-confirm", "--workspace", wsDir, "--phase=all"], secEnv);
+  runCli(["roster", "kickoff-confirm", "--workspace", wsDir, "--phase=all", "--worktree-choice=local"], secEnv);
   const request = ["secretary", "open", "--workspace", wsDir, "--role", "pm", "--count", "2", "--candidate", "codex"];
   assert.equal(cliOutput([...request, "--task", "launch_both"], secEnv).trimEnd(), "2个PM开启成功");
   const seats = runCli(["status", "--workspace", wsDir], secEnv).result.seats;
@@ -936,7 +936,7 @@ test("secretary open launches a standby grill and forwards the user's original t
   runCli(["setup", "init", "--scope", "workspace", "--workspace", wsDir, "--pack", "mattpocock", "--apply"], secEnv);
   runCli(["setup", "pack", "use", "mattpocock", "--workspace", wsDir], secEnv);
   runCli(["secretary", "bind", "--workspace", wsDir], secEnv);
-  runCli(["roster", "kickoff-confirm", "--workspace", wsDir, "--phase=design"], secEnv);
+  runCli(["roster", "kickoff-confirm", "--workspace", wsDir, "--phase=design", "--worktree-choice=local"], secEnv);
   const original = "  先确认原型的范围。\r\n\n第二行保留 \"A:B\" 和结尾空格。  \n";
   const result = runCli(["secretary", "open", "--workspace", wsDir, "--role", "grill", "--candidate", "codex",
     "--forward-text", original, "--json"], secEnv).result;
@@ -963,7 +963,7 @@ test("roster finds the same merger seat by both names after a pack switch withou
   const { wsDir, secEnv } = createFixture(t);
   const run = args => runCli([...args, "--workspace", wsDir, "--json"], secEnv).result;
   run(["secretary", "bind"]);
-  run(["roster", "kickoff-confirm", "--phase=all"]);
+  run(["roster", "kickoff-confirm", "--phase=all", "--worktree-choice=local"]);
   const seat = run(["member", "spawn", "--role", "merge"]).seat;
   run(["setup", "init", "--scope=workspace", "--pack=mattpocock", "--apply"]);
   run(["setup", "pack", "use", "mattpocock"]);
@@ -992,7 +992,7 @@ test("ordinary and sealed mail resolve a third pack's alias, and exact addresses
   const send = (target, ...options) => run(["mail", "quick-send", "--to", target, "--subject=Review", "--body=Read the brief", ...options]);
   run(["setup", "init", "--scope=workspace", "--pack=editing", "--apply"]);
   run(["secretary", "bind", "--pack=editing"]);
-  run(["roster", "kickoff-confirm", "--pack=editing", "--phase=all"]);
+  run(["roster", "kickoff-confirm", "--pack=editing", "--phase=all", "--worktree-choice=local"]);
   const { member } = run(["member", "spawn", "--role=backend"]);
   assert.equal(send("scribe").to, member.address);
   run(["round", "start", "--pack=default"]);
@@ -1025,7 +1025,7 @@ test("mattpocock CLI moves from lead-grill design work to single-PM implementati
   assert.equal(run(["setup", "pack", "use", "mattpocock"]).active_pack, "mattpocock");
   run(["setup", "set-role", "--scope", "workspace", "--pack", "mattpocock", "--role", "grill", "--candidate", "second", "--agent", "claude", "--apply"]);
   const { workspace_key: key } = run(["secretary", "bind"]);
-  run(["roster", "kickoff-confirm", "--phase=design"]);
+  run(["roster", "kickoff-confirm", "--phase=design", "--worktree-choice=local"]);
   const task = "task_delivery";
   const interviews = ["secretary", "open", "--role", "grill", "--task", task, "--candidate", "codex", "--candidate", "second"];
   rejects(interviews, secEnv, "ERR_MISSING_LEAD");

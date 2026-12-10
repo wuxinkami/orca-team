@@ -104,6 +104,9 @@ function renderSetupMarkdownForm({
   availablePacks = [],
   freshWorkerPerTask = false,
   freshWorkerPerTaskSource = "default",
+  allowMultiPm = false,
+  taskWorktree = { mode: "ask", base_branch: null },
+  taskWorktreeSource = "default",
   exampleRole
 }) {
   const showWorkspaceScope = Boolean(workspaceRoot && !workspaceIsHome);
@@ -148,6 +151,8 @@ function renderSetupMarkdownForm({
   lines.push(...packStatusLines);
   lines.push(`- **默认激活的蜂群策略（\`config.json\` 中的 \`active_pack\`）**：\`${configuredDefaultPack}\`（来源：${configSourceLabel(configuredDefaultPackSource)}；当前预览策略：\`${activePack}\`，来源：${configSourceLabel(activePackSource)}）`);
   lines.push(`- **本策略执行 Agent 复用策略（\`fresh_worker_per_task\`）**：${reuseText}`);
+  lines.push(`- **本策略多任务并行 PM（\`allow_multi_pm\`）**：${allowMultiPm ? "`true`（允许 1 位秘书下同时开启多个不同任务的独立 PM；同任务主/副 PM 始终视为 1 个 PM 组）" : "`false`（默认单任务 PM 组；仍允许同一任务开主/副 PM）"}`);
+  lines.push(`- **本策略任务临时 Worktree（\`task_worktree\`）**：\`mode=${taskWorktree?.mode || "ask"}\`${taskWorktree?.base_branch ? `，默认基线分支 \`${taskWorktree.base_branch}\`` : "，默认基线分支未指定"}（来源：${configSourceLabel(taskWorktreeSource)}）`);
   lines.push(`- **本策略默认审查组合（\`default_review\`）**：${reviewSummaries.length ? reviewSummaries.join("；") : "未设置（可用 `--review-lead` / `--review-participant` 配置）"}`);
   lines.push("");
 
@@ -187,7 +192,7 @@ function renderSetupMarkdownForm({
     "**最终确认项（请确认后再落盘）：**",
     `1. 保存位置：**全局 \`~/.agents/orca-team/${packRelPath}\`（默认）**${showWorkspaceScope ? ` 还是 **当前项目 \`${workspaceRoot}/.agents/orca-team/${packRelPath}\`**` : ""}`,
     "2. 本次要独立配置哪些蜂群策略（如 `default`、`mattpocock`，未配置的策略不能被 `orca-team` 使用）以及默认激活哪套策略（`active_pack`）",
-    "3. 本策略是否复用执行 Agent（`fresh_worker_per_task`：`false` 默认复用 / `true` 单任务新开）",
+    "3. 本策略是否复用执行 Agent（`fresh_worker_per_task`：`false` 默认复用 / `true` 单任务新开）、是否允许多任务并行 PM（`allow_multi_pm`）及临时 Worktree 默认模式（`task_worktree`：`ask` / `off` / `auto` + 默认基线分支）",
     "4. 上表各岗位的 Agent 工具、模型、思考等级、载体、默认启用 Skill 与默认审查组合",
     "",
     "**快捷填写示例**（岗位：Agent / 模型 / 思考等级 / 可选载体）：",
@@ -349,6 +354,9 @@ export async function setupForm({
     availablePacks,
     freshWorkerPerTask: Boolean(effective.fresh_worker_per_task),
     freshWorkerPerTaskSource: effective.fresh_worker_per_task_source || "default",
+    allowMultiPm: Boolean(pack.manifest.allow_multi_pm),
+    taskWorktree: effective.task_worktree || { mode: "ask", base_branch: null },
+    taskWorktreeSource: effective.task_worktree_source || "default",
     exampleRole: pack.manifest.user_entry_roles[0]
   });
 
@@ -366,6 +374,9 @@ export async function setupForm({
     available_packs: availablePacks,
     fresh_worker_per_task: Boolean(effective.fresh_worker_per_task),
     fresh_worker_per_task_source: effective.fresh_worker_per_task_source || "default",
+    allow_multi_pm: Boolean(pack.manifest.allow_multi_pm),
+    task_worktree: effective.task_worktree || { mode: "ask", base_branch: null },
+    task_worktree_source: effective.task_worktree_source || "default",
     initialized: Boolean(effective.initialized),
     used_template_fallback: usedTemplateFallback,
     sources: effective.sources || { global: null, workspace: null },
@@ -381,6 +392,7 @@ export async function buildKickoffPlan({
   skillRoot = null,
   homeDir = os.homedir(),
   workspaceRoot = null,
+  workspaceType = null,
   orcaClient = null,
   liveRoster = null,
   storedRoster = null,
@@ -472,6 +484,15 @@ export async function buildKickoffPlan({
     ? `开启不复用（\`fresh_worker_per_task=true\`，来源：${freshSource}；执行成员单次任务完工后即关闭/退役，下个任务新开）`
     : `默认复用（\`fresh_worker_per_task=false\`，来源：${freshSource}；如后端-01创建后持续复用）`;
 
+  const twPolicy = effective.task_worktree || { mode: "ask", base_branch: null };
+  const isFolderWs = workspaceType === "folder";
+  const confirmedWtChoice = priorConfirmation?.worktree_choice || null;
+  const confirmedBaseBranch = priorConfirmation?.base_branch || twPolicy.base_branch || null;
+  const worktreeChoiceRequired = !isFolderWs && twPolicy.mode === "ask" && !confirmedWtChoice;
+  const twSummaryText = isFolderWs
+    ? "普通文件夹工作区（不涉及 Git Worktree，自动留在当前工作区）"
+    : `\`mode=${twPolicy.mode}\`${twPolicy.base_branch ? `，默认基线 \`${twPolicy.base_branch}\`` : ""}${confirmedWtChoice ? `（本轮已选：\`${confirmedWtChoice}\`${confirmedBaseBranch ? ` / 基线 \`${confirmedBaseBranch}\`` : ""}）` : "（本轮尚未确认，必答）"}`;
+
   const secretaryLine = storedRoster?.secretary
     ? `- **当值秘书**：已绑定（\`${storedRoster.secretary.address}\`）`
     : `- **当值秘书**：未绑定（支持无秘书直接冷启动，后续可随时补绑）`;
@@ -481,7 +502,9 @@ export async function buildKickoffPlan({
     `- **工作区**：\`${workspaceRoot || "全局默认"}\``,
     `- **轮次**：${round ? [round.round_id, round.title].filter(Boolean).join(" / ") : "尚未开始"}`,
     `- **当前编排模式**：\`${orchestration.id}\`（来源：${source}）${orchestration.summary ? `。${orchestration.summary}` : ""}`,
+    `- **多任务并行 PM（\`allow_multi_pm\`）**：${effective.pack.manifest.allow_multi_pm ? "`true`（支持 1 位秘书下并行开启多个独立任务 PM）" : "`false`（单任务 PM 组）"}`,
     `- **执行者复用策略**：${reuseText}`,
+    `- **任务临时 Worktree 策略**：${twSummaryText}`,
     secretaryLine,
     `- **配置摘要（\`plan_hash\`）**：\`${canonical.plan_hash}\``
   ];
@@ -535,21 +558,40 @@ export async function buildKickoffPlan({
     pushRoleRows(disabledRoles);
   }
 
+  if (!isFolderWs) {
+    lines.push(
+      "",
+      "**必答确认项：任务代码隔离与临时 Orca Worktree 选择（回答结果必须传给 `orca-team.mjs`）**",
+      "- `local`：本轮默认留在当前工作区改代码（单任务可随时口头覆盖为新开）",
+      `- \`new\`（须同时指定基线分支，如 \`${confirmedBaseBranch || "dev"}\`）：本轮每个新 PM 任务默认绑定独立临时 Orca Worktree；\`grill\` 与 PM 领单留在当前工作区，首次为任务开启代码实施/测试/审查成员时由秘书从基线分支自动懒创建临时工作区`,
+      "- `per_task`：每个新 PM 任务开窗前都单独问一次并把选择传给 `orca-team.mjs`"
+    );
+  }
+
+  const wtCmdHint = !isFolderWs
+    ? ` --worktree-choice <local|new|per_task>${confirmedBaseBranch ? ` [--base-branch ${confirmedBaseBranch}]` : " [--base-branch <基线分支>]"}`
+    : "";
   lines.push(
     "",
-    "请先将上表完整展示给用户确认。拿到用户明确答复后，运行 `roster kickoff-confirm --workspace \"$workspace\" --plan-hash \"" + canonical.plan_hash + "\"`（如有按本次调整，传入 `--schedule-json` 或 `--from-json`）登记本次实际调度模型，再开窗。严禁将其他成员（如 grill / pm）邮件中的模型建议当作用户确认。"
+    "请先将上表完整展示给用户确认。拿到用户明确答复后，运行 `roster kickoff-confirm --workspace \"$workspace\" --plan-hash \"" + canonical.plan_hash + "\"" + wtCmdHint + "`（如有按本次调整，传入 `--schedule-json` 或 `--from-json`）登记本次实际调度模型与 Worktree 选择，再开窗。严禁将其他成员（如 grill / pm）邮件中的模型建议当作用户确认。"
   );
 
   return {
     workspace_root: workspaceRoot,
+    workspace_type: workspaceType || null,
     orchestration,
     round_id: round?.round_id ?? null,
     secretary_status: storedRoster?.secretary ? "active" : "unbound",
     secretary_address: storedRoster?.secretary?.address || null,
     active_pack: form.active_pack,
     active_pack_source: source,
+    allow_multi_pm: Boolean(effective.pack.manifest.allow_multi_pm),
     fresh_worker_per_task: effectiveFresh,
     fresh_worker_per_task_source: freshSource,
+    task_worktree: twPolicy,
+    worktree_choice_required: worktreeChoiceRequired,
+    confirmed_worktree_choice: confirmedWtChoice,
+    confirmed_base_branch: confirmedBaseBranch,
     plan_hash: canonical.plan_hash,
     schedule: canonical.schedule,
     installed_agents: form.installed_agents,

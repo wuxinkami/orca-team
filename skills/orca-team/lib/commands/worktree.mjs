@@ -1,6 +1,7 @@
 import fs from "node:fs";
 import { OrcaTeamError } from "../errors.mjs";
 import { assertControlCaller, readRoster } from "../roster.mjs";
+import { closeManagedWorktree, listManagedWorktrees } from "../domain/worktrees.mjs";
 import { resolveContext } from "./context.mjs";
 
 function parseBoundWorktreeApprovalRef(rawRef) {
@@ -14,9 +15,26 @@ function parseBoundWorktreeApprovalRef(rawRef) {
   return tokens;
 }
 
-export async function worktreeCommand({ sub, flags, homeDir }) {
+export async function worktreeCommand({ sub, flags, homeDir, context }) {
   let result;
-  const ctx = await resolveContext(flags, { homeDir, requireCaller: true });
+  const ctx = context ?? await resolveContext(flags, { homeDir, requireCaller: sub !== "list" });
+  if (sub === "list") {
+    return listManagedWorktrees({ runtimeDir: ctx.runtimeDir });
+  }
+  if (sub === "close") {
+    return closeManagedWorktree({
+      runtimeDir: ctx.runtimeDir,
+      homeDir,
+      orcaClient: ctx.orcaClient,
+      homeWorkspace: ctx.workspace,
+      caller: ctx.caller,
+      taskId: flags.task || null,
+      worktreeId: flags["target-worktree"] || null,
+      deleteBranch: Boolean(flags["delete-branch"]),
+      discardUnmerged: Boolean(flags["discard-unmerged"]),
+      force: Boolean(flags.force)
+    });
+  }
   if (sub === "create") {
     const roster = readRoster(ctx.runtimeDir);
     assertControlCaller(roster, ctx.caller, { action: "roster_manage" });

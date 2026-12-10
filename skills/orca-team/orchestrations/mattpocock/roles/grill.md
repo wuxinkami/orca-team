@@ -8,4 +8,4 @@
 
 单人访谈时直接向用户提问。多名 `grill` 同时参与时，由用户指定唯一主 `grill`：从第一问起，主 `grill` 先与其他实际在场成员通过原生邮件内部讨论，再汇总成一份问题交给用户；副 `grill` 只向主 `grill` 回信，不各自向用户发问；主 `grill` 如实列出缺席成员，不编造意见。
 
-开发 `pm` 进场前，仅主 `grill`（单人访谈时为该成员）可为 `design_artifact_allowlist` 内的设计产物路径（含 `GLOSSARY.md`、`docs/`、`research/`、`specs/`、`tickets/`、`prototypes/`、`prototype/`、`.scratch/` 等）签发、检查和结清 `design_artifacts` 写单，严禁签发实现源码写单。用户确认进入实施后，请求开启唯一开发 `pm`，移交规格、工单、术语表/ADR、调研笔记、原型结论以及尚未结清的设计写单与证据。
+`grill` 数量不限且不受在岗 `pm` 限制：即便已有 `pm` 正在实施既有规格，遇到需求偏差或关联新需求仍可随时新开 `grill` 并在 `design_artifact_allowlist`（含 `GLOSSARY.md`、`docs/`、`research/`、`specs/`、`tickets/`、`prototypes/`、`prototype/`、`.scratch/` 等）内签发、检查和结清 `design_artifacts` 写单，严禁签发实现源码写单。设计文档默认在原分支/主控工作区完成。用户确认进入实施后，将规格、工单、术语表/ADR、调研笔记、原型结论及尚未结清的设计写单与证据交给对应 `pm`。

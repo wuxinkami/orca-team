@@ -252,7 +252,7 @@ test("ADR 0005 & 0006: zero-PM zero-secretary custom strategy via setup pack pub
 
   const plan = runCli(["roster", "kickoff-plan", "--workspace", wsDir, "--pack", "dual-analyst"], baseEnv).result;
   assert.equal(plan.secretary_status, "unbound");
-  const confirmed = runCli(["roster", "kickoff-confirm", "--workspace", wsDir, "--pack", "dual-analyst", "--plan-hash", plan.plan_hash], baseEnv).result;
+  const confirmed = runCli(["roster", "kickoff-confirm", "--workspace", wsDir, "--pack", "dual-analyst", "--plan-hash", plan.plan_hash, "--worktree-choice", "local"], baseEnv).result;
   assert.equal(confirmed.recorded_by, "workspace_session");
 
   // Soft opener opens 2 analysts (codex lead + claude deputy) WITHOUT secretary!
@@ -283,7 +283,7 @@ test("ADR 0006: cold-start -> late secretary bind preserves seats/rounds/Session
   // 1. Cold-start WITHOUT secretary bind
   const round1 = runCli(["round", "start", "--workspace", wsDir, "--pack", "default", "--title", "冷启动轮"], baseEnv).result;
   const conf1 = runCli([
-    "roster", "kickoff-confirm", "--workspace", wsDir, "--pack", "default",
+    "roster", "kickoff-confirm", "--workspace", wsDir, "--pack", "default", "--worktree-choice", "local",
     "--schedule-json", JSON.stringify({
       roles: {
         pm: { agent: "codex", model: "gpt-6.2-astra", surface: "terminal" },
@@ -344,7 +344,7 @@ test("ADR 0006: non-secretary primary seat can close worker after opener leaves;
 
   // Cold-start default WITHOUT secretary bind
   runCli(["round", "start", "--workspace", wsDir, "--pack", "default"], baseEnv);
-  runCli(["roster", "kickoff-confirm", "--workspace", wsDir, "--pack", "default", "--phase", "all"], baseEnv);
+  runCli(["roster", "kickoff-confirm", "--workspace", wsDir, "--pack", "default", "--phase", "all", "--worktree-choice", "local"], baseEnv);
 
   const pmRes = runCli(["member", "open", "--workspace", wsDir, "--role", "pm", "--task", "task_def", "--json"], baseEnv).result;
   const beRes = runCli(["member", "open", "--workspace", wsDir, "--role", "backend", "--task", "task_def", "--json"], baseEnv).result;
@@ -562,7 +562,7 @@ test("Antigravity effort folds into model suffix across setup set-role, setup pa
 
   // 2. roster kickoff-confirm --save-scope folds model + effort -> suffixed model + no effort in Session Schedule AND on disk, and member open launches WITHOUT --effort
   const conf = runCli([
-    "roster", "kickoff-confirm", "--workspace", wsDir, "--pack", "default", "--save-scope", "workspace",
+    "roster", "kickoff-confirm", "--workspace", wsDir, "--pack", "default", "--save-scope", "workspace", "--worktree-choice", "local",
     "--schedule-json", JSON.stringify({
       roles: {
         pm: { candidate_id: "agy", agent: "antigravity", model: "gemini-4-neon", effort: "xhigh", surface: "terminal" }

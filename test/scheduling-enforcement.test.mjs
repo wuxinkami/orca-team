@@ -275,6 +275,7 @@ test("kickoff confirmation hard-blocks unconfirmed/stale/mismatched/phase-gated 
   const confirmed = runCli([
     "roster", "kickoff-confirm",
     "--workspace", wsDir,
+    "--worktree-choice", "local",
     "--schedule-json", JSON.stringify(schedule),
     "--user-reply", "已核对并同意上述角色、工具、模型、思考等级和技能配置"
   ], baseEnv);
@@ -326,7 +327,7 @@ test("kickoff confirmation hard-blocks unconfirmed/stale/mismatched/phase-gated 
   assert.equal(mpUnconfigured.error.code, "ERR_PACK_NOT_CONFIGURED");
   runCli(["setup", "init", "--scope", "global", "--pack", "mattpocock", "--apply"], baseEnv);
   const mpPlan = runCli(["roster", "kickoff-plan", "--workspace", wsDir, "--pack", "mattpocock"], baseEnv);
-  runCli(["roster", "kickoff-confirm", "--workspace", wsDir, "--pack", "mattpocock", "--plan-hash", mpPlan.result.plan_hash], baseEnv);
+  runCli(["roster", "kickoff-confirm", "--workspace", wsDir, "--pack", "mattpocock", "--plan-hash", mpPlan.result.plan_hash, "--worktree-choice", "local"], baseEnv);
   const grillOpen = runCli(["secretary", "open", "--workspace", wsDir, "--pack", "mattpocock", "--role", "grill", "--json"], baseEnv);
   assert.equal(grillOpen.result.opened_count, 1);
 
@@ -467,7 +468,7 @@ test("generalized action-declared skill engine isolates recipient CLIs, enforces
       reviewer: { agent: "claude", surface: "terminal" }
     }
   };
-  runCli(["roster", "kickoff-confirm", "--workspace", wsDir, "--schedule-json", JSON.stringify(schedule)], baseEnv);
+  runCli(["roster", "kickoff-confirm", "--workspace", wsDir, "--worktree-choice", "local", "--schedule-json", JSON.stringify(schedule)], baseEnv);
   const be = runCli(["member", "spawn", "--workspace", wsDir, "--role", "backend"], baseEnv).result;
   const rev = runCli(["member", "spawn", "--workspace", wsDir, "--role", "reviewer"], baseEnv).result;
 
@@ -588,7 +589,7 @@ test("unified code-generated mail envelope wraps all outbound channels, preserve
       frontend: { agent: "codex", surface: "terminal", default_skills: ["playwright-cli"] }
     }
   };
-  runCli(["roster", "kickoff-confirm", "--workspace", wsDir, "--schedule-json", JSON.stringify(schedule)], baseEnv);
+  runCli(["roster", "kickoff-confirm", "--workspace", wsDir, "--worktree-choice", "local", "--schedule-json", JSON.stringify(schedule)], baseEnv);
 
   // Empty forward text MUST NOT be turned into a delivered mail by envelope wrapping (stays not_delivered + ERR_MISSING_ARG)
   const emptyRes = runCli(["secretary", "open", "--workspace", wsDir, "--role", "pm", "--forward-text", "", "--json"], baseEnv).result;
@@ -678,7 +679,7 @@ test("fresh_worker_per_task policy configures global/workspace routing, injects 
   assert.equal(planTrue.fresh_worker_per_task_source, "global");
 
   // Confirm kickoff with fresh_worker_per_task: true
-  const confirmed = runCli(["roster", "kickoff-confirm", "--workspace", wsDir, "--plan-hash", planTrue.plan_hash], baseEnv).result;
+  const confirmed = runCli(["roster", "kickoff-confirm", "--workspace", wsDir, "--plan-hash", planTrue.plan_hash, "--worktree-choice", "local"], baseEnv).result;
   assert.equal(confirmed.fresh_worker_per_task, true);
   assert.match(fs.readFileSync(confirmed.session_log_path, "utf8"), /fresh_worker_per_task=true/);
 
@@ -762,7 +763,7 @@ test("fresh_worker_per_task policy configures global/workspace routing, injects 
   // When policy is switched to fresh_worker_per_task: false (reuse mode) and re-confirmed, reusing a worker across tasks IS allowed!
   runCli(["setup", "set-policy", "--scope", "workspace", "--workspace", wsDir, "--fresh-worker-per-task", "false", "--apply"], baseEnv);
   const planReuse = runCli(["roster", "kickoff-plan", "--workspace", wsDir], baseEnv).result;
-  runCli(["roster", "kickoff-confirm", "--workspace", wsDir, "--plan-hash", planReuse.plan_hash], baseEnv);
+  runCli(["roster", "kickoff-confirm", "--workspace", wsDir, "--plan-hash", planReuse.plan_hash, "--worktree-choice", "local"], baseEnv);
   const reuseAllowed = runCli([
     "dispatch", "--workspace", wsDir,
     "--to", be1.member.member_id,
@@ -1179,6 +1180,7 @@ test("Astra P1-1 & P1-2: failed kickoff-confirm --save-scope leaves routing unto
     "roster", "kickoff-confirm",
     "--workspace", wsDir,
     "--save-scope", "workspace",
+    "--worktree-choice", "local",
     "--schedule-json", JSON.stringify({
       fresh_worker_per_task: true,
       roles: { frontend: { agent: "codex", model: "gpt-6.1-sol", default_skills: ["playwright-cli"] } }
@@ -1206,7 +1208,7 @@ test("Astra P1-1 & P1-2: failed kickoff-confirm --save-scope leaves routing unto
       pm: { agent: "codex", model: "gpt-6.2-astra", effort: "max" }
     }
   };
-  runCli(["roster", "kickoff-confirm", "--workspace", wsDir, "--pack", "mattpocock", "--schedule-json", JSON.stringify(mpSchedule)], baseEnv);
+  runCli(["roster", "kickoff-confirm", "--workspace", wsDir, "--pack", "mattpocock", "--worktree-choice", "local", "--schedule-json", JSON.stringify(mpSchedule)], baseEnv);
   const mpPmBlocked = runCli(["secretary", "open", "--workspace", wsDir, "--pack", "mattpocock", "--role", "pm", "--json"], baseEnv, { expectOk: false });
   assert.equal(mpPmBlocked.error.code, "ERR_KICKOFF_PHASE_CONFIRMATION_REQUIRED");
 
@@ -1221,7 +1223,7 @@ test("Astra P1-3: roster reset protects terminals that already received a forwar
   const { wsDir, baseEnv, bind } = createCliFixture(t);
   const runtimeDir = getRuntimeDir(bind.result.workspace_key, { homeDir: baseEnv.HOME });
   const plan = runCli(["roster", "kickoff-plan", "--workspace", wsDir], baseEnv).result;
-  runCli(["roster", "kickoff-confirm", "--workspace", wsDir, "--plan-hash", plan.plan_hash], baseEnv);
+  runCli(["roster", "kickoff-confirm", "--workspace", wsDir, "--plan-hash", plan.plan_hash, "--worktree-choice", "local"], baseEnv);
 
   // Open PM WITH forwarded user task AND frontend as pure standby
   const pmFwd = runCli(["secretary", "open", "--workspace", wsDir, "--role", "pm", "--forward-text", "请先出重构方案", "--json"], baseEnv).result;
@@ -1277,7 +1279,7 @@ test("Astra P1-4, P1-5, P1-6, P1-7, P1-8 & P2: host verification, spoof guards, 
 
   // Confirm schedule with fresh_worker_per_task: true
   runCli([
-    "roster", "kickoff-confirm", "--workspace", wsDir,
+    "roster", "kickoff-confirm", "--workspace", wsDir, "--worktree-choice", "local",
     "--schedule-json", JSON.stringify({
       fresh_worker_per_task: true,
       roles: {
@@ -1607,7 +1609,7 @@ test("Astra Round-2 P1-1, P1-2, P1-7, P1-8 & P2-1: preview hash equals committed
     }
   };
   const firstMpConf = runCli([
-    "roster", "kickoff-confirm", "--workspace", wsDir, "--pack", "mattpocock",
+    "roster", "kickoff-confirm", "--workspace", wsDir, "--pack", "mattpocock", "--worktree-choice", "local",
     "--schedule-json", JSON.stringify(mpOverrides)
   ], baseEnv).result;
   const mpPreview = runCli(["roster", "kickoff-plan", "--workspace", wsDir, "--pack", "mattpocock"], baseEnv).result;
@@ -1628,7 +1630,7 @@ test("Astra Round-2 P1-1, P1-2, P1-7, P1-8 & P2-1: preview hash equals committed
   // 2. Round-2 P1-2: --save-scope with explicit candidate_id="alternate" keeps default_candidate identical on disk & in roster!
   const altConf = runCli([
     "roster", "kickoff-confirm", "--workspace", wsDir,
-    "--save-scope", "workspace",
+    "--save-scope", "workspace", "--worktree-choice", "local",
     "--schedule-json", JSON.stringify({
       fresh_worker_per_task: true,
       roles: {
@@ -2038,7 +2040,7 @@ test("all orca-team config and runtime files stay strictly under .agents/orca-te
   runCli(["setup", "form", "--workspace", wsDir], baseEnv);
 
   const plan = runCli(["roster", "kickoff-plan", "--workspace", wsDir], baseEnv);
-  runCli(["roster", "kickoff-confirm", "--workspace", wsDir, "--plan-hash", plan.result.plan_hash, "--user-reply", "确认"], baseEnv);
+  runCli(["roster", "kickoff-confirm", "--workspace", wsDir, "--plan-hash", plan.result.plan_hash, "--worktree-choice", "local", "--user-reply", "确认"], baseEnv);
   const openedPm = runCli(["secretary", "open", "--workspace", wsDir, "--role", "pm", "--json"], baseEnv);
   const openedBe = runCli(["secretary", "open", "--workspace", wsDir, "--role", "backend", "--json"], baseEnv);
   runCli(["member", "assign-task", "--workspace", wsDir, "--task", "task_contain", "--member", openedPm.result.opened[0].member.member_id], baseEnv);

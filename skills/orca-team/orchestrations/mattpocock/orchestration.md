@@ -17,11 +17,12 @@
 - **一手资料调研（`research`）**：当 `wayfinder` 产出 `wayfinder:research` 调研票，或 `grill-with-docs` / `grilling` 需要深度核查官方文档、第三方 API、外部规范与一手资料时，开启可见的 `research` 成员运行 `research` 技能，并将带引用出处的结论沉淀为 Markdown 笔记（如 `research/`）。
   - **严格区分于日常搜代码**：阅读本仓库源码、`GLOSSARY.md`、ADR 与已有文档属于每个角色（`grill`、`pm`、`frontend`、`backend`、`reviewer`）自身的常规工作；**不要为了搜索本地代码库去调用 `research` 技能或委托 `research` 成员**。
 - **原型验证（`prototype`）**：当 `wayfinder` 产出 `wayfinder:prototype` 票或某项交互/状态/UI 取舍需要实跑验证时，开启可见的 `prototype` 成员用 `prototype` 技能制作可丢弃原型（逻辑单页或 UI 多方案切换），回传入口、验证步骤与结论。
-- **多人访谈与设计写单**：多名 `grill` 同场时，从第一问起先通过原生邮件内部讨论，只由主 `grill` 汇总提问并如实列出缺席者。开发 PM 进场前，只由主 `grill`（单人访谈时为该成员）签发与释放 `design_artifacts` 设计写单；路径必须在[清单](manifest.json)的 `design_artifact_allowlist` 内（含 `GLOSSARY.md`、`docs/`、`research/`、`specs/`、`tickets/`、`prototypes/`、`prototype/`、`.scratch/` 等），严禁用设计写单修改实施源码。
+- **多人访谈与设计写单**：多名 `grill` 同场时，从第一问起先通过原生邮件内部讨论，只由主 `grill` 汇总提问并如实列出缺席者。`grill` 数量不限且**不受在岗 PM 封锁**——即便实施阶段已有 PM 正在运行，发现需求偏差或新增关联需求时仍可随时开启新的 `grill`；各 `grill` 组的主 `grill`（单人访谈时为该成员）可在[清单](manifest.json)的 `design_artifact_allowlist` 内（含 `GLOSSARY.md`、`docs/`、`research/`、`specs/`、`tickets/`、`prototypes/`、`prototype/`、`.scratch/` 等）签发与释放 `design_artifacts` 设计写单，严禁用设计写单修改实施源码。
 
-## 阶段二：实施、审查与交付（唯一开发 `pm` 主导）
+## 阶段二：实施、审查与交付（开发 `pm` 主导）
 
-- **唯一开发 PM 与阶段确认**：进入实施阶段须经用户确认（`requires_phase_confirmation: true`），开启工作区唯一的开发 `pm`（启动中或换代中的 `pm` 也占该席位；本策略不委托给协同 PM）。
+- **PM 主副组、多任务并行与阶段确认**：进入实施阶段须经用户确认（`requires_phase_confirmation: true`）。同一任务内的 `pm(主) + pm(副)` 属于 1 个 PM 组（主 PM 持写权，副 PM 默认只读协作）；出厂默认单任务 PM 组（`allow_multi_pm: false`），如需在 1 位秘书下并行开启多个不同任务的独立 PM（如批量修多模块问题），可在项目级策略开启 `allow_multi_pm: true`。PM 对职责线负责而非绑死单份 spec/ticket，可持续承接与派发多个规格与工单。
+- **动态临时 Orca Worktree（默认 `ask` 必问）**：开工确认表默认带出 Worktree 选择（`local` 当前工作区 / `new` 从指定基线分支懒创建临时 Orca Worktree / `per_task` 逐任务询问）。选 `new` 时，秘书、PM 与设计席位留在主控工作区，PM 首次为任务开启代码实施/测试/审查成员时由底座自动懒创建该任务专属临时 Orca Worktree 并按工作树隔离写单；任务代码由 Git 直接合入目标基线分支后，经三重门禁调用 `worktree close` 关闭临时工作区并清理 Git wt。
 - **由 PM 按 `implement` / `implement-spec` 驱动工单并拆派前后端**：
   - 覆盖上游 `mattpocock-skills` 中“单 Agent 自写或匿名 subagent 实现”的做法：`pm` 承接 `grill` 移交的规格、工单、术语表、ADR、调研笔记、原型结论与未结设计写单，按 `implement-spec` / `implement` 推进工单依赖前沿（frontier-first），**把具体开发任务拆派给可见的 `frontend` 与 `backend` 成员**。
   - 派工邮件以稀疏指针传递上下文（规格路径、工单号、`GLOSSARY.md`、ADR、调研笔记路径、相关提交），不粘贴冗长全文。

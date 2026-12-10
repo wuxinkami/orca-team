@@ -12,7 +12,8 @@ import {
   listOtherPackExclusiveRoles,
   loadPackForPreview,
   loadUserPackInScope,
-  normalizePackRole
+  normalizePackRole,
+  normalizeTaskWorktreeConfig
 } from "../packs/registry.mjs";
 
 export const CORE_ROLES = Object.freeze(["secretary", "pm", "frontend", "backend", "reviewer", "merge"]);
@@ -275,6 +276,9 @@ export function readRoutingFile(filePath, layer, boundaryRoot, { expectedPackId 
       `Field "fresh_worker_per_task" in "${filePath}" must be a boolean.`,
       { file: filePath, layer, field: "fresh_worker_per_task" }
     );
+  }
+  if (raw.task_worktree !== undefined) {
+    normalizeTaskWorktreeConfig(raw.task_worktree, { field: "task_worktree", errorCode: "ERR_CONFIG_INVALID_SCHEMA" });
   }
   return { file: filePath, layer, data: raw };
 }
@@ -565,6 +569,13 @@ export function inspectPackConfiguration({
   const freshWorkerPerTaskSource = winningRouting?.fresh_worker_per_task !== undefined
     ? winningMat.scope
     : "default";
+  const taskWorktreeRaw = winningRouting?.task_worktree !== undefined
+    ? winningRouting.task_worktree
+    : (pack.manifest?.task_worktree !== undefined ? pack.manifest.task_worktree : null);
+  const taskWorktree = normalizeTaskWorktreeConfig(taskWorktreeRaw, { field: "task_worktree", errorCode: "ERR_CONFIG_INVALID_SCHEMA" });
+  const taskWorktreeSource = winningRouting?.task_worktree !== undefined
+    ? winningMat.scope
+    : (pack.manifest?.task_worktree !== undefined ? (winningMat?.scope || "manifest") : "default");
 
   return {
     pack_id: pack.pack_id,
@@ -587,7 +598,9 @@ export function inspectPackConfiguration({
     expected_global_file: getPackRoutingPath(index.global_dir, pack.pack_id),
     expected_workspace_file: index.project_dir ? getPackRoutingPath(index.project_dir, pack.pack_id) : null,
     fresh_worker_per_task: configured ? freshWorkerPerTask : null,
-    fresh_worker_per_task_source: configured ? freshWorkerPerTaskSource : null
+    fresh_worker_per_task_source: configured ? freshWorkerPerTaskSource : null,
+    task_worktree: taskWorktree,
+    task_worktree_source: taskWorktreeSource
   };
 }
 
@@ -701,6 +714,13 @@ export function loadEffectiveConfig({
   const freshWorkerPerTaskSource = winningData.fresh_worker_per_task !== undefined && winningScope
     ? winningScope
     : "default";
+  const taskWorktreeRaw = winningData.task_worktree !== undefined
+    ? winningData.task_worktree
+    : (pack.manifest?.task_worktree !== undefined ? pack.manifest.task_worktree : null);
+  const taskWorktree = normalizeTaskWorktreeConfig(taskWorktreeRaw, { field: "task_worktree", errorCode: "ERR_CONFIG_INVALID_SCHEMA" });
+  const taskWorktreeSource = winningData.task_worktree !== undefined && winningScope
+    ? winningScope
+    : (pack.manifest?.task_worktree !== undefined ? (winningScope || "manifest") : "default");
 
   const canonicalRoles = canonicalRoutingRoles(winningData.roles, pack);
   const allRoleNames = new Set(Object.keys(canonicalRoles));
@@ -779,6 +799,8 @@ export function loadEffectiveConfig({
     disabled_orchestrations: disabledOrchestrations,
     fresh_worker_per_task: freshWorkerPerTask,
     fresh_worker_per_task_source: freshWorkerPerTaskSource,
+    task_worktree: taskWorktree,
+    task_worktree_source: taskWorktreeSource,
     roles: mergedRoles
   };
 }

@@ -69,14 +69,26 @@ function reservedSeats(roster, role, packId) {
   return Object.values(roster.seats || {}).filter(seat => matchesRole(seat, role, packId) && seatIsReserved(roster, seat));
 }
 
-export function assertSinglePmReservation({ roster, pending, role, pack, retryOpId }) {
+export function assertSinglePmReservation({ roster, pending, role, pack, taskId = null, seatTier = null, retryOpId }) {
   const packId = selectedPackId(pack, roster);
   const { manifest } = resolvePolicyPack(pack, packId);
   const devRole = manifest?.claim_policy?.dev_phase_issuer_role || null;
   if (!devRole || manifest.allow_multi_pm || role !== devRole) return;
-  const launching = Object.values(pending?.ops || {}).some(op =>
+  const occupied = reservedSeats(roster, role, packId);
+  const launchingOps = Object.values(pending?.ops || {}).filter(op =>
     op.kind === "member_spawn" && matchesRole(op, role, packId) && op.op_id !== retryOpId);
-  if (launching || reservedSeats(roster, role, packId).length) reject("ERR_SINGLE_PM_ONLY", "The development issuer seat is already occupied or reserved.");
+  // ADR 0007: Primary + deputy ("co") PMs on the SAME task form ONE PM Group and are allowed even when allow_multi_pm=false.
+  if (seatTier === "co") {
+    const primaryExists = occupied.concat(launchingOps).some(rec => rec.seat_role_tier !== "co");
+    if (!primaryExists) return;
+    const conflictingTask = taskId && occupied.concat(launchingOps).some(rec => rec.task_id && rec.task_id !== taskId);
+    if (!conflictingTask) return;
+    reject("ERR_SINGLE_PM_ONLY", "Cannot open a deputy PM for a different task in single-PM mode.");
+  }
+  const hasPrimaryOrStandalone =
+    occupied.some(seat => seat.seat_role_tier !== "co") ||
+    launchingOps.some(op => op.seat_role_tier !== "co");
+  if (hasPrimaryOrStandalone) reject("ERR_SINGLE_PM_ONLY", "The development issuer seat is already occupied or reserved.");
 }
 
 export function resolveLaunchSeatTier({ roster, pending, role, taskId, pack, seatTier = null, autoTier = false, retryOpId }) {
@@ -199,18 +211,16 @@ function checkBusinessAuthority({ roster, pending, member, taskId, scopeKind, pa
   if (seat.pack_id && seat.pack_id !== packId) reject("ERR_UNAUTHORIZED", "This seat cannot borrow another pack's claim policy.");
   const devSeats = policy.dev_phase_issuer_role ? reservedSeats(roster, policy.dev_phase_issuer_role, packId) : [];
   if (policy.design_phase_issuer_role && member.role === policy.design_phase_issuer_role) {
-    if (seat.task_id && seat.task_id !== taskId) reject("ERR_TASK_MISMATCH", "The issuing seat belongs to a different task.");
-    const designers = reservedSeats(roster, member.role, packId).filter(s => !s.task_id || s.task_id === taskId);
+    if (seat.task_id && taskId && seat.task_id !== taskId) reject("ERR_TASK_MISMATCH", "The issuing seat belongs to a different task.");
+    // ADR 0007: Active/launching PMs never block grill from issuing design_artifacts write claims;
+    // unlimited grill lines may run alongside PMs, governed by lead-within-group + design_artifact_allowlist + path overlap.
+    const designers = reservedSeats(roster, member.role, packId).filter(s => (s.task_id ?? null) === (seat.task_id ?? null));
     const leads = designers.filter(s => s.seat_role_tier === "lead");
     const isLead = (designers.length === 1 && designers[0].seat_id === seat.seat_id && seat.seat_role_tier == null) ||
       (leads.length === 1 && leads[0].seat_id === seat.seat_id);
-    const devOpening = policy.dev_phase_issuer_role
-      ? Object.values(pending?.ops || {}).some(op =>
-          op.kind === "member_spawn" && matchesRole(op, policy.dev_phase_issuer_role, packId))
-      : false;
-    if (devSeats.length || devOpening || (policy.design_phase_requires_lead && !isLead) ||
+    if ((policy.design_phase_requires_lead && !isLead) ||
         scopeKind !== "design_artifacts" || !designScopeAllowed(paths, pack, seat)) {
-      reject("ERR_DESIGN_SCOPE_VIOLATION", "This seat cannot manage these design paths in the current phase.");
+      reject("ERR_DESIGN_SCOPE_VIOLATION", "This seat cannot manage these design paths.");
     }
     return;
   }
@@ -221,7 +231,8 @@ function checkBusinessAuthority({ roster, pending, member, taskId, scopeKind, pa
     reject("ERR_DESIGN_SCOPE_VIOLATION", "The development issuer issues implementation claims.");
   }
   if (manifest.allow_multi_pm) return taskPmAuthority(roster, member, taskId, pending, pack);
-  if (devSeats.some(s => s.seat_id !== seat.seat_id)) reject("ERR_SINGLE_PM_ONLY", "This pack requires a single development issuer.");
+  if (seat.seat_role_tier === "co") reject("ERR_CO_PM_READONLY", "Deputy PM in a PM Group cannot issue or release write claims without delegation.");
+  if (devSeats.some(s => s.seat_id !== seat.seat_id && s.seat_role_tier !== "co")) reject("ERR_SINGLE_PM_ONLY", "This pack requires a single development issuer.");
 }
 
 export function authorizeClaimIssue({ pack, roster, pending, caller, taskId, paths, scopeKind, recipientTaskId = null }) {

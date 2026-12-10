@@ -416,6 +416,7 @@ async function buildInitialUiState({
       fresh_worker_per_task: Boolean(form.fresh_worker_per_task),
       require_kickoff_confirmation: pack.manifest.require_kickoff_confirmation !== false,
       allow_multi_pm: Boolean(pack.manifest.allow_multi_pm),
+      task_worktree: form.task_worktree || { mode: "ask", base_branch: null },
       orchestration_md: orchMd,
       roles: form.roles.map((r) => ({
         ...r,
@@ -446,6 +447,13 @@ async function buildInitialUiState({
           if (dp.description) existing.description = dp.description;
           if (typeof dp.fresh_worker_per_task === "boolean") existing.fresh_worker_per_task = dp.fresh_worker_per_task;
           if (typeof dp.require_kickoff_confirmation === "boolean") existing.require_kickoff_confirmation = dp.require_kickoff_confirmation;
+          if (typeof dp.allow_multi_pm === "boolean") existing.allow_multi_pm = dp.allow_multi_pm;
+          if (dp.task_worktree && typeof dp.task_worktree === "object") {
+            existing.task_worktree = {
+              mode: String(dp.task_worktree.mode || existing.task_worktree?.mode || "ask"),
+              base_branch: dp.task_worktree.base_branch ? String(dp.task_worktree.base_branch).trim() : null
+            };
+          }
           if (typeof dp.orchestration_md === "string") existing.orchestration_md = dp.orchestration_md;
           if (Array.isArray(dp.roles) && dp.roles.length > 0) {
             const oldByRole = new Map(existing.roles.map((r) => [r.role, r]));
@@ -482,6 +490,9 @@ async function buildInitialUiState({
             fresh_worker_per_task: Boolean(dp.fresh_worker_per_task),
             require_kickoff_confirmation: dp.require_kickoff_confirmation !== false,
             allow_multi_pm: Boolean(dp.allow_multi_pm),
+            task_worktree: dp.task_worktree && typeof dp.task_worktree === "object"
+              ? { mode: String(dp.task_worktree.mode || "ask"), base_branch: dp.task_worktree.base_branch ? String(dp.task_worktree.base_branch).trim() : null }
+              : { mode: "ask", base_branch: null },
             orchestration_md: typeof dp.orchestration_md === "string" ? dp.orchestration_md : "",
             roles: Array.isArray(dp.roles) ? dp.roles.map((dr) => ({
               role: dr.role,
@@ -1119,6 +1130,8 @@ export async function setupUiInspectDraft({
     }
     normalizedPacks[packId] = {
       fresh_worker_per_task: Boolean(packDraft.fresh_worker_per_task),
+      allow_multi_pm: Boolean(packDraft.allow_multi_pm),
+      ...(packDraft.task_worktree ? { task_worktree: packDraft.task_worktree } : {}),
       roles: rolesOut
     };
     try {

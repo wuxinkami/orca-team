@@ -42,7 +42,8 @@ export async function dispatchCommand({ flags, multi, homeDir, context }) {
   }
 
   const paths = [...(multi.path || []), ...(multi["write-scope"] || [])];
-  const normalized = [...new Set(paths.map(entry => normalizeWorkspacePath(entry, { workspaceRoot })))].sort();
+  const targetWorktreeRoot = target.worktree_path || liveRoster.seats.find(seat => seat.seat_id === target.seat_id)?.worktree_path || workspaceRoot;
+  const normalized = [...new Set(paths.map(entry => normalizeWorkspacePath(entry, { workspaceRoot: targetWorktreeRoot })))].sort();
   const taskId = flags.task || claim?.task_id || liveRoster.seats.find(seat => seat.seat_id === target.seat_id)?.task_id || target.task_id || null;
   const kind = flags.kind || previousHeader.kind || "dispatch";
   // Pre-check fresh_worker_per_task before sealing an unused snapshot (authoritative lock-internal checks ALSO run in acquireWriteClaim & beginLockedMailDelivery).

@@ -8,6 +8,7 @@ import { computeSessionRef, inspectTerminalInstance, rowBelongsToWorkspace, sess
 import { assertRuntimeConsistent, beginPendingOp, finishPendingOp } from "../runtime/intents.mjs";
 import { assertControlCaller, readRoster } from "../runtime/roster-store.mjs";
 import { memberRoundIds, saveRosterWithSessionLogs, withSessionLogWarning } from "./rounds.mjs";
+import { resolveMemberWorkspace } from "./worktrees.mjs";
 import { readWriteClaims } from "../runtime/claim-store.mjs";
 
 /**
@@ -127,7 +128,8 @@ export async function syncMemberSessionFromHost({
   if (!preMem || preMem.surface !== "terminal") {
     throw new OrcaTeamError("ERR_MEMBER_NOT_FOUND", `Managed terminal member "${memberId}" not found.`);
   }
-  const liveInst = await inspectTerminalInstance(orcaClient, preMem.terminal_handle || preMem.address, workspace);
+  const memWs = resolveMemberWorkspace(preRoster, preMem, workspace);
+  const liveInst = await inspectTerminalInstance(orcaClient, preMem.terminal_handle || preMem.address, memWs);
   if (!liveInst) {
     throw new OrcaTeamError("ERR_TARGET_INSTANCE_UNVERIFIED", `Terminal "${preMem.address}" not found live on host.`);
   }
@@ -140,7 +142,7 @@ export async function syncMemberSessionFromHost({
     const mem = roster.members?.[memberId];
     if (!mem) throw new OrcaTeamError("ERR_MEMBER_NOT_FOUND", `Member "${memberId}" not found.`);
     const claimsDoc = readWriteClaims(runtimeDir);
-    const res = verifyAndPinMemberLiveInstance({ member: mem, liveInst, workspace, claimsDoc });
+    const res = verifyAndPinMemberLiveInstance({ member: mem, liveInst, workspace: memWs, claimsDoc });
     // The current tenure has its own identity record. A secretary bound
     // before its first session report must be able to sync that record too.
     const tenurePinned = Boolean(roster.secretary && roster.secretary.member_id === memberId) &&

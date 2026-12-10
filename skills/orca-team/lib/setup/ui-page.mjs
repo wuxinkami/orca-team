@@ -1242,6 +1242,7 @@ export function renderSetupUiHtml({ token }) {
             fresh_worker_per_task: false,
             require_kickoff_confirmation: true,
             allow_multi_pm: false,
+            task_worktree: { mode: "ask", base_branch: null },
             orchestration_md: "# " + title + "\\n\\n" + desc + "\\n",
             roles: [
               {
@@ -1411,6 +1412,10 @@ export function renderSetupUiHtml({ token }) {
           fresh_worker_per_task: Boolean(p.fresh_worker_per_task),
           require_kickoff_confirmation: p.require_kickoff_confirmation !== false,
           allow_multi_pm: Boolean(p.allow_multi_pm),
+          task_worktree: {
+            mode: String(p.task_worktree?.mode || "ask"),
+            base_branch: p.task_worktree?.base_branch ? String(p.task_worktree.base_branch).trim() : null
+          },
           orchestration_md: String(p.orchestration_md || ""),
           roles: p.roles.map((r) => ({
             role: r.role,
@@ -1706,6 +1711,28 @@ export function renderSetupUiHtml({ token }) {
             '</label>' +
             '<div class="hint" style="margin-top:4px;">开启后每轮首次开窗前须先向用户出表确认角色与模型绑定。</div>' +
           '</div>' +
+          '<div>' +
+            '<label class="check-label">' +
+              '<input type="checkbox" id="packMultiPmToggle" ' + (p.allow_multi_pm ? "checked" : "") + ' />' +
+              '<span>允许多任务并行 PM（<code>allow_multi_pm</code>）</span>' +
+            '</label>' +
+            '<div class="hint" style="margin-top:4px;">开启后 1 位秘书可在主控工作区同时开多个独立任务 PM（同任务主/副 PM 始终视为 1 个 PM 组）。</div>' +
+          '</div>' +
+          '<div class="field-stack">' +
+            '<label>临时 Orca Worktree 模式（<code>task_worktree.mode</code>）</label>' +
+            '<button type="button" class="picker-btn" id="packWorktreeModeBtn">' +
+              '<span class="picker-btn-text">' + escapeHtml(
+                (p.task_worktree?.mode || "ask") === "ask" ? "ask（默认：开工确认表必问，动态选择）"
+                : p.task_worktree?.mode === "off" ? "off（默认留在当前工作区，可单次指定新开）"
+                : "auto（默认从基线新开临时工作区，可单次关闭）"
+              ) + '</span>' +
+              '<span class="picker-btn-arrow"><span class="caret-icon"></span></span>' +
+            '</button>' +
+          '</div>' +
+          '<div class="field-stack">' +
+            '<label>默认基线分支（<code>task_worktree.base_branch</code>，可选）</label>' +
+            '<input type="text" class="control-input" id="packBaseBranchInput" placeholder="如 dev（留空则开工时填写）" value="' + escapeHtml(p.task_worktree?.base_branch || "") + '" />' +
+          '</div>' +
         '</div>' +
         '<div class="pack-meta-row">' +
           '<div class="field-stack"><label>策略名称</label>' +
@@ -1875,6 +1902,36 @@ export function renderSetupUiHtml({ token }) {
       };
       document.getElementById("packFreshToggle").onchange = (e) => { p.fresh_worker_per_task = e.target.checked; };
       document.getElementById("packKickoffToggle").onchange = (e) => { p.require_kickoff_confirmation = e.target.checked; };
+      document.getElementById("packMultiPmToggle").onchange = (e) => { p.allow_multi_pm = e.target.checked; };
+      document.getElementById("packWorktreeModeBtn").onclick = (e) => {
+        const btn = e.currentTarget;
+        const modeLabels = {
+          ask: "ask（默认：开工确认表必问，动态选择）",
+          off: "off（默认留在当前工作区，可单次指定新开）",
+          auto: "auto（默认从基线新开临时工作区，可单次关闭）"
+        };
+        openSingleMenu({
+          key: "twmode:" + p.pack_id,
+          anchorEl: btn,
+          title: "选择任务临时 Orca Worktree 模式",
+          currentValue: p.task_worktree?.mode || "ask",
+          minWidth: 280,
+          options: [
+            { value: "ask", label: "ask（开工必问，推荐）", sub: "开工确认表必带 Worktree 选择题，按轮次或按任务动态决定" },
+            { value: "off", label: "off（默认当前工作区）", sub: "默认留在主控工作区，单任务可随时指定新开" },
+            { value: "auto", label: "auto（默认新开临时工作区）", sub: "默认从基线分支懒创建临时 Orca Worktree，单任务可关闭" }
+          ],
+          onSelect: (val) => {
+            p.task_worktree = { ...(p.task_worktree || { mode: "ask", base_branch: null }), mode: val };
+            const span = btn.querySelector(".picker-btn-text");
+            if (span) span.textContent = modeLabels[val] || val;
+          }
+        });
+      };
+      document.getElementById("packBaseBranchInput").oninput = (e) => {
+        const val = e.target.value.trim();
+        p.task_worktree = { ...(p.task_worktree || { mode: "ask", base_branch: null }), base_branch: val || null };
+      };
       document.getElementById("packTitleInput").oninput = (e) => { p.title = e.target.value; };
       document.getElementById("packDescInput").oninput = (e) => { p.description = e.target.value; };
       document.getElementById("editOrchMdBtn").onclick = () => {
@@ -2285,6 +2342,10 @@ export function renderSetupUiHtml({ token }) {
           fresh_worker_per_task: Boolean(p.fresh_worker_per_task),
           require_kickoff_confirmation: p.require_kickoff_confirmation !== false,
           allow_multi_pm: Boolean(p.allow_multi_pm),
+          task_worktree: {
+            mode: String(p.task_worktree?.mode || "ask"),
+            base_branch: p.task_worktree?.base_branch ? String(p.task_worktree.base_branch).trim() : null
+          },
           orchestration_md: p.orchestration_md || "",
           roles: (p.roles || []).map((r) => ({
             role: r.role,

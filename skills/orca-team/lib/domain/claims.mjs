@@ -64,7 +64,9 @@ function resolveRecipient(roster, to, unmanagedSessionRef = null) {
       recipient_orca_session_id: managed.orca_session_id || null,
       recipient_mail_sender: managed.mail_sender_address || managed.address,
       seat_id: managed.seat_id || null,
-      seat_task_id: seat?.task_id || null
+      seat_task_id: seat?.task_id || null,
+      recipient_worktree_id: managed.worktree_id || seat?.worktree_id || null,
+      recipient_worktree_path: managed.worktree_path || seat?.worktree_path || null
     };
   }
 
@@ -85,7 +87,9 @@ function resolveRecipient(roster, to, unmanagedSessionRef = null) {
       recipient_orca_session_id: extractedSessId || null,
       recipient_mail_sender: to,
       seat_id: null,
-      seat_task_id: label?.task_id || null
+      seat_task_id: label?.task_id || null,
+      recipient_worktree_id: label?.worktree_id || null,
+      recipient_worktree_path: label?.worktree_path || null
     };
   }
 
@@ -126,8 +130,17 @@ export function acquireWriteClaim({
       throw new OrcaTeamError("ERR_ROSTER_NOT_INITIALIZED", "Workspace roster is not initialized.");
     }
     const recipient = resolveRecipient(roster, to, unmanagedSessionRef);
+    const homeWorktreeId = roster.worktree_id || roster.workspace_key;
+    const effectiveWorktreeId = recipient.recipient_worktree_id || homeWorktreeId;
+    const effectiveWorktreePath = recipient.recipient_worktree_path || workspaceRoot;
+    const scopedNormalized = paths.map((p) => normalizeWorkspacePath(effectiveWorktreePath, p));
+    const scopedUnique = new Map();
+    for (const np of scopedNormalized) scopedUnique.set(np.posix, np);
+    const scopedCanonicalEntries = Array.from(scopedUnique.values());
+    const scopedCanonicalPosixList = scopedCanonicalEntries.map((e) => e.posix).sort();
+
     const issuer = authorizeClaimIssue({
-      pack, roster, pending: readPendingOps(runtimeDir), caller, taskId, paths: canonicalPosixList, scopeKind,
+      pack, roster, pending: readPendingOps(runtimeDir), caller, taskId, paths: scopedCanonicalPosixList, scopeKind,
       recipientTaskId: recipient.seat_task_id
     });
     const claimsDoc = readWriteClaims(runtimeDir);
@@ -152,9 +165,11 @@ export function acquireWriteClaim({
         existing.recipient_member_id === recipient.recipient_member_id &&
         existing.recipient_gen === recipient.recipient_gen &&
         existing.recipient_address === recipient.recipient_address;
-      const samePaths = JSON.stringify([...existing.paths].sort()) === JSON.stringify(canonicalPosixList);
+      const samePaths = JSON.stringify([...existing.paths].sort()) === JSON.stringify(scopedCanonicalPosixList);
       const issuerSeat = existing.issued_by_seat_id || roster.members?.[existing.issued_by_member_id]?.seat_id;
+      const existingWtId = existing.worktree_id || homeWorktreeId;
       if (sameRecipient && samePaths && issuerSeat === issuer.seat_id && existing.task_id === taskId &&
+          existingWtId === effectiveWorktreeId &&
           (existing.claim_scope_kind || "implementation") === issuer.claim_scope_kind &&
           (existing.pack_id || issuer.pack_id) === issuer.pack_id) {
         return existing;
@@ -166,10 +181,14 @@ export function acquireWriteClaim({
       );
     }
 
+    // ADR 0007: Scope write-claim conflict detection per worktree_id so isolated Managed Task Worktrees
+    // never cause false conflicts with each other, while members inside the same worktree remain strictly protected.
     for (const [otherId, other] of Object.entries(claimsDoc.claims)) {
       if (other.status !== "active" && other.status !== "handoff_locked") continue;
+      const otherWtId = other.worktree_id || homeWorktreeId;
+      if (otherWtId !== effectiveWorktreeId) continue;
       const otherSegsList = other.path_segments || other.paths.map((p) => (p === "." ? [] : p.split("/")));
-      for (const reqEntry of canonicalEntries) {
+      for (const reqEntry of scopedCanonicalEntries) {
         for (const otherSegs of otherSegsList) {
           if (pathsConflict(reqEntry.segments, otherSegs)) {
             throw new OrcaTeamError(
@@ -177,6 +196,7 @@ export function acquireWriteClaim({
               `Path "${reqEntry.posix}" conflicts with active/locked write claim "${otherId}" held by "${other.recipient_member_id || other.recipient_address}".`,
               {
                 requestedPath: reqEntry.posix,
+                worktreeId: effectiveWorktreeId,
                 conflictingPacketId: otherId,
                 conflictingHolder: other.recipient_member_id || other.recipient_address,
                 conflictingStatus: other.status
@@ -202,6 +222,8 @@ export function acquireWriteClaim({
       packet_id: packetId,
       task_id: effectiveTaskId,
       seat_id: recipient.seat_id,
+      worktree_id: effectiveWorktreeId,
+      worktree_path: effectiveWorktreePath,
       issued_by_member_id: issuer.member_id,
       issued_by_seat_id: issuer.seat_id,
       primary_pm_seat_id: issuer.primary_pm_seat_id,
@@ -217,8 +239,8 @@ export function acquireWriteClaim({
       recipient_terminal_handle: recipient.recipient_terminal_handle || null,
       recipient_orca_session_id: recipient.recipient_orca_session_id || null,
       recipient_mail_sender: recipient.recipient_mail_sender || recipient.recipient_address,
-      paths: canonicalPosixList,
-      path_segments: canonicalEntries.map((e) => e.segments),
+      paths: scopedCanonicalPosixList,
+      path_segments: scopedCanonicalEntries.map((e) => e.segments),
       status: "active",
       handoff_id: null,
       release_evidence: null,
@@ -268,9 +290,10 @@ export function checkWritePermission({ runtimeDir, workspaceRoot, caller, packet
     }
     authorizeClaimCheck({ roster, caller, claim });
 
+    const claimBaseRoot = claim.worktree_path || workspaceRoot;
     const scopeSegsList = claim.path_segments || claim.paths.map((p) => (p === "." ? [] : p.split("/")));
     for (const p of paths) {
-      const norm = normalizeWorkspacePath(workspaceRoot, p);
+      const norm = normalizeWorkspacePath(claimBaseRoot, p);
       const covered = scopeSegsList.some((scopeSegs) => pathCovers(scopeSegs, norm.segments));
       if (!covered) {
         throw new OrcaTeamError(

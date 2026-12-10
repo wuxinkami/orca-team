@@ -42,6 +42,7 @@ import { resolveRecipientSkills, requiredSkillsForVerification, verifySkillEvide
 import { composeMailEnvelope } from "../protocol/envelope.mjs";
 import { assertKickoffApprovedForLaunch, getPackKickoffConfirmation, reloadDiskEffectiveIfApplicable } from "./kickoff.mjs";
 import { ensureActiveRoundInRoster, saveRosterWithSessionLogs, withSessionLogWarning } from "./rounds.mjs";
+import { resolveMemberWorkspace } from "./worktrees.mjs";
 
 function isOldMemberRetired(ho) {
   if (!ho) return false;
@@ -661,8 +662,9 @@ export async function closeOldMember({
   // Inspect live terminal OUTSIDE lock first (for terminal old members only) so first-time host orcaSessionId can be pinned!
   const preHo = readHandoffState(runtimeDir, handoffId);
   const preOldSurface = preHo?.old_surface || "terminal";
+  const preOldWs = resolveMemberWorkspace(readRoster(runtimeDir), readRoster(runtimeDir)?.members?.[preHo?.old_member_id], workspace);
   const preLiveInst = preHo && preOldSurface === "terminal"
-    ? await inspectTerminalInstance(orcaClient, preHo.old_terminal_handle || preHo.old_address, workspace)
+    ? await inspectTerminalInstance(orcaClient, preHo.old_terminal_handle || preHo.old_address, preOldWs)
     : null;
 
   let ho;
@@ -795,7 +797,8 @@ export async function closeOldMember({
   };
 
   // Pre-close live terminal workspace, host, AND instance verification (never blindly close stale/wrong-workspace handle!)
-  const liveInst = await inspectTerminalInstance(orcaClient, ho.old_address, workspace);
+  const oldWs = resolveMemberWorkspace(readRoster(runtimeDir), readRoster(runtimeDir)?.members?.[ho.old_member_id], workspace);
+  const liveInst = await inspectTerminalInstance(orcaClient, ho.old_address, oldWs);
   if (!liveInst) {
     restoreStageOnPreCheckFailure();
     throw new OrcaTeamError(
@@ -804,7 +807,7 @@ export async function closeOldMember({
       withSessionLogWarning({}, pinLog)
     );
   }
-  if (workspace && !rowBelongsToWorkspace(liveInst, workspace)) {
+  if (oldWs && !rowBelongsToWorkspace(liveInst, oldWs)) {
     restoreStageOnPreCheckFailure();
     throw new OrcaTeamError(
       "ERR_TARGET_WRONG_WORKSPACE",
@@ -1214,6 +1217,9 @@ export async function spawnSuccessor({
     }
   }
 
+  const succRosterSnap = readRoster(runtimeDir);
+  const succSeatSnap = succRosterSnap?.seats?.[ho?.seat_id] || null;
+  const succTargetWs = resolveMemberWorkspace(succRosterSnap, succSeatSnap, workspace);
   let verified;
   let promptFailed = false;
   let launchOperationId = null;
@@ -1223,15 +1229,15 @@ export async function spawnSuccessor({
       surface: requestedSurface || undefined,
       model: candidate.model || undefined,
       effort: candidate.effort || undefined,
-      worktree: workspace.address.worktree,
-      environment: workspace.address.environment || undefined,
+      worktree: succTargetWs.address.worktree,
+      environment: succTargetWs.address.environment || undefined,
       prompt: launchPrompt,
       retryLaunch: retryLaunch || undefined
     });
     verified = verifyLaunchReceipt({
       requestedSurface,
       hasPrompt: true,
-      expectedWorktreeId: workspace.worktreeId || null,
+      expectedWorktreeId: succTargetWs.worktreeId || null,
       receipt
     });
     launchOperationId = verified.operationId || retryLaunch || null;
@@ -1282,7 +1288,7 @@ export async function spawnSuccessor({
 
   const surface = verified.surface || "terminal";
   const termInfo = surface === "terminal" && verified.handle
-    ? await inspectTerminalInstance(orcaClient, verified.handle, workspace)
+    ? await inspectTerminalInstance(orcaClient, verified.handle, succTargetWs)
     : null;
 
   let displaySynced = false;
@@ -1330,6 +1336,10 @@ export async function spawnSuccessor({
       effort: candidate.effort || null,
       round_id: roster.members[liveHo.old_member_id]?.round_id || ensureActiveRoundInRoster(roster).round_id,
       pack_id: seat.pack_id || pack?.pack_id || roster.active_orchestration?.id || "default",
+      worktree_id: succTargetWs.worktreeId || null,
+      worktree_address: succTargetWs.address?.worktree || null,
+      worktree_path: succTargetWs.workspaceRoot || null,
+      worktree_branch: succTargetWs.branch || null,
       started_at: new Date().toISOString(),
       requested_surface: requestedSurface || "auto",
       surface,

@@ -60,6 +60,7 @@ export function composeMailEnvelope({
   writeClaimId = null,
   writeScope = [],
   freshWorkerPerTask = false,
+  taskWorktree = null,
   replyToAddress = null,
   extraDirectives = [],
   body = ""
@@ -97,6 +98,18 @@ export function composeMailEnvelope({
     lines.push(
       "- 执行者复用策略：不复用模式（fresh_worker_per_task=true）— 前后端等执行成员单次任务完工并释放写单后即关闭/退役，下个任务须新开成员保持上下文干净，禁止向已完工执行成员派发新任务。"
     );
+  }
+
+  if (taskWorktree) {
+    if (taskWorktree.path && taskWorktree.worktree_id) {
+      lines.push(
+        `- 任务临时工作树：${taskWorktree.path}（分支：${taskWorktree.branch || "未命名"}，基线：${taskWorktree.base_branch || "未指定"}，Worktree ID：${taskWorktree.worktree_id}；代码修改与测试均在此临时工作树内进行，合入基线由 Git 执行）`
+      );
+    } else if (taskWorktree.worktree_mode === "new") {
+      lines.push(
+        `- 任务工作树策略：新开临时 Orca Worktree 模式（基线分支：${taskWorktree.base_branch || "未指定"}；当前处于领单/设计期尚未建树，首次为本任务开启代码实施/测试/审查成员时由秘书自动从基线分支懒创建并绑定本任务）`
+      );
+    }
   }
 
   if (writeClaimId && Array.isArray(writeScope) && writeScope.length > 0) {

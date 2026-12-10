@@ -253,6 +253,9 @@ export function preparePacket({ ctx, homeDir, flags, multi, eff, claimRef = null
     address: targetMemberRec?.address || inferredToAddress || null
   };
   const freshPolicy = packConf?.fresh_worker_per_task ?? eff.fresh_worker_per_task ?? false;
+  const targetWtId = targetMemberRec?.worktree_id || recipientSeat?.worktree_id || (inferredTaskId ? roster?.tasks?.[inferredTaskId]?.managed_worktree_id : null) || null;
+  const targetTaskWorktree = (targetWtId && roster?.managed_worktrees?.[targetWtId])
+    || (inferredTaskId && roster?.tasks?.[inferredTaskId]?.worktree_mode === "new" ? roster.tasks[inferredTaskId] : null);
   // Explicit protocol exception: kind === "receipt" carries structured K:V control headers parsed from line 1 by parseStructuredReply
   // and is not an outbound scheduling instruction, so its body is preserved verbatim without an outer scheduling envelope.
   const finalBody = kind === "receipt"
@@ -268,6 +271,7 @@ export function preparePacket({ ctx, homeDir, flags, multi, eff, claimRef = null
         writeClaimId: flags["write-claim-id"] || null,
         writeScope: inferredWriteScope || [],
         freshWorkerPerTask: freshPolicy,
+        taskWorktree: targetTaskWorktree,
         replyToAddress: ctx.caller.address,
         body: rawBody
       });

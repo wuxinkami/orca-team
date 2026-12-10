@@ -1,11 +1,13 @@
 import { OrcaTeamError } from "../core/errors.mjs";
 import { normalizeRoleKey } from "../config/routing.mjs";
 import { normalizeSurface } from "../orca/capabilities.mjs";
-import { listOtherPackExclusiveRoles } from "../packs/registry.mjs";
+import { getRoleWorktreePlacement, listOtherPackExclusiveRoles } from "../packs/registry.mjs";
+import { isValidBranchName } from "../packs/manifest.mjs";
 import { workspaceConfig } from "./round.mjs";
 import { beginForwardedTask, finishForwardedTask, listRoster, readRoster, spawnMember } from "../domain/roster.mjs";
-import { assertKickoffApprovedForLaunch, resolveEffectiveRoleFromSchedule } from "../domain/kickoff.mjs";
+import { assertKickoffApprovedForLaunch, getPackKickoffConfirmation, resolveEffectiveRoleFromSchedule } from "../domain/kickoff.mjs";
 import { resolveLaunchSeatTier } from "../domain/policy.mjs";
+import { ensureTaskWorktree, mintNextTaskId, recordTaskPolicy, summarizeTaskTitle } from "../domain/worktrees.mjs";
 import { sendLightMail, sendPacketMail } from "../domain/mail.mjs";
 import { buildMinimalLaunchPrompt } from "../packs/prompts.mjs";
 import { resolveRecipientSkills } from "../protocol/skills.mjs";
@@ -58,7 +60,8 @@ function summarizeOpen(result, forwarded, label) {
 
 export async function openConfiguredMembers({ ctx, homeDir, role, requested = [], count, lead,
   taskId, specPath, displayName, surface, forward, structured = false, seatTier, designArtifactPaths,
-  preAllocatedPacketId, retryLaunch, secretaryOpen = false, packId = null }) {
+  preAllocatedPacketId, retryLaunch, secretaryOpen = false, packId = null,
+  worktreeMode = null, baseBranch = null, branch = null, worktreeName = null, newWorktree = false }) {
   const effective = workspaceConfig(ctx, homeDir, packId);
   const pack = effective.pack;
   if (effective.disabled_orchestrations.includes(pack.pack_id)) {
@@ -71,14 +74,27 @@ export async function openConfiguredMembers({ ctx, homeDir, role, requested = []
   if (seatTier && !["primary", "co", "lead", "member"].includes(seatTier)) {
     throw new OrcaTeamError("ERR_INVALID_ARG", "Unknown --seat-tier.");
   }
+  const normalizedWtMode = worktreeMode !== null && worktreeMode !== undefined && String(worktreeMode).trim() !== ""
+    ? String(worktreeMode).trim().toLowerCase()
+    : null;
+  if (normalizedWtMode && !["local", "new"].includes(normalizedWtMode)) {
+    throw new OrcaTeamError("ERR_INVALID_ARG", `Invalid --worktree-mode "${worktreeMode}". Expected local or new.`);
+  }
+  const normalizedBaseBranch = baseBranch !== null && baseBranch !== undefined && String(baseBranch).trim() !== ""
+    ? String(baseBranch).trim()
+    : null;
+  if (normalizedBaseBranch && !isValidBranchName(normalizedBaseBranch)) {
+    throw new OrcaTeamError("ERR_INVALID_ARG", `Invalid --base-branch "${normalizedBaseBranch}".`);
+  }
   const storedRoster = readRoster(ctx.runtimeDir);
   const config = resolveEffectiveRoleFromSchedule({ roster: storedRoster, effective, pack, role: name });
   if (!config?.enabled) throw new OrcaTeamError("ERR_ROLE_DISABLED", `No enabled routing configuration for "${name}".`);
   const { candidates, total } = selectCandidates(config, requested, count);
   const devIssuerRole = pack.manifest.claim_policy?.dev_phase_issuer_role || null;
   const isDevLead = Boolean(devIssuerRole && name === devIssuerRole);
-  if (isDevLead && total > 1 && !pack.manifest.allow_multi_pm) {
-    throw new OrcaTeamError("ERR_SINGLE_PM_ONLY", `Only one "${name}" can be opened for this pack.`);
+  // ADR 0007: Primary + deputy PMs on the same task (--lead naming primary) form ONE PM Group and are allowed even when allow_multi_pm=false.
+  if (isDevLead && total > 1 && !pack.manifest.allow_multi_pm && !lead) {
+    throw new OrcaTeamError("ERR_SINGLE_PM_ONLY", `Only one "${name}" can be opened for this pack (pass --lead to open a primary+deputy PM group).`);
   }
 
   const leadMode = pack.roles[name]?.multi_candidate_lead_mode || pack.roles[name]?.primary_deputy_mode;
@@ -122,6 +138,7 @@ export async function openConfiguredMembers({ ctx, homeDir, role, requested = []
             skillRoot: SKILL_ROOT,
             homeDir,
             workspaceRoot: ctx.workspace.workspaceRoot,
+            workspaceType: ctx.workspace.workspaceType || null,
             orcaClient: ctx.orcaClient,
             storedRoster,
             packId: pack.pack_id
@@ -138,6 +155,89 @@ export async function openConfiguredMembers({ ctx, homeDir, role, requested = []
     }
   }
 
+  // ADR 0007: Resolve task ID (auto-minting short t01/t02... when needed), PM task worktree policy,
+  // and lazy Managed Task Worktree creation on the first code-execution / verification role open.
+  const prePackConf = getPackKickoffConfirmation(storedRoster, pack.pack_id);
+  const roundWtChoice = prePackConf?.worktree_choice || (effective.task_worktree?.mode === "auto" ? "new" : "local");
+  const isGitHome = ctx.workspace?.workspaceType === "worktree";
+  const isAddingCoPm = isDevLead && seatTier === "co";
+
+  let resolvedTaskId = taskId ? String(taskId).trim() : null;
+  if (resolvedTaskId === "auto") {
+    resolvedTaskId = mintNextTaskId(storedRoster);
+  }
+
+  let pmWorktreePolicy = null;
+  let targetWorkspace = ctx.workspace;
+  let resolvedManagedWt = null;
+
+  if (isDevLead && !isAddingCoPm) {
+    const existingTask = resolvedTaskId ? storedRoster?.tasks?.[resolvedTaskId] : null;
+    let effectiveWtMode = "local";
+    let effectiveBase = null;
+    if (isGitHome) {
+      if (normalizedWtMode) {
+        effectiveWtMode = normalizedWtMode;
+      } else if (existingTask?.worktree_mode) {
+        effectiveWtMode = existingTask.worktree_mode;
+      } else if (roundWtChoice === "per_task") {
+        throw new OrcaTeamError(
+          "ERR_WORKTREE_CHOICE_REQUIRED",
+          "This round uses per_task worktree mode; ask the user and pass --worktree-mode local|new [--base-branch <ref>] when opening a task PM.",
+          { packId: pack.pack_id, role: name }
+        );
+      } else {
+        effectiveWtMode = roundWtChoice === "new" ? "new" : "local";
+      }
+      effectiveBase = normalizedBaseBranch || existingTask?.base_branch || prePackConf?.base_branch || effective.task_worktree?.base_branch || null;
+      if (effectiveWtMode === "new" && !effectiveBase) {
+        throw new OrcaTeamError(
+          "ERR_BASE_BRANCH_REQUIRED",
+          "Opening a PM with worktree mode \"new\" requires --base-branch <branch> (e.g. dev).",
+          { packId: pack.pack_id, role: name }
+        );
+      }
+    }
+    const existingPrimaryPmExists = Object.values(storedRoster?.seats || {}).some(
+      (s) => s.role === name && (!s.pack_id || s.pack_id === pack.pack_id) && s.seat_role_tier !== "co" &&
+        (s.handoff_id || storedRoster?.members?.[s.current_member_id]?.status === "active")
+    );
+    if (!resolvedTaskId && (effectiveWtMode === "new" || (pack.manifest.allow_multi_pm && existingPrimaryPmExists && !lead))) {
+      resolvedTaskId = mintNextTaskId(storedRoster);
+    }
+    pmWorktreePolicy = { worktree_mode: effectiveWtMode, base_branch: effectiveBase };
+  } else if (!isDevLead && isGitHome) {
+    const placement = getRoleWorktreePlacement(pack, name);
+    const existingTask = resolvedTaskId ? storedRoster?.tasks?.[resolvedTaskId] : null;
+    const taskWtMode = normalizedWtMode
+      ? normalizedWtMode
+      : (newWorktree
+          ? "new"
+          : (placement === "task"
+              ? (existingTask?.worktree_mode || (roundWtChoice === "new" ? "new" : "local"))
+              : "local"));
+    if (taskWtMode === "new") {
+      if (!resolvedTaskId) {
+        resolvedTaskId = mintNextTaskId(storedRoster);
+      }
+      const effBase = normalizedBaseBranch || existingTask?.base_branch || prePackConf?.base_branch || effective.task_worktree?.base_branch || null;
+      const ensured = await ensureTaskWorktree({
+        runtimeDir: ctx.runtimeDir,
+        homeDir,
+        orcaClient: ctx.orcaClient,
+        homeWorkspace: ctx.workspace,
+        caller: ctx.caller,
+        taskId: resolvedTaskId,
+        baseBranch: effBase,
+        branch,
+        name: worktreeName,
+        forceNew: Boolean(newWorktree)
+      });
+      targetWorkspace = ensured.targetWorkspace;
+      resolvedManagedWt = ensured.worktree;
+    }
+  }
+
   const opened = [];
   const failed = [];
   const unverified = [];
@@ -149,10 +249,10 @@ export async function openConfiguredMembers({ ctx, homeDir, role, requested = []
     if (lead && isDevLead) tier = namedLead ? "primary" : "co";
     else if (lead) tier = namedLead ? "lead" : "member";
     try {
-      const launch = await spawnMember({ ...ctx, homeDir, role: name,
+      const launch = await spawnMember({ ...ctx, targetWorkspace, homeDir, role: name,
         candidate: surface !== undefined ? { ...candidate, surface: normalizeSurface(surface) } : candidate,
         pack, effective, promptBuilder: buildMinimalLaunchPrompt, seatTier: tier, autoTier: isDevLead || leadMode,
-        designArtifactPaths, taskId, specPath,
+        designArtifactPaths, taskId: resolvedTaskId, specPath,
         displayName, preAllocatedPacketId, retryLaunch,
         orchestrationMeta: { id: pack.pack_id, source: pack.source || "global", sha256: pack.orchestration_sha256 } });
       if (namedLead) leadStatus = "opened";
@@ -169,12 +269,29 @@ export async function openConfiguredMembers({ ctx, homeDir, role, requested = []
     }
   }
   const ready = opened.filter(Boolean);
+  if (isDevLead && pmWorktreePolicy && resolvedTaskId && ready.length > 0) {
+    const primaryOpened = ready.find((item) => item.seat?.seat_role_tier !== "co") || ready[0];
+    recordTaskPolicy({
+      runtimeDir: ctx.runtimeDir,
+      taskId: resolvedTaskId,
+      title: summarizeTaskTitle(forward),
+      packId: pack.pack_id,
+      roundId: primaryOpened.member?.round_id || null,
+      worktreeMode: pmWorktreePolicy.worktree_mode,
+      baseBranch: pmWorktreePolicy.base_branch,
+      pmSeatId: primaryOpened.seat?.seat_id || null
+    });
+  }
   const deliveryCounts = { delivered: 0, held: 0, not_delivered: 0, unknown: 0 };
   const latestRoster = readRoster(ctx.runtimeDir);
   const senderActor = resolveSenderActor(latestRoster, ctx.caller);
-  const packConf = latestRoster?.kickoff_confirmations?.[pack.pack_id] ||
-    (latestRoster?.kickoff_confirmation?.pack_id === pack.pack_id ? latestRoster.kickoff_confirmation : null);
+  const packConf = getPackKickoffConfirmation(latestRoster, pack.pack_id);
   const freshWorkerMode = packConf?.fresh_worker_per_task ?? effective.fresh_worker_per_task ?? false;
+  const envelopeWorktree = resolvedManagedWt
+    || (resolvedTaskId && latestRoster?.tasks?.[resolvedTaskId]?.managed_worktree_id
+        ? latestRoster.managed_worktrees?.[latestRoster.tasks[resolvedTaskId].managed_worktree_id]
+        : null)
+    || (pmWorktreePolicy?.worktree_mode === "new" ? pmWorktreePolicy : null);
   for (const item of ready) {
     if (forward === undefined) break;
     try {
@@ -203,20 +320,21 @@ export async function openConfiguredMembers({ ctx, homeDir, role, requested = []
           },
           workspaceRoot: ctx.workspace.workspaceRoot,
           pack,
-          taskId: taskId || null,
+          taskId: resolvedTaskId || null,
           kind: "light",
           skillEntries: skillRes.entries,
           freshWorkerPerTask: freshWorkerMode,
+          taskWorktree: envelopeWorktree,
           replyToAddress: ctx.caller.address,
           body: forward
         });
-        const subject = taskId || "用户任务";
+        const subject = resolvedTaskId || "用户任务";
         const { forward_id: forwardId } = beginForwardedTask({
           runtimeDir: ctx.runtimeDir,
           caller: ctx.caller,
           memberId: item.member.member_id,
           subject,
-          taskId: taskId || null
+          taskId: resolvedTaskId || null
         });
         let hostReceipt;
         try {
@@ -267,6 +385,9 @@ export async function openConfiguredMembers({ ctx, homeDir, role, requested = []
     deliveryCounts[item.delivery_status]++;
   }
   const result = { role: name, pack_id: pack.pack_id, round_id: ready[0]?.member.round_id ?? null,
+    task_id: resolvedTaskId || null,
+    ...(resolvedManagedWt ? { task_worktree: resolvedManagedWt } : {}),
+    ...(pmWorktreePolicy ? { worktree_policy: pmWorktreePolicy } : {}),
     ...(ready.find(item => item.session_log_error) ? { session_log_error: ready.find(item => item.session_log_error).session_log_error } : {}),
     session_log_path: ready[0]?.session_log_path ?? null, requested_count: total, opened_count: ready.length, delivered_count: deliveryCounts.delivered,
     opened: ready, failed, unverified, unknown, lead_status: leadStatus, delivery_counts: deliveryCounts,

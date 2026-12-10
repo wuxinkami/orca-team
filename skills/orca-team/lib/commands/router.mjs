@@ -25,7 +25,7 @@ const common = "help json workspace repo-id worktree main-worktree";
 const commands = {
   "setup doctor": "", "setup init": "scope pack apply", "setup form": "role markdown pack",
   "setup set-role": "scope pack role candidate agent model effort surface enabled default-active set-default remove-candidate review-lead review-participant clear-review dual-review-lead dual-review-participant clear-dual-review from-json apply",
-  "setup set-policy": "scope pack fresh-worker-per-task apply",
+  "setup set-policy": "scope pack fresh-worker-per-task allow-multi-pm worktree-mode base-branch apply",
   "setup bind-skill": "scope pack role add remove apply", "setup link": "target apply",
   "setup ui": "pack draft timeout-sec session-id foreground no-open handshake-stdout",
   "setup ui-draft": "draft",
@@ -34,12 +34,12 @@ const commands = {
   "setup pack publish": "scope draft from-json apply",
   "round start": "pack title", "round list": "",
   "secretary bind": "pack title", "secretary takeover": "approval-ref", "secretary transfer": "to-address handoff-id approval-ref",
-  "secretary open": "role candidate count lead task forward-text forward-file pack surface",
+  "secretary open": "role candidate count lead task forward-text forward-file pack surface worktree-mode base-branch branch worktree-name new-worktree",
   "roster list": "role task spec pack", "roster label-unmanaged": "address role task note", "roster reconcile": "",
   "roster kickoff-plan": "markdown pack",
-  "roster kickoff-confirm": "plan-hash schedule-json from-json phase note user-reply save-scope pack",
+  "roster kickoff-confirm": "plan-hash schedule-json from-json phase note user-reply save-scope pack worktree-choice base-branch",
   "roster reset": "seat round discard-readonly reason",
-  "member open": "role candidate count lead task forward-text forward-file pack surface",
+  "member open": "role candidate count lead task forward-text forward-file pack surface worktree-mode base-branch branch worktree-name new-worktree",
   "member spawn": "role candidate task spec name surface prompt packet-file pre-packet-id retry-launch seat-tier design-artifact-path pack",
   "member close": "member stop-msg-id request-id", "member assign-task": "member task unassign", "member sync-session": "member",
   "claim acquire": "packet-id to task path scope-kind pack", "claim check": "packet-id path", "claim list": "",
@@ -56,10 +56,12 @@ const commands = {
   "review start": "role task bind originator-role outer-msg-id lead participant pack",
   "review record": "round candidate packet-id summary kind skill-evidence", "review summarize": "round reply-msg-id",
   "translator bind": "speaker translator round question-id origin-msg-id", "translator resolve": "round question-id reply",
+  "worktree list": "",
+  "worktree close": "task target-worktree delete-branch discard-unmerged force",
   "worktree create": "repo name branch base-branch no-parent parent-worktree approval-file approval-ref retry-request",
   "pm delegate": "task seat revoke pack", status: "pack"
 };
-const booleanFlags = new Set("help json main-worktree apply markdown global require-ack no-parent unassign inline-snapshot set-default remove-candidate clear-review clear-dual-review enabled default-active revoke discard-readonly foreground no-open handshake-stdout clean-draft".split(" "));
+const booleanFlags = new Set("help json main-worktree apply markdown global require-ack no-parent unassign inline-snapshot set-default remove-candidate clear-review clear-dual-review enabled default-active revoke discard-readonly foreground no-open handshake-stdout clean-draft new-worktree delete-branch discard-unmerged force".split(" "));
 const repeatable = new Set("role candidate path write-scope skill add remove target bind participant review-participant dual-review-participant source-packet-id new-packet-id question-id design-artifact-path".split(" "));
 
 function spec(names) {

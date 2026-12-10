@@ -6,12 +6,14 @@ const requiredTopKeys = [
 const optionalTopKeys = [
   "allow_multi_pm", "single_pm_scope", "user_entry_roles", "default_active_roles",
   "role_aliases", "claim_policy", "action_skills", "phases", "worker_roles",
-  "require_kickoff_confirmation"
+  "require_kickoff_confirmation", "task_worktree"
 ];
 const actionSkillKeys = ["recommended_skills", "required_skills", "verify_mode"];
 const phaseKeys = ["roles", "requires_phase_confirmation"];
 const VALID_VERIFY_MODES = new Set(["none", "report", "if_installed", "required"]);
 const VALID_WRITE_CLAIM_MODES = new Set(["none", "design_artifacts", "all"]);
+const VALID_WORKTREE_PLACEMENTS = new Set(["home", "task"]);
+const VALID_TASK_WORKTREE_MODES = new Set(["ask", "off", "auto"]);
 const policyKeys = [
   "design_phase_issuer_role", "design_phase_requires_lead", "design_artifact_allowlist",
   "dev_phase_issuer_role", "allow_pm_delegation"
@@ -19,7 +21,7 @@ const policyKeys = [
 const requiredRoleKeys = ["file", "title"];
 const optionalRoleKeys = [
   "headed_only", "multi_candidate_lead_mode", "user_facing",
-  "summary", "primary_deputy_mode", "write_claim_mode"
+  "summary", "primary_deputy_mode", "write_claim_mode", "worktree_placement"
 ];
 const reservedNames = new Set([
   "__proto__", "constructor", "argv", "args", "env", "environment", "host", "shell",
@@ -57,6 +59,40 @@ export function isRoleName(value) {
 }
 
 export const isPackId = isRoleName;
+
+export function isValidBranchName(value) {
+  if (typeof value !== "string") return false;
+  const s = value.trim();
+  if (!s || s.length > 128) return false;
+  if (s.startsWith("-") || s.startsWith("/") || s.endsWith("/") || s.endsWith(".")) return false;
+  if (/[\s~^:?*\[\\]|\.\.|@\{|\/\//.test(s)) return false;
+  return true;
+}
+
+export function normalizeTaskWorktreeConfig(raw, { field = "task_worktree", errorCode = "ERR_INVALID_PACK_MANIFEST" } = {}) {
+  if (raw === undefined || raw === null) return { mode: "ask", base_branch: null };
+  if (typeof raw !== "object" || Array.isArray(raw)) {
+    throw new OrcaTeamError(errorCode, `Field "${field}" must be an object.`, { field });
+  }
+  for (const key of Object.keys(raw)) {
+    if (key !== "mode" && key !== "base_branch") {
+      throw new OrcaTeamError(errorCode, `Unknown field "${field}.${key}".`, { field: `${field}.${key}` });
+    }
+  }
+  const rawMode = raw.mode === undefined || raw.mode === null ? "ask" : String(raw.mode).trim().toLowerCase();
+  if (!VALID_TASK_WORKTREE_MODES.has(rawMode)) {
+    throw new OrcaTeamError(errorCode, `Field "${field}.mode" must be one of ask, off, or auto.`, { field: `${field}.mode`, value: raw.mode });
+  }
+  let baseBranch = null;
+  if (raw.base_branch !== undefined && raw.base_branch !== null && String(raw.base_branch).trim() !== "") {
+    const trimmed = String(raw.base_branch).trim();
+    if (!isValidBranchName(trimmed)) {
+      throw new OrcaTeamError(errorCode, `Invalid branch name "${trimmed}" in "${field}.base_branch".`, { field: `${field}.base_branch`, value: trimmed });
+    }
+    baseBranch = trimmed;
+  }
+  return { mode: rawMode, base_branch: baseBranch };
+}
 
 function nameList(value, field, validate) {
   check(Array.isArray(value) && value.length > 0, field, "expected a nonempty list");
@@ -108,12 +144,16 @@ export function validatePackManifest(manifest, expectedId = manifest?.pack_id) {
     if (role.write_claim_mode !== undefined) {
       check(VALID_WRITE_CLAIM_MODES.has(role.write_claim_mode), `${field}.write_claim_mode`, "expected none, design_artifacts, or all");
     }
+    if (role.worktree_placement !== undefined) {
+      check(VALID_WORKTREE_PLACEMENTS.has(role.worktree_placement), `${field}.worktree_placement`, "expected home or task");
+    }
     normalizedRoles[name] = {
       ...role,
       headed_only: true,
       multi_candidate_lead_mode: Boolean(role.multi_candidate_lead_mode),
       user_facing: Boolean(role.user_facing),
-      primary_deputy_mode: Boolean(role.primary_deputy_mode)
+      primary_deputy_mode: Boolean(role.primary_deputy_mode),
+      ...(role.worktree_placement ? { worktree_placement: role.worktree_placement } : {})
     };
   }
 
@@ -232,6 +272,9 @@ export function validatePackManifest(manifest, expectedId = manifest?.pack_id) {
   if (manifest.worker_roles !== undefined) {
     optionalNameList(manifest.worker_roles, "worker_roles", knownRole);
   }
+  const taskWorktree = manifest.task_worktree !== undefined
+    ? normalizeTaskWorktreeConfig(manifest.task_worktree, { field: "task_worktree", errorCode: "ERR_INVALID_PACK_MANIFEST" })
+    : undefined;
 
   return {
     ...manifest,
@@ -242,6 +285,7 @@ export function validatePackManifest(manifest, expectedId = manifest?.pack_id) {
     role_aliases: roleAliases,
     claim_policy: normalizedPolicy,
     require_kickoff_confirmation: requireKickoffConfirmation,
+    ...(taskWorktree ? { task_worktree: taskWorktree } : {}),
     roles: normalizedRoles
   };
 }
@@ -278,4 +322,27 @@ export function getRolePhase(pack, roleName) {
     }
   }
   return { phase: "default", requires_phase_confirmation: false };
+}
+
+/**
+ * Determines whether a role runs in the Home Workspace ("home") or inside the task's
+ * Managed Task Worktree ("task") when the task uses worktree_mode === "new" (ADR 0007).
+ * Control, PM, translator, and design-phase roles default to "home"; code execution,
+ * testing, review, and merge roles default to "task".
+ */
+export function getRoleWorktreePlacement(pack, roleName) {
+  const explicit = pack?.roles?.[roleName]?.worktree_placement || pack?.manifest?.roles?.[roleName]?.worktree_placement;
+  if (explicit === "home" || explicit === "task") return explicit;
+  if (!roleName) return "home";
+  const devRole = pack?.manifest?.claim_policy?.dev_phase_issuer_role || null;
+  const designRole = pack?.manifest?.claim_policy?.design_phase_issuer_role || null;
+  if (roleName === "secretary" || roleName === "translator" || roleName === devRole || roleName === designRole) {
+    return "home";
+  }
+  const phase = getRolePhase(pack, roleName).phase;
+  if (phase === "design") return "home";
+  if (["grill", "research", "searcher", "prototype", "designer"].includes(roleName)) {
+    return "home";
+  }
+  return "task";
 }

@@ -143,6 +143,9 @@ export async function setupCommand({ sub, flags, multi, homeDir, positionals, co
       packId: flags.pack || null,
       skillRoot: SKILL_ROOT,
       freshWorkerPerTask: flags["fresh-worker-per-task"],
+      allowMultiPm: flags["allow-multi-pm"],
+      worktreeMode: flags["worktree-mode"],
+      baseBranch: flags["base-branch"],
       apply: Boolean(flags.apply)
     });
   } else if (sub === "link") {
