@@ -1,7 +1,8 @@
 import fs from "node:fs";
 import { OrcaTeamError } from "../errors.mjs";
 import { openConfiguredMembers } from "./open.mjs";
-import { assignPmTask, closeMember, syncMemberSessionFromHost } from "../roster.mjs";
+import { workspaceConfig } from "./round.mjs";
+import { assignPmTask, closeMember, joinMember, leaveMember, syncMemberSessionFromHost } from "../roster.mjs";
 import { fetchInboundMessageById } from "../packet.mjs";
 import { readBody, resolveContext } from "./context.mjs";
 
@@ -30,6 +31,41 @@ export async function memberCommand({ sub, flags, multi, homeDir, context }) {
       worktreeName: flags["worktree-name"] || null,
       newWorktree: Boolean(flags["new-worktree"]),
       forward: hasTask ? readBody(flags, { textKey: "forward-text", fileKey: "forward-file" }) : undefined
+    });
+  }
+  if (sub === "join") {
+    const effective = workspaceConfig(ctx, homeDir, flags.pack, { allowUninitialized: false });
+    if (effective.disabled_orchestrations.includes(effective.pack.pack_id)) {
+      throw new OrcaTeamError("ERR_ORCHESTRATION_DISABLED", `The selected pack "${effective.pack.pack_id}" is disabled.`);
+    }
+    return joinMember({
+      homeDir,
+      runtimeDir: ctx.runtimeDir,
+      orcaClient: ctx.orcaClient,
+      workspace: ctx.workspace,
+      callerWorkspace: ctx.callerWorkspace,
+      caller: ctx.caller,
+      role: flags.role,
+      targetAddress: flags.address || null,
+      candidateId: flags.candidate || null,
+      taskId: flags.task || null,
+      specPath: flags.spec || null,
+      displayName: flags.name || null,
+      pack: effective.pack,
+      packSource: flags.pack !== undefined ? "round" : (effective.active_pack_source === "round" ? "round" : "config"),
+      effective,
+      seatTier: flags["seat-tier"] || null,
+      designArtifactPaths: multi["design-artifact-path"]?.length ? multi["design-artifact-path"] : null,
+      worktreeMode: flags["worktree-mode"] || null,
+      baseBranch: flags["base-branch"] || null
+    });
+  }
+  if (sub === "leave") {
+    return leaveMember({
+      homeDir,
+      runtimeDir: ctx.runtimeDir,
+      caller: ctx.caller,
+      memberId: flags.member || null
     });
   }
   if (sub === "spawn") {

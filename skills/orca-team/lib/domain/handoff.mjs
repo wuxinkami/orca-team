@@ -46,6 +46,9 @@ import { resolveMemberWorkspace } from "./worktrees.mjs";
 
 function isOldMemberRetired(ho) {
   if (!ho) return false;
+  if (ho.old_origin === "joined") {
+    return Boolean(ho.retirement_evidence?.kind === "joined_logical_retired" && ho.retirement_evidence?.stop_msg_id);
+  }
   if (ho.old_surface === "chat") {
     return Boolean(ho.retirement_evidence?.kind === "chat_logical_retired" && ho.retirement_evidence?.stop_msg_id);
   }
@@ -340,6 +343,7 @@ export function prepareHandoff({
       old_member_id: oldMember.member_id,
       old_gen: oldMember.gen,
       old_surface: oldMember.surface || "terminal",
+      old_origin: oldMember.origin || "spawned",
       old_address: oldMember.address,
       old_terminal_handle: oldMember.surface === "terminal" ? (oldMember.terminal_handle || oldMember.address) : null,
       old_mail_sender_address: oldMember.mail_sender_address || oldMember.address,
@@ -720,7 +724,9 @@ export async function closeOldMember({
 
       const oldMem = roster.members?.[ho.old_member_id] || null;
       const oldSurface = ho.old_surface || oldMem?.surface || "terminal";
+      const oldOrigin = ho.old_origin || oldMem?.origin || "spawned";
       ho.old_surface = oldSurface;
+      ho.old_origin = oldOrigin;
       if (oldSurface === "terminal" && preLiveInst && oldMem) {
         const pinRes = verifyAndPinMemberLiveInstance({ member: oldMem, liveInst: preLiveInst, workspace });
         if (pinRes.pinned) {
@@ -733,23 +739,27 @@ export async function closeOldMember({
 
       verifyStopReceiptMessage({ ho, stopMsgId: stopMsgId.trim(), verifiedStopMessage, secretaryRecord: sec });
 
-      if (oldSurface === "chat") {
+      if (oldSurface === "chat" || oldOrigin === "joined") {
         const now = new Date().toISOString();
+        const isJoined = oldOrigin === "joined";
+        const retirementKind = isJoined ? "joined_logical_retired" : "chat_logical_retired";
         ho.stage = "closed_old";
         ho.stop_msg_id = stopMsgId.trim();
         ho.exit_evidence = null;
         ho.retirement_evidence = {
-          kind: "chat_logical_retired",
+          kind: retirementKind,
           stop_msg_id: stopMsgId.trim(),
-          chat_window_still_open: true,
+          window_still_open: true,
+          ...(oldSurface === "chat" ? { chat_window_still_open: true } : {}),
           confirmed_at: now
         };
         ho.updated_at = now;
         if (oldMem) {
           oldMem.status = "retired";
           oldMem.retired_at = now;
-          oldMem.retirement_kind = "chat_logical_retired";
-          oldMem.chat_window_still_open = true;
+          oldMem.retirement_kind = retirementKind;
+          oldMem.window_still_open = true;
+          if (oldSurface === "chat") oldMem.chat_window_still_open = true;
           oldMem.stop_msg_id = stopMsgId.trim();
           oldMem.exit_evidence = null;
         }

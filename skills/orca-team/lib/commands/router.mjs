@@ -40,6 +40,8 @@ const commands = {
   "roster kickoff-confirm": "plan-hash schedule-json from-json phase note user-reply save-scope pack worktree-choice base-branch",
   "roster reset": "seat round discard-readonly reason",
   "member open": "role candidate count lead task forward-text forward-file pack surface worktree-mode base-branch branch worktree-name new-worktree",
+  "member join": "role address task spec name candidate seat-tier design-artifact-path worktree-mode base-branch pack",
+  "member leave": "member",
   "member spawn": "role candidate task spec name surface prompt packet-file pre-packet-id retry-launch seat-tier design-artifact-path pack",
   "member close": "member stop-msg-id request-id", "member assign-task": "member task unassign", "member sync-session": "member",
   "claim acquire": "packet-id to task path scope-kind pack", "claim check": "packet-id path", "claim list": "",

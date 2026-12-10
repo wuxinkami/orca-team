@@ -5,7 +5,7 @@ import os from "node:os";
 import { OrcaTeamError } from "../errors.mjs";
 import { verifyLaunchReceipt, verifyPositiveStopEvidence, verifyRenameReceipt } from "../orca-cli.mjs";
 import { validateLaunchPreferences } from "../orca/capabilities.mjs";
-import { computeSessionRef, deriveCanonicalPaneKey, inspectTerminalInstance, isTerminalLive, mailAddressMatchesRecord, rowBelongsToWorkspace, sessionRefsMatch } from "../workspace.mjs";
+import { callerMatchesRecord, computeSessionRef, deriveCanonicalPaneKey, inspectTerminalInstance, isTerminalLive, mailAddressMatchesRecord, rowBelongsToWorkspace, sessionRefsMatch } from "../workspace.mjs";
 import { parsePacket } from "../protocol/packet.mjs";
 import { parseStructuredReply } from "../protocol/receipt.mjs";
 import { readImmutablePacketSnapshot } from "../protocol/snapshots.mjs";
@@ -28,15 +28,15 @@ import { getClaimsPath, readWriteClaims } from "../runtime/claim-store.mjs";
 import { normalizeWorkspacePath } from "../core/paths.mjs";
 import { verifyAndPinMemberLiveInstance } from "./session-sync.mjs";
 import { buildColdStartRoster, ensureActiveRoundInRoster, memberRoundIds, saveRosterWithSessionLogs, withSessionLogWarning } from "./rounds.mjs";
-import { getActiveManagedWorktrees, managedWorktreeToWorkspaceObject, resolveMemberWorkspace } from "./worktrees.mjs";
+import { getActiveManagedWorktrees, managedWorktreeToWorkspaceObject, mintNextTaskId, resolveMemberWorkspace, upsertTaskPolicyInRoster } from "./worktrees.mjs";
 
-import { assertControlCaller, assertOnDutySecretary, getRosterPath, readRoster } from "../runtime/roster-store.mjs";
+import { assertControlCaller, assertOnDutySecretary, buildControllerRecord, getRosterPath, readRoster } from "../runtime/roster-store.mjs";
 export { assertControlCaller, assertOnDutySecretary, getRosterPath, readRoster } from "../runtime/roster-store.mjs";
 export { inspectTerminalInstance, rowBelongsToWorkspace } from "../orca/identity.mjs";
 export { syncMemberSessionFromHost, verifyAndPinMemberLiveInstance } from "./session-sync.mjs";
 
-import { buildMinimalLaunchPrompt, loadPackForPreview, normalizePackRole } from "../packs/registry.mjs";
-import { isRoleName } from "../packs/manifest.mjs";
+import { buildMinimalLaunchPrompt, listOtherPackExclusiveRoles, loadPackForPreview, normalizePackRole } from "../packs/registry.mjs";
+import { isRoleName, isValidBranchName } from "../packs/manifest.mjs";
 export { buildMinimalLaunchPrompt } from "../packs/registry.mjs";
 import { assertSinglePmReservation, resolveLaunchSeatTier, resolvePolicyPack, selectedPackId } from "./policy.mjs";
 export { delegatePmTask, revokePmDelegation } from "./policy.mjs";
@@ -86,6 +86,21 @@ function makeId(prefix) {
   return `${prefix}_${Date.now().toString(36)}_${crypto.randomBytes(3).toString("hex")}`;
 }
 
+function findActiveBusinessMemberForSession(roster, session) {
+  if (!roster || !session) return null;
+  const addr = session.deliverableAddress || (session.surface === "terminal" ? (session.terminalHandle || session.address) : session.address) || null;
+  const bareSess = session.orcaSessionId ? String(session.orcaSessionId).replace(/^orca_session_id:/, "").trim() : null;
+  for (const mem of Object.values(roster.members || {})) {
+    if (!mem || mem.role === "secretary" || mem.status === "retired") continue;
+    if (callerMatchesRecord(session, mem, { allowUnpinnedSession: true })) return mem;
+    if (addr && (mem.address === addr || (mem.terminal_handle && mem.terminal_handle === addr))) return mem;
+    if (bareSess && mem.orca_session_id && mem.orca_session_id === bareSess && (!session.surface || mem.surface === session.surface)) {
+      return mem;
+    }
+  }
+  return null;
+}
+
 export function secretaryBind({ runtimeDir, workspace, caller, orchestration = null, packId = null,
   packSource = packId ? "round" : "config", title = null, homeDir = null, sessionDir = null, lockOptions = {} } = {}) {
   if (!workspace || !workspace.key || !workspace.address?.worktree) {
@@ -105,6 +120,14 @@ export function secretaryBind({ runtimeDir, workspace, caller, orchestration = n
         "ERR_SECRETARY_ALREADY_BOUND",
         `Workspace "${workspace.key}" already has an active secretary tenure "${existing.secretary.tenure_id}". Use secretary transfer or takeover instead.`,
         { tenureId: existing.secretary.tenure_id, address: existing.secretary.address }
+      );
+    }
+    const existingBusiness = findActiveBusinessMemberForSession(existing, caller);
+    if (existingBusiness) {
+      throw new OrcaTeamError(
+        "ERR_ALREADY_IN_ROSTER",
+        `Session "${caller.address}" is currently active as role "${existingBusiness.role}" (${existingBusiness.member_id}); run "member leave" first before binding as on-duty secretary.`,
+        { memberId: existingBusiness.member_id, role: existingBusiness.role, seatId: existingBusiness.seat_id }
       );
     }
 
@@ -232,6 +255,14 @@ export function secretaryTransfer({
     assertRuntimeConsistent(runtimeDir);
     const roster = readRoster(runtimeDir);
     const oldSec = assertOnDutySecretary(roster, caller);
+    const targetBusiness = findActiveBusinessMemberForSession(roster, toSession);
+    if (targetBusiness) {
+      throw new OrcaTeamError(
+        "ERR_ALREADY_IN_ROSTER",
+        `Target session "${toSession.address}" is currently active as role "${targetBusiness.role}" (${targetBusiness.member_id}); retire or leave that role before transferring secretary tenure.`,
+        { memberId: targetBusiness.member_id, role: targetBusiness.role, seatId: targetBusiness.seat_id }
+      );
+    }
     const round = ensureActiveRoundInRoster(roster);
     const now = new Date().toISOString();
 
@@ -384,6 +415,14 @@ export async function secretaryTakeover({
     }
     if (workspace?.key && roster.workspace_key !== workspace.key) {
       throw new OrcaTeamError("ERR_CALLER_WRONG_WORKSPACE", "Takeover session does not belong to this workspace.");
+    }
+    const callerBusiness = findActiveBusinessMemberForSession(roster, caller);
+    if (callerBusiness) {
+      throw new OrcaTeamError(
+        "ERR_ALREADY_IN_ROSTER",
+        `Session "${caller.address}" is currently active as role "${callerBusiness.role}" (${callerBusiness.member_id}); leave that role before taking over secretary tenure.`,
+        { memberId: callerBusiness.member_id, role: callerBusiness.role, seatId: callerBusiness.seat_id }
+      );
     }
 
     const oldSec = roster.secretary;
@@ -988,6 +1027,745 @@ export async function spawnMember({
   }
 }
 
+function dedupeTeamWorkspaces(workspace, roster) {
+  const list = [
+    workspace,
+    ...getActiveManagedWorktrees(roster).map((wt) => managedWorktreeToWorkspaceObject(wt, workspace))
+  ].filter(Boolean);
+  const seen = new Set();
+  return list.filter((w) => {
+    const k = w.worktreeId || w.address?.worktree || w.workspaceRoot;
+    if (!k || seen.has(k)) return false;
+    seen.add(k);
+    return true;
+  });
+}
+
+async function resolveJoinTargetLiveInstance({ orcaClient, workspace, callerWorkspace = null, caller, roster, targetAddress = null }) {
+  const trimmedTarget = targetAddress && String(targetAddress).trim() ? String(targetAddress).trim() : null;
+  const isSelfJoin =
+    !trimmedTarget ||
+    trimmedTarget === caller.address ||
+    trimmedTarget === caller.deliverableAddress ||
+    (caller.terminalHandle && trimmedTarget === caller.terminalHandle);
+
+  const teamWorkspaces = dedupeTeamWorkspaces(workspace, roster);
+  const matchTeamWorkspace = (row) =>
+    teamWorkspaces.find((w) => rowBelongsToWorkspace(row, w)) || null;
+
+  if (isSelfJoin) {
+    assertNotHermesChat(caller);
+    const surface = caller.surface || (caller.address.startsWith("orca_session_id:") ? "chat" : "terminal");
+    const deliverable =
+      caller.deliverableAddress ||
+      (surface === "terminal" ? (caller.terminalHandle || caller.address) : caller.address);
+    const terminalHandle = surface === "terminal" ? (caller.terminalHandle || deliverable) : null;
+    const orcaSessionId = caller.orcaSessionId
+      ? String(caller.orcaSessionId).replace(/^orca_session_id:/, "").trim()
+      : (surface === "chat" && deliverable.startsWith("orca_session_id:")
+          ? deliverable.slice("orca_session_id:".length).trim()
+          : null);
+    const mailSender =
+      caller.mailSenderAddress ||
+      (surface === "terminal" && orcaSessionId ? `orca_session_id:${orcaSessionId}` : deliverable);
+    const sessionRef =
+      caller.sessionRef ||
+      computeSessionRef({
+        surface,
+        handle: terminalHandle || deliverable,
+        ptyId: caller.ptyId || null,
+        incarnationId: caller.incarnationId || null,
+        paneKey: caller.paneKey || null,
+        tabId: caller.tabId || null,
+        leafId: caller.leafId || null,
+        orcaSessionId
+      });
+    const probeRow = {
+      worktreeId: caller.worktreeId || callerWorkspace?.worktreeId || null,
+      worktreePath: caller.worktreePath || callerWorkspace?.workspaceRoot || null
+    };
+    const matchedWs = matchTeamWorkspace(probeRow) || callerWorkspace || workspace;
+    return {
+      isSelfJoin: true,
+      surface,
+      deliverable,
+      terminalHandle,
+      mailSender,
+      orcaSessionId,
+      ptyId: caller.ptyId || null,
+      incarnationId: caller.incarnationId || null,
+      paneKey: caller.paneKey || null,
+      tabId: caller.tabId || null,
+      leafId: caller.leafId || null,
+      hostId: caller.hostId || matchedWs?.hostId || workspace?.hostId || null,
+      agent: caller.agent || null,
+      model: caller.model || null,
+      effort: caller.effort || null,
+      sessionRef,
+      targetWorkspace: matchedWs
+    };
+  }
+
+  if (!orcaClient) {
+    throw new OrcaTeamError(
+      "ERR_HOST_UNAVAILABLE",
+      `Cannot verify target session "${trimmedTarget}" without an Orca host client.`,
+      { address: trimmedTarget }
+    );
+  }
+
+  if (trimmedTarget.startsWith("orca_session_id:")) {
+    const bareId = trimmedTarget.slice("orca_session_id:".length).trim();
+    if (!bareId) {
+      throw new OrcaTeamError("ERR_INVALID_TARGET", `Invalid chat session address "${trimmedTarget}".`, { address: trimmedTarget });
+    }
+    const batches = await Promise.all(
+      teamWorkspaces.map(async (w) => {
+        const res = await orcaClient.agentList({
+          worktree: w.address?.worktree,
+          environment: w.address?.environment || undefined
+        });
+        return res?.result?.agents || [];
+      })
+    );
+    const seenKeys = new Set();
+    const matches = [];
+    for (const row of batches.flat()) {
+      if ((row.kind || row.surface) !== "chat") continue;
+      if ((row.orcaSessionId || "").replace(/^orca_session_id:/, "").trim() !== bareId) continue;
+      const matchedWs = matchTeamWorkspace(row);
+      if (!matchedWs) continue;
+      const dedupeKey = `${row.worktreeId || ""}|${bareId}|${row.tabId || ""}|${row.leafId || ""}`;
+      if (seenKeys.has(dedupeKey)) continue;
+      seenKeys.add(dedupeKey);
+      matches.push({ row, matchedWs });
+    }
+    if (matches.length === 0) {
+      throw new OrcaTeamError(
+        "ERR_UNMANAGED_NOT_FOUND",
+        `Live chat session "${trimmedTarget}" was not found in this workspace or its active managed worktrees.`,
+        { address: trimmedTarget }
+      );
+    }
+    if (matches.length > 1) {
+      throw new OrcaTeamError(
+        "ERR_CALLER_AMBIGUOUS",
+        `Chat session "${trimmedTarget}" appears in multiple locations; refusing to guess.`,
+        { address: trimmedTarget }
+      );
+    }
+    const { row, matchedWs } = matches[0];
+    const rowHost = row.executionHostId || row.hostId || null;
+    if (workspace?.hostId && rowHost && rowHost !== workspace.hostId) {
+      throw new OrcaTeamError(
+        "ERR_TARGET_WRONG_HOST",
+        `Chat session "${trimmedTarget}" belongs to host "${rowHost}", not "${workspace.hostId}".`,
+        { address: trimmedTarget, actualHostId: rowHost, expectedHostId: workspace.hostId }
+      );
+    }
+    if (row.sleeping === true) {
+      throw new OrcaTeamError(
+        "ERR_TARGET_NOT_LIVE",
+        `Chat session "${trimmedTarget}" is sleeping and cannot join a role.`,
+        { address: trimmedTarget }
+      );
+    }
+    const agent = row.agent || row.agentIdentity || null;
+    assertNotHermesChat({ surface: "chat", agent });
+    const deliverable = `orca_session_id:${bareId}`;
+    return {
+      isSelfJoin: false,
+      surface: "chat",
+      deliverable,
+      terminalHandle: null,
+      mailSender: deliverable,
+      orcaSessionId: bareId,
+      ptyId: null,
+      incarnationId: null,
+      paneKey: deriveCanonicalPaneKey(row) || null,
+      tabId: row.tabId || null,
+      leafId: row.leafId || null,
+      hostId: rowHost || matchedWs?.hostId || workspace?.hostId || null,
+      agent,
+      model: row.model || null,
+      effort: row.effort || null,
+      sessionRef: computeSessionRef({ surface: "chat", orcaSessionId: bareId }),
+      targetWorkspace: matchedWs
+    };
+  }
+
+  let liveInst = null;
+  let matchedWs = null;
+  for (const ws of teamWorkspaces) {
+    const inspected = await inspectTerminalInstance(orcaClient, trimmedTarget, ws);
+    if (!inspected) continue;
+    const ownerWs = matchTeamWorkspace(inspected);
+    if (ownerWs && ownerWs !== ws) {
+      liveInst = (await inspectTerminalInstance(orcaClient, trimmedTarget, ownerWs)) || inspected;
+      matchedWs = ownerWs;
+    } else {
+      liveInst = inspected;
+      matchedWs = ownerWs;
+    }
+    break;
+  }
+  if (!liveInst) {
+    throw new OrcaTeamError(
+      "ERR_UNMANAGED_NOT_FOUND",
+      `Terminal "${trimmedTarget}" was not found live on host.`,
+      { address: trimmedTarget }
+    );
+  }
+  if (!matchedWs) {
+    throw new OrcaTeamError(
+      "ERR_TARGET_WRONG_WORKSPACE",
+      `Terminal "${trimmedTarget}" does not belong to this workspace or its active managed worktrees.`,
+      { address: trimmedTarget }
+    );
+  }
+  if (workspace?.hostId && liveInst.hostId && liveInst.hostId !== workspace.hostId) {
+    throw new OrcaTeamError(
+      "ERR_TARGET_WRONG_HOST",
+      `Terminal "${trimmedTarget}" belongs to host "${liveInst.hostId}", not "${workspace.hostId}".`,
+      { address: trimmedTarget, actualHostId: liveInst.hostId, expectedHostId: workspace.hostId }
+    );
+  }
+  if (!isTerminalLive(liveInst)) {
+    throw new OrcaTeamError(
+      "ERR_TARGET_NOT_LIVE",
+      `Terminal "${trimmedTarget}" is disconnected, unwritable, or sleeping.`,
+      { address: trimmedTarget }
+    );
+  }
+  if (!liveInst.agentIdentity) {
+    throw new OrcaTeamError(
+      "ERR_UNMANAGED_NOT_AGENT",
+      `Terminal "${trimmedTarget}" has no verified running agent identity; refusing to enroll a plain shell or dev server.`,
+      { address: trimmedTarget }
+    );
+  }
+  return {
+    isSelfJoin: false,
+    surface: "terminal",
+    deliverable: liveInst.handle,
+    terminalHandle: liveInst.handle,
+    mailSender: liveInst.orcaSessionId ? `orca_session_id:${liveInst.orcaSessionId}` : liveInst.handle,
+    orcaSessionId: liveInst.orcaSessionId || null,
+    ptyId: liveInst.ptyId || null,
+    incarnationId: liveInst.incarnationId || null,
+    paneKey: liveInst.paneKey || null,
+    tabId: liveInst.tabId || null,
+    leafId: liveInst.leafId || null,
+    hostId: liveInst.hostId || matchedWs?.hostId || workspace?.hostId || null,
+    agent: liveInst.agentIdentity,
+    model: liveInst.model || null,
+    effort: liveInst.effort || null,
+    sessionRef: liveInst.sessionRef || computeSessionRef({
+      surface: "terminal",
+      handle: liveInst.handle,
+      ptyId: liveInst.ptyId || null,
+      incarnationId: liveInst.incarnationId || null,
+      paneKey: liveInst.paneKey || null,
+      tabId: liveInst.tabId || null,
+      leafId: liveInst.leafId || null,
+      orcaSessionId: liveInst.orcaSessionId || null
+    }),
+    targetWorkspace: matchedWs
+  };
+}
+
+export async function joinMember({
+  runtimeDir,
+  orcaClient = null,
+  workspace,
+  callerWorkspace = null,
+  caller,
+  role,
+  targetAddress = null,
+  candidateId = null,
+  taskId = null,
+  specPath = null,
+  displayName = null,
+  pack = null,
+  packSource = "config",
+  effective = null,
+  seatTier = null,
+  designArtifactPaths = null,
+  worktreeMode = null,
+  baseBranch = null,
+  homeDir = null,
+  sessionDir = null,
+  lockOptions = {}
+} = {}) {
+  if (!workspace || !workspace.key || !workspace.address?.worktree) {
+    throw new OrcaTeamError("ERR_WORKSPACE_NOT_FOUND", "Verified workspace identity is required to join a role.");
+  }
+  if (!caller || !caller.address) {
+    throw new OrcaTeamError("ERR_CALLER_UNVERIFIED", "Verified live caller session is required to join a role.");
+  }
+  if (!role || !String(role).trim()) {
+    throw new OrcaTeamError("ERR_MISSING_ARG", "member join requires --role <role>.");
+  }
+  if (seatTier && !["primary", "co", "lead", "member"].includes(seatTier)) {
+    throw new OrcaTeamError("ERR_INVALID_ARG", `Unknown --seat-tier "${seatTier}". Expected primary, co, lead, or member.`);
+  }
+  const normalizedWtMode = worktreeMode !== null && worktreeMode !== undefined && String(worktreeMode).trim() !== ""
+    ? String(worktreeMode).trim().toLowerCase()
+    : null;
+  if (normalizedWtMode && !["local", "new"].includes(normalizedWtMode)) {
+    throw new OrcaTeamError("ERR_INVALID_ARG", `Invalid --worktree-mode "${worktreeMode}". Expected local or new.`);
+  }
+  const normalizedBaseBranch = baseBranch !== null && baseBranch !== undefined && String(baseBranch).trim() !== ""
+    ? String(baseBranch).trim()
+    : null;
+  if (normalizedBaseBranch && !isValidBranchName(normalizedBaseBranch)) {
+    throw new OrcaTeamError("ERR_INVALID_ARG", `Invalid --base-branch "${normalizedBaseBranch}".`);
+  }
+  if (effective && effective.pack_configured === false) {
+    throw new OrcaTeamError(
+      "ERR_PACK_NOT_CONFIGURED",
+      `Strategy "${pack?.pack_id || effective.active_pack || "default"}" is not configured under .agents/orca-team/orchestrations/. Built-in presets cannot run directly; run orca-team-setup first.`
+    );
+  }
+  const preRoster = readRoster(runtimeDir);
+  const prePackId = pack?.pack_id || selectedPackId(pack, preRoster);
+  const effectivePack = pack || loadPackSafe(prePackId, { homeDir, workspaceRoot: workspace?.workspaceRoot || null });
+  const canonicalRole = canonicalSeatRole(role, effectivePack, preRoster, { homeDir, workspaceRoot: workspace?.workspaceRoot || null });
+  if (canonicalRole === "secretary") {
+    throw new OrcaTeamError(
+      "ERR_USE_SECRETARY_BIND",
+      'Use "secretary bind" to bind this pane as the on-duty secretary (supports tenure transfer/takeover).'
+    );
+  }
+  if (effectivePack?.roles && !Object.hasOwn(effectivePack.roles, canonicalRole)) {
+    const otherExclusive = listOtherPackExclusiveRoles(effectivePack, {
+      homeDir: homeDir || undefined,
+      workspaceRoot: workspace?.workspaceRoot || null
+    });
+    if (otherExclusive.has(canonicalRole)) {
+      throw new OrcaTeamError(
+        "ERR_ROLE_NOT_IN_PACK",
+        `Role "${canonicalRole}" belongs to another pack. Use round start --pack <id> or --pack <id>.`,
+        { role: canonicalRole, packId: effectivePack.pack_id }
+      );
+    }
+    throw new OrcaTeamError(
+      "ERR_UNKNOWN_ROLE",
+      `Role "${canonicalRole}" is not defined in strategy "${effectivePack.pack_id}".`,
+      { role: canonicalRole, packId: effectivePack.pack_id, availableRoles: Object.keys(effectivePack.roles).filter((r) => r !== "secretary") }
+    );
+  }
+  const cleanCandidateId = candidateId !== null && candidateId !== undefined && String(candidateId).trim() !== ""
+    ? String(candidateId).trim()
+    : null;
+
+  // Verify live target pane identity OUTSIDE lock (supports self-join and enrolling another live pane).
+  const targetInfo = await resolveJoinTargetLiveInstance({
+    orcaClient,
+    workspace,
+    callerWorkspace,
+    caller,
+    roster: preRoster,
+    targetAddress
+  });
+
+  const lock = acquireWorkspaceLock(runtimeDir, lockOptions);
+  try {
+    assertRuntimeConsistent(runtimeDir);
+    let roster = readRoster(runtimeDir);
+    let coldStarted = false;
+    const packId = effectivePack.pack_id;
+    const now = new Date().toISOString();
+
+    if (!roster) {
+      assertNotHermesChat(caller);
+      roster = buildColdStartRoster({
+        workspace,
+        caller,
+        pack: effectivePack,
+        packId,
+        packSource,
+        now
+      });
+      coldStarted = true;
+    }
+
+    const ctrl = targetInfo.isSelfJoin
+      ? buildControllerRecord(roster, caller)
+      : assertControlCaller(roster, caller, { allowSoftOpen: true, action: "open" });
+
+    // 1. Prevent dual-identity with active on-duty secretary
+    if (
+      roster.secretary &&
+      (mailAddressMatchesRecord(targetInfo.deliverable, roster.secretary) ||
+        (targetInfo.isSelfJoin && callerMatchesRecord(caller, roster.secretary, { allowUnpinnedSession: true })))
+    ) {
+      throw new OrcaTeamError(
+        "ERR_SECRETARY_CANNOT_JOIN_ROLE",
+        `Session "${targetInfo.deliverable}" is the active on-duty secretary and cannot simultaneously join role "${canonicalRole}".`,
+        { address: targetInfo.deliverable, role: canonicalRole }
+      );
+    }
+
+    // 2. Prevent duplicate active/non-retired business membership
+    const targetSessionProbe = {
+      surface: targetInfo.surface,
+      address: targetInfo.mailSender || targetInfo.deliverable,
+      deliverableAddress: targetInfo.deliverable,
+      terminalHandle: targetInfo.terminalHandle,
+      orcaSessionId: targetInfo.orcaSessionId,
+      sessionRef: targetInfo.sessionRef
+    };
+    const existingActive = findActiveBusinessMemberForSession(roster, targetSessionProbe);
+    if (existingActive) {
+      throw new OrcaTeamError(
+        "ERR_ALREADY_IN_ROSTER",
+        `Session "${targetInfo.deliverable}" is already registered as "${existingActive.role}" (${existingActive.member_id}, status="${existingActive.status}"); run "member leave" first to switch roles.`,
+        { memberId: existingActive.member_id, role: existingActive.role, seatId: existingActive.seat_id, status: existingActive.status }
+      );
+    }
+
+    // 3. Reject retired spawned members attempting to resurrect the same revoked session instance
+    const retiredSpawned = Object.values(roster.members || {}).find(
+      (m) =>
+        m &&
+        m.status === "retired" &&
+        m.origin !== "joined" &&
+        m.role !== "secretary" &&
+        m.session_ref &&
+        targetInfo.sessionRef &&
+        sessionRefsMatch(m.session_ref, targetInfo.sessionRef, { allowUnpinnedSession: false })
+    );
+    if (retiredSpawned) {
+      throw new OrcaTeamError(
+        "ERR_RETIRED_MEMBER_CANNOT_REJOIN",
+        `Retired spawned member "${retiredSpawned.member_id}" cannot rejoin; open a fresh member instead.`,
+        { memberId: retiredSpawned.member_id, role: retiredSpawned.role }
+      );
+    }
+
+    const pending = readPendingOps(runtimeDir);
+    const devIssuerRole = effectivePack.manifest?.claim_policy?.dev_phase_issuer_role || null;
+    const isDevLead = Boolean(devIssuerRole && canonicalRole === devIssuerRole);
+    const leadMode = Boolean(
+      effectivePack.roles?.[canonicalRole]?.multi_candidate_lead_mode ||
+      effectivePack.roles?.[canonicalRole]?.primary_deputy_mode
+    );
+    const isGitHome = workspace.workspaceType === "worktree";
+    const prePackConf = getPackKickoffConfirmation(roster, packId);
+
+    let resolvedTaskId = taskId !== null && taskId !== undefined && String(taskId).trim() !== ""
+      ? String(taskId).trim()
+      : null;
+    if (resolvedTaskId === "auto") {
+      resolvedTaskId = mintNextTaskId(roster);
+    }
+    if (resolvedTaskId) {
+      validateSafeId(resolvedTaskId, "task_id");
+    }
+
+    let taskPolicyToRecord = null;
+    if (isDevLead && seatTier !== "co") {
+      const existingTask = resolvedTaskId ? roster.tasks?.[resolvedTaskId] : null;
+      const existingPrimaryPmExists = Object.values(roster.seats || {}).some(
+        (s) =>
+          s.role === canonicalRole &&
+          (!s.pack_id || s.pack_id === packId) &&
+          s.seat_role_tier !== "co" &&
+          (s.handoff_id || roster.members?.[s.current_member_id]?.status === "active")
+      );
+      if (isGitHome) {
+        const confChoice = prePackConf?.worktree_choice || null;
+        const explicitOrKnownMode =
+          normalizedWtMode ||
+          existingTask?.worktree_mode ||
+          (confChoice === "new" ? "new" : confChoice === "local" ? "local" : null) ||
+          (effective?.task_worktree?.mode === "auto" ? "new" : effective?.task_worktree?.mode === "off" ? "local" : null);
+        const effectiveBase =
+          normalizedBaseBranch ||
+          existingTask?.base_branch ||
+          prePackConf?.base_branch ||
+          effective?.task_worktree?.base_branch ||
+          null;
+        if (normalizedWtMode === "new" && !effectiveBase) {
+          throw new OrcaTeamError(
+            "ERR_BASE_BRANCH_REQUIRED",
+            'Joining as PM with --worktree-mode "new" requires --base-branch <branch> (e.g. dev).',
+            { packId, role: canonicalRole }
+          );
+        }
+        if (!resolvedTaskId && (normalizedWtMode === "new" || (effectivePack.manifest?.allow_multi_pm && existingPrimaryPmExists))) {
+          resolvedTaskId = mintNextTaskId(roster);
+        }
+        if (resolvedTaskId && (normalizedWtMode || normalizedBaseBranch || existingTask || explicitOrKnownMode)) {
+          taskPolicyToRecord = {
+            worktree_mode: explicitOrKnownMode || "local",
+            base_branch: (explicitOrKnownMode === "new" || normalizedBaseBranch) ? effectiveBase : (existingTask?.base_branch || null)
+          };
+        }
+      } else if (!resolvedTaskId && effectivePack.manifest?.allow_multi_pm && existingPrimaryPmExists) {
+        resolvedTaskId = mintNextTaskId(roster);
+      }
+    }
+
+    assertSinglePmReservation({
+      roster,
+      pending,
+      role: canonicalRole,
+      pack: effectivePack,
+      taskId: resolvedTaskId,
+      seatTier
+    });
+    const effectiveTier = resolveLaunchSeatTier({
+      roster,
+      pending,
+      role: canonicalRole,
+      taskId: resolvedTaskId,
+      pack: effectivePack,
+      seatTier,
+      autoTier: isDevLead || leadMode
+    });
+    const normalizedDesignPaths = normalizeDesignScopes(designArtifactPaths, targetInfo.targetWorkspace || workspace);
+
+    const round = ensureActiveRoundInRoster(roster, { packId, packSource, now });
+    const seatId = makeId(`seat_${canonicalRole}`);
+    const memberId = makeId("mem");
+    const finalDisplayName = chooseDisplayName(roster, {
+      role: canonicalRole,
+      taskId: resolvedTaskId,
+      requestedName: displayName
+    });
+    const openerRecord = {
+      address: ctrl.address,
+      member_id: ctrl.member_id || null,
+      role: ctrl.role || null,
+      session_ref: ctrl.session_ref || null
+    };
+    const memberWs = targetInfo.targetWorkspace || workspace;
+
+    const seat = {
+      seat_id: seatId,
+      role: canonicalRole,
+      pack_id: packId,
+      seat_role_tier: effectiveTier,
+      design_artifact_paths: normalizedDesignPaths,
+      task_id: resolvedTaskId || null,
+      spec_path: specPath || null,
+      display_name: finalDisplayName,
+      worktree_id: memberWs.worktreeId || null,
+      worktree_address: memberWs.address?.worktree || null,
+      worktree_path: memberWs.workspaceRoot || null,
+      worktree_branch: memberWs.branch || null,
+      current_member_id: memberId,
+      opened_by: openerRecord,
+      next_gen: 2,
+      handoff_id: null
+    };
+    const member = {
+      member_id: memberId,
+      seat_id: seatId,
+      managed: true,
+      origin: "joined",
+      gen: 1,
+      role: canonicalRole,
+      candidate_id: cleanCandidateId,
+      agent: targetInfo.agent,
+      model: targetInfo.model,
+      effort: targetInfo.effort,
+      pack_id: packId,
+      round_id: round.round_id,
+      worktree_id: memberWs.worktreeId || null,
+      worktree_address: memberWs.address?.worktree || null,
+      worktree_path: memberWs.workspaceRoot || null,
+      worktree_branch: memberWs.branch || null,
+      started_at: now,
+      joined_at: now,
+      opened_by: openerRecord,
+      joined_by: openerRecord,
+      requested_surface: targetInfo.surface,
+      surface: targetInfo.surface,
+      address: targetInfo.deliverable,
+      terminal_handle: targetInfo.terminalHandle,
+      mail_sender_address: targetInfo.mailSender,
+      pty_id: targetInfo.ptyId,
+      incarnation_id: targetInfo.incarnationId,
+      pane_key: targetInfo.paneKey,
+      tab_id: targetInfo.tabId,
+      leaf_id: targetInfo.leafId,
+      orca_session_id: targetInfo.orcaSessionId,
+      host_id: targetInfo.hostId,
+      work_epoch: 0,
+      fresh_worker_per_task: Boolean(prePackConf?.fresh_worker_per_task),
+      operation_id: null,
+      session_ref: targetInfo.sessionRef,
+      status: "active",
+      prompt_delivered: true,
+      display_synced: true,
+      retired_at: null
+    };
+
+    roster.seats = roster.seats || {};
+    roster.members = roster.members || {};
+    roster.seats[seatId] = seat;
+    roster.members[memberId] = member;
+    if (roster.unmanaged_labels && Object.hasOwn(roster.unmanaged_labels, targetInfo.deliverable)) {
+      delete roster.unmanaged_labels[targetInfo.deliverable];
+    }
+
+    let recordedTaskPolicy = null;
+    if (taskPolicyToRecord && resolvedTaskId && effectiveTier !== "co") {
+      recordedTaskPolicy = upsertTaskPolicyInRoster(roster, {
+        taskId: resolvedTaskId,
+        packId,
+        roundId: round.round_id,
+        worktreeMode: taskPolicyToRecord.worktree_mode,
+        baseBranch: taskPolicyToRecord.base_branch,
+        pmSeatId: seatId
+      });
+    }
+
+    const logRes = saveRosterWithSessionLogs({ runtimeDir, roster, homeDir, sessionDir, roundIds: [round.round_id] });
+    return withSessionLogWarning({
+      joined: true,
+      self_joined: targetInfo.isSelfJoin,
+      cold_started: coldStarted,
+      seat,
+      member,
+      round_id: round.round_id,
+      session_log_path: round.session_log_path || null,
+      orchestration_path: effectivePack.orchestration_path || null,
+      role_doc_path: effectivePack.roles?.[canonicalRole]?.path || null,
+      ...(recordedTaskPolicy ? { task_policy: recordedTaskPolicy } : {}),
+      note: "已将现有面板加入团队角色（保留原窗口，底座不会强行关闭该面板；退出角色请运行 member leave）。"
+    }, logRes);
+  } finally {
+    lock.release();
+  }
+}
+
+export function leaveMember({
+  runtimeDir,
+  caller,
+  memberId = null,
+  homeDir = null,
+  sessionDir = null,
+  lockOptions = {}
+} = {}) {
+  if (!caller || !caller.address) {
+    throw new OrcaTeamError("ERR_CALLER_UNVERIFIED", "Verified live caller session is required to leave a role.");
+  }
+  const lock = acquireWorkspaceLock(runtimeDir, lockOptions);
+  try {
+    assertRuntimeConsistent(runtimeDir);
+    const roster = readRoster(runtimeDir);
+    if (!roster) {
+      throw new OrcaTeamError("ERR_ROSTER_NOT_INITIALIZED", "No roster is initialized for this workspace.");
+    }
+    const target = Object.values(roster.members || {}).find(
+      (m) =>
+        m &&
+        m.role !== "secretary" &&
+        m.status !== "retired" &&
+        callerMatchesRecord(caller, m, { allowUnpinnedSession: true })
+    ) || null;
+    if (!target) {
+      throw new OrcaTeamError(
+        "ERR_MEMBER_NOT_FOUND",
+        `Current session "${caller.address}" is not an active member of any business role.`,
+        { callerAddress: caller.address }
+      );
+    }
+    if (memberId && memberId !== target.member_id) {
+      throw new OrcaTeamError(
+        "ERR_UNAUTHORIZED",
+        `member leave can only detach your own joined role ("${target.member_id}"); to retire another member, use member close with a verified stop receipt.`,
+        { requestedMemberId: memberId, callerMemberId: target.member_id }
+      );
+    }
+    if (target.origin !== "joined") {
+      throw new OrcaTeamError(
+        "ERR_SPAWNED_MEMBER_USE_CLOSE",
+        `Member "${target.member_id}" was spawned by orca-team rather than user-opened; use "member close" to retire it cleanly.`,
+        { memberId: target.member_id, origin: target.origin || "spawned" }
+      );
+    }
+    if (target.status === "closing") {
+      throw new OrcaTeamError(
+        "ERR_MEMBER_CLOSING_IN_PROGRESS",
+        `Member "${target.member_id}" is currently closing.`,
+        { memberId: target.member_id }
+      );
+    }
+    const seat = target.seat_id ? roster.seats?.[target.seat_id] : null;
+    if (target.status === "pending_handoff" || seat?.handoff_id) {
+      throw new OrcaTeamError(
+        "ERR_HANDOFF_IN_PROGRESS",
+        `Member "${target.member_id}" belongs to seat "${target.seat_id}" which is in active handoff "${seat?.handoff_id || "pending"}"; complete handoff instead of leaving.`,
+        { memberId: target.member_id, seatId: target.seat_id, handoffId: seat?.handoff_id || null }
+      );
+    }
+
+    const claimsDoc = readWriteClaims(runtimeDir);
+    const heldClaims = Object.values(claimsDoc.claims || {}).filter(
+      (c) =>
+        (c.status === "active" || c.status === "handoff_locked") &&
+        (c.recipient_member_id === target.member_id ||
+          c.issued_by_member_id === target.member_id ||
+          (target.seat_id && c.issued_by_seat_id === target.seat_id))
+    );
+    if (heldClaims.length > 0) {
+      throw new OrcaTeamError(
+        "ERR_MEMBER_HAS_ACTIVE_CLAIMS",
+        `Member "${target.member_id}" still holds or issued ${heldClaims.length} unfinished write claim(s) [${heldClaims.map((c) => c.packet_id).join(", ")}]; release or hand off before leaving.`,
+        { memberId: target.member_id, heldClaimIds: heldClaims.map((c) => c.packet_id) }
+      );
+    }
+
+    const inFlightMail = hasInFlightMailForTarget(runtimeDir, {
+      seatId: target.seat_id || null,
+      memberId: target.member_id,
+      address: target.address
+    });
+    const uncertainPackets = findUncertainDeliveriesForMember(runtimeDir, target);
+    const uncertainForwards = (target.forwarded_tasks || []).filter((t) => t.status === "in_flight" || t.status === "unknown");
+    if (inFlightMail.length > 0 || uncertainPackets.length > 0 || uncertainForwards.length > 0) {
+      throw new OrcaTeamError(
+        "ERR_MEMBER_MAIL_IN_FLIGHT",
+        `Member "${target.member_id}" has in-flight or uncertain outbound delivery(s); wait for delivery to settle before leaving.`,
+        {
+          memberId: target.member_id,
+          inFlightOps: inFlightMail.map((o) => o.op_id),
+          uncertainPacketIds: uncertainPackets,
+          uncertainForwardIds: uncertainForwards.map((t) => t.forward_id)
+        }
+      );
+    }
+
+    const retiredAt = new Date().toISOString();
+    target.status = "retired";
+    target.retired_at = retiredAt;
+    target.retirement_kind = "joined_left";
+    target.window_still_open = true;
+    target.exit_evidence = null;
+    if (seat && seat.current_member_id === target.member_id) {
+      seat.current_member_id = null;
+    }
+
+    const logRes = saveRosterWithSessionLogs({ runtimeDir, roster, homeDir, sessionDir, roundIds: [target.round_id] });
+    return withSessionLogWarning({
+      left: true,
+      seat_id: target.seat_id,
+      member: target,
+      retirement_kind: "joined_left",
+      window_still_open: true,
+      session_log_path: roster.rounds?.[target.round_id]?.session_log_path || null,
+      note: "已退出角色并保留当前面板，未关闭窗口；可随时重新 member join 加入其他角色。"
+    }, logRes);
+  } finally {
+    lock.release();
+  }
+}
+
 export function beginForwardedTask({
   runtimeDir,
   caller,
@@ -1320,6 +2098,42 @@ export async function closeMember({
           });
         }
       }
+      if (target.origin === "joined") {
+        if (!stopMsgId || !verifiedStopMessage) {
+          throw new OrcaTeamError(
+            "ERR_JOINED_MEMBER_LOGICAL_RETIRE_REQUIRED",
+            `Member "${target.member_id}" is a user-opened pane that joined this role; orca-team never closes user-opened windows. Have it run "member leave" itself, or collect a bound stop-write reply and pass --stop-msg-id to logically retire it.`,
+            { memberId: target.member_id, surface: target.surface, origin: target.origin, requiresStopMsgId: true }
+          );
+        }
+        verifyChatStopMessage({ runtimeDir, roster, sec: ctrl, target, stopMsgId, verifiedStopMessage, retireRequestId });
+        const retiredAt = new Date().toISOString();
+        target.status = "retired";
+        target.retired_at = retiredAt;
+        target.retirement_kind = "joined_logical_retired";
+        target.window_still_open = true;
+        if (target.surface === "chat") target.chat_window_still_open = true;
+        target.stop_msg_id = stopMsgId;
+        target.exit_evidence = null;
+        roster.consumed_stop_msg_ids = roster.consumed_stop_msg_ids || {};
+        roster.consumed_stop_msg_ids[stopMsgId] = {
+          member_id: target.member_id,
+          gen: target.gen,
+          retired_at: retiredAt
+        };
+        if (seat && seat.current_member_id === memberId) {
+          seat.current_member_id = null;
+        }
+        const logRes = saveRosterWithSessionLogs({ runtimeDir, roster, homeDir, sessionDir, roundIds: [target.round_id] });
+        return withSessionLogWarning({
+          member: target,
+          retirement_kind: "joined_logical_retired",
+          window_still_open: true,
+          ...(target.surface === "chat" ? { chat_window_still_open: true } : {}),
+          exit_evidence: null,
+          note: "已逻辑退役角色并保留用户手开面板（底座不会关闭用户手开窗口；名册已撤销该席位身份且不可再派工）。"
+        }, logRes);
+      }
       if (target.surface === "chat") {
         verifyChatStopMessage({ runtimeDir, roster, sec: ctrl, target, stopMsgId, verifiedStopMessage, retireRequestId });
         const retiredAt = new Date().toISOString();
@@ -1507,7 +2321,11 @@ export async function listRoster({
 } = {}) {
   const roster = readRoster(runtimeDir);
   const managedMembers = roster ? Object.values(roster.members || {}) : [];
-  const managedAddresses = new Set(managedMembers.map((m) => m.address));
+  const managedAddresses = new Set(
+    managedMembers
+      .filter((m) => !(m.origin === "joined" && m.status === "retired"))
+      .map((m) => m.address)
+  );
   const seats = roster ? Object.values(roster.seats || {}) : [];
 
   const unmanaged = [];
@@ -2112,6 +2930,7 @@ export async function resetWorkspaceRoster({
         if (seatFilter && !seatFilter.has(seat.seat_id)) continue;
         const member = seat.current_member_id ? roster.members?.[seat.current_member_id] : null;
         if (!member || !member.managed) continue;
+        if (member.origin === "joined") continue;
         if (roster.secretary && member.member_id === roster.secretary.member_id) continue;
         if (ctrl.member_id && member.member_id === ctrl.member_id) continue;
         if (targetRoundId && member.round_id && member.round_id !== targetRoundId) continue;

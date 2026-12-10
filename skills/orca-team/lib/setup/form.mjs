@@ -430,7 +430,9 @@ export async function buildKickoffPlan({
   const activeByRole = new Map();
   for (const s of liveRoster?.seats || []) {
     if (s.current_member?.status === "active") {
-      activeByRole.set(s.role, [...(activeByRole.get(s.role) || []), `${s.display_name || s.seat_id} (${s.current_member.agent})`]);
+      const agentPart = s.current_member.agent || "手开面板";
+      const suffix = s.current_member.origin === "joined" ? `${agentPart}·已加入` : agentPart;
+      activeByRole.set(s.role, [...(activeByRole.get(s.role) || []), `${s.display_name || s.seat_id} (${suffix})`]);
     }
   }
 

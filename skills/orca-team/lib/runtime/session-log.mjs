@@ -128,7 +128,10 @@ export function writeRoundSessionLog({ roster, roundId, sessionDir = null, homeD
     const seat = roster.seats?.[member.seat_id];
     let role = member.role || "手开成员";
     if (member.gen > 1) role += ` (g${member.gen})`;
-    if (seat?.seat_role_tier) role += " (" + seat.seat_role_tier + ")";
+    const roleTags = [];
+    if (seat?.seat_role_tier) roleTags.push(seat.seat_role_tier);
+    if (member.origin === "joined") roleTags.push("手开加入");
+    if (roleTags.length) role += " (" + roleTags.join(", ") + ")";
     const surface = member.surface || (member.address?.startsWith("orca_session_id:") ? "chat" : "terminal");
     const session = member.orca_session_id || (surface === "chat" ? member.address?.replace(/^orca_session_id:/, "") : null);
     const mode = member.role === "secretary" ? round.pack_id : member.pack_id || seat?.pack_id || round.pack_id;

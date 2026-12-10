@@ -151,6 +151,43 @@ export function resolveMemberWorkspace(roster, memberOrSeat, homeWorkspace) {
   return homeWorkspace;
 }
 
+export function upsertTaskPolicyInRoster(roster, {
+  taskId,
+  title = null,
+  packId = null,
+  roundId = null,
+  worktreeMode = null,
+  baseBranch = null,
+  pmSeatId = null
+} = {}) {
+  validateSafeId(taskId, "task_id");
+  roster.tasks = roster.tasks || {};
+  const prev = roster.tasks[taskId] || {
+    task_id: taskId,
+    title: null,
+    pack_id: packId || roster.active_pack || null,
+    round_id: roundId || roster.active_round_id || null,
+    worktree_mode: "local",
+    base_branch: null,
+    managed_worktree_id: null,
+    worktree_ids: [],
+    pm_seat_id: null,
+    created_at: new Date().toISOString()
+  };
+  const next = {
+    ...prev,
+    ...(title && !prev.title ? { title } : {}),
+    ...(packId ? { pack_id: packId } : {}),
+    ...(roundId ? { round_id: roundId } : {}),
+    ...(worktreeMode ? { worktree_mode: worktreeMode } : {}),
+    ...(baseBranch !== undefined && baseBranch !== null ? { base_branch: baseBranch } : {}),
+    ...(pmSeatId ? { pm_seat_id: pmSeatId } : {}),
+    updated_at: new Date().toISOString()
+  };
+  roster.tasks[taskId] = next;
+  return next;
+}
+
 export function recordTaskPolicy({
   runtimeDir,
   taskId,
@@ -170,30 +207,15 @@ export function recordTaskPolicy({
     if (!roster) {
       throw new OrcaTeamError("ERR_ROSTER_NOT_INITIALIZED", "Workspace roster is not initialized.");
     }
-    roster.tasks = roster.tasks || {};
-    const prev = roster.tasks[taskId] || {
-      task_id: taskId,
-      title: null,
-      pack_id: packId || roster.active_pack || null,
-      round_id: roundId || roster.active_round_id || null,
-      worktree_mode: "local",
-      base_branch: null,
-      managed_worktree_id: null,
-      worktree_ids: [],
-      pm_seat_id: null,
-      created_at: new Date().toISOString()
-    };
-    const next = {
-      ...prev,
-      ...(title && !prev.title ? { title } : {}),
-      ...(packId ? { pack_id: packId } : {}),
-      ...(roundId ? { round_id: roundId } : {}),
-      ...(worktreeMode ? { worktree_mode: worktreeMode } : {}),
-      ...(baseBranch !== undefined && baseBranch !== null ? { base_branch: baseBranch } : {}),
-      ...(pmSeatId ? { pm_seat_id: pmSeatId } : {}),
-      updated_at: new Date().toISOString()
-    };
-    roster.tasks[taskId] = next;
+    const next = upsertTaskPolicyInRoster(roster, {
+      taskId,
+      title,
+      packId,
+      roundId,
+      worktreeMode,
+      baseBranch,
+      pmSeatId
+    });
     atomicWriteJson(getRosterPath(runtimeDir), roster);
     return next;
   } finally {

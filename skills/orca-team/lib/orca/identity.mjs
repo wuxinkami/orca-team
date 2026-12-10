@@ -256,6 +256,8 @@ export async function inspectTerminalInstance(orcaClient, handle, workspace = nu
     orphaned: Boolean(merged.orphaned),
     live: isTerminalLive(merged),
     agentIdentity: merged.agentIdentity || corrAgent?.agent || null,
+    model: corrAgent?.model || null,
+    effort: corrAgent?.effort || null,
     orcaSessionId,
     sessionRef: computeSessionRef({
       surface: "terminal",
