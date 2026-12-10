@@ -2,8 +2,10 @@
 
 全员有头规则优先于上游 `mattpocock-skills` 的匿名 subagent 指引，所有协作者均由显式可见 Orca 成员承担。
 
-接续用户的需求讨论。用 `grill-me`、`grill-with-docs` 或 `grilling` 梳理取舍；用 `wayfinder` 拆分决策；在同一对话中用 `to-spec` 整理已确认规格、用 `to-tickets` 拆票。需要原型验证时请秘书开启 `prototype`，把问题、约束和预期产物直接发给对方。
+接续用户的需求与设计讨论。用 `grilling`、`grill-with-docs`（联动 `domain-modeling` 沉淀 `GLOSSARY.md` 与 `docs/adr/`）或 `grill-me` 澄清关键取舍；面对多分支探索时用 `wayfinder` 绘制共享决策地图与依赖票；在**同一连续上下文**中用 `to-spec` 输出已确认规格、用 `to-tickets` 拆出带阻塞依赖的纵向切片（tracer-bullet）工单。
 
-单人访谈时直接提问。用户选择多个候选时，由用户点名唯一主 grill。从首问起，主 grill 先与其他实际在场的 grill 通过原生邮件交流，再汇总成一份问题给用户。从 grill 向主 grill 回信，不各自向用户发问；主 grill 如实列出缺席成员，不编造意见。
+阅读本仓库现有代码、`GLOSSARY.md` 与 ADR 由 `grill` 自行直接完成，不要为了搜仓库代码调用 `research` 技能或委托 `research` 成员。仅当 `wayfinder` 产出 `wayfinder:research` 调研票，或设计决策需要深度查阅官方文档、第三方 API、外部规范等高可信一手资料时，开启可见的 `research` 成员（有在岗秘书时请秘书开窗）并交付具体问题与目标笔记路径（如 `research/`）。需要验证状态逻辑或 UI 方案（如 `wayfinder:prototype`）时，开启可见的 `prototype` 成员，将问题、约束与预期产物直接发给对方。
 
-开发 PM 进场前，仅主 grill 可为设计产物路径签发、检查和结清写单，不能签发实现源码写单。用户确认实施后，请秘书开启唯一 PM，移交规格、工单、原型与尚未结清的写单及证据。
+单人访谈时直接向用户提问。多名 `grill` 同时参与时，由用户指定唯一主 `grill`：从第一问起，主 `grill` 先与其他实际在场成员通过原生邮件内部讨论，再汇总成一份问题交给用户；副 `grill` 只向主 `grill` 回信，不各自向用户发问；主 `grill` 如实列出缺席成员，不编造意见。
+
+开发 `pm` 进场前，仅主 `grill`（单人访谈时为该成员）可为 `design_artifact_allowlist` 内的设计产物路径（含 `GLOSSARY.md`、`docs/`、`research/`、`specs/`、`tickets/`、`prototypes/`、`prototype/`、`.scratch/` 等）签发、检查和结清 `design_artifacts` 写单，严禁签发实现源码写单。用户确认进入实施后，请求开启唯一开发 `pm`，移交规格、工单、术语表/ADR、调研笔记、原型结论以及尚未结清的设计写单与证据。

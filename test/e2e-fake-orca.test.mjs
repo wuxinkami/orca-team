@@ -1070,6 +1070,19 @@ test("mattpocock CLI moves from lead-grill design work to single-PM implementati
   const designRelease = run(["claim", "release", "--packet-id", designPacket.packet_id, "--reason", "completed", "--evidence-msg-id", designDone.replyId], leadEnv);
   assert.equal(designRelease.release_evidence.released_by, lead.member_id);
 
+  // Alias "searcher" opens canonical "research" role in mattpocock, and lead grill can issue research/ design claims.
+  const researcherOpen = run(["secretary", "open", "--role", "searcher", "--task", task]);
+  assert.equal(researcherOpen.opened.length, 1);
+  assert.equal(researcherOpen.opened[0].seat.role, "research");
+  const researcher = researcherOpen.opened[0].member;
+  const researchPacket = run([
+    "dispatch", "--task", task, "--to", researcher.member_id, "--scope-kind", "design_artifacts",
+    "--packet-id", "pkt_research", "--path", "research/api-notes.md", "--body", "核查外部通知接口官方文档并沉淀笔记。"
+  ], leadEnv);
+  const researchDone = receiveAndComplete(researchPacket, researcher, lead, "research/api-notes.md", "# API 调研结论\n");
+  assert.equal(researchDone.claim.claim_scope_kind, "design_artifacts");
+  run(["claim", "release", "--packet-id", researchPacket.packet_id, "--reason", "completed", "--evidence-msg-id", researchDone.replyId], leadEnv);
+
   const pmOpen = ["secretary", "open", "--role", "pm", "--task", task];
   // Entering implementation phase in mattpocock must require explicit implementation confirmation!
   rejects(pmOpen, secEnv, "ERR_KICKOFF_PHASE_CONFIRMATION_REQUIRED");

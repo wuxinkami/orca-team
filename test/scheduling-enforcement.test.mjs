@@ -1935,7 +1935,10 @@ test("setup form lists all configurable items (default global scope, per-pack in
   assert.deepEqual(defCfg.roles.backend.default_skills, ["tdd"]);
   assert.deepEqual(mpCfg.roles.backend.default_skills, ["code-review"]);
   assert.equal(defCfg.roles.searcher.enabled, false);
-  assert.equal(mpCfg.roles.searcher.enabled, true);
+  assert.equal(mpCfg.roles.research.enabled, true);
+  assert.deepEqual(mpCfg.roles.grill.default_skills, []);
+  assert.deepEqual(mpCfg.roles.research.default_skills, []);
+  assert.deepEqual(mpCfg.roles.pm.default_skills, []);
 
   // setup pack use supports --scope global and --scope workspace and rejects conflicting combinations
   const packGlobal = runCli(["setup", "pack", "use", "mattpocock", "--scope", "global"], baseEnv);

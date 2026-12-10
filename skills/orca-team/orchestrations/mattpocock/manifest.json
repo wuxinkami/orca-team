@@ -2,7 +2,7 @@
   "schema_version": 1,
   "pack_id": "mattpocock",
   "title": "需求访谈与分阶段实施",
-  "description": "先由需求访谈成员澄清设计，再交给唯一的开发 PM。",
+  "description": "按 Matt Pocock 工作流分阶段协作：先由需求访谈（grill）联动调研（research）与原型（prototype）澄清设计并产出规格与工单，再交由唯一开发 PM 按工单依赖统筹拆派前后端实施、独立双轴审查与串行合入。",
   "orchestration_file": "orchestration.md",
   "roles_dir": "roles",
   "allow_multi_pm": false,
@@ -13,7 +13,8 @@
   ],
   "default_active_roles": [],
   "role_aliases": {
-    "merge": "merger"
+    "merge": "merger",
+    "searcher": "research"
   },
   "claim_policy": {
     "design_phase_issuer_role": "grill",
@@ -22,6 +23,7 @@
       "GLOSSARY.md",
       "GLOSSARY-MAP.md",
       "docs/",
+      "research/",
       "specs/",
       "tickets/",
       "prototypes/",
@@ -35,7 +37,7 @@
     "frontend",
     "backend",
     "designer",
-    "searcher",
+    "research",
     "reviewer",
     "merger",
     "prototype"
@@ -44,9 +46,9 @@
     "design": {
       "roles": [
         "grill",
+        "research",
         "prototype",
-        "designer",
-        "searcher"
+        "designer"
       ],
       "requires_phase_confirmation": false
     },
@@ -82,16 +84,24 @@
     "grill": {
       "file": "grill.md",
       "title": "需求访谈",
-      "summary": "需求访谈：澄清需求与取舍，产出规格/工单并管理设计阶段写单",
+      "summary": "需求访谈：用 grilling / grill-with-docs / wayfinder 澄清需求、沉淀术语与 ADR，按需委托 research 调研一手资料与 prototype 验证，最终产出规格（to-spec）与工单（to-tickets）并管理设计写单",
       "primary_deputy_mode": true,
       "headed_only": true,
       "multi_candidate_lead_mode": true,
       "user_facing": true
     },
+    "research": {
+      "file": "research.md",
+      "title": "一手资料调研",
+      "summary": "一手资料调研：专为 grill / wayfinder 阶段（及实施前重型外部探索）用 research 技能查阅官方文档、第三方 API 与外部规范并沉淀带出处 Markdown 笔记；不替其他角色日常搜仓库代码",
+      "headed_only": true,
+      "multi_candidate_lead_mode": false,
+      "user_facing": false
+    },
     "prototype": {
       "file": "prototype.md",
       "title": "原型验证",
-      "summary": "原型验证：针对未决问题制作可丢弃原型并回报验证结论",
+      "summary": "原型验证：用 prototype 技能针对未决设计问题制作可丢弃原型（逻辑单页或 UI 多方案切换）并回报验证结论",
       "headed_only": true,
       "multi_candidate_lead_mode": false,
       "user_facing": true
@@ -99,7 +109,7 @@
     "pm": {
       "file": "pm.md",
       "title": "项目经理",
-      "summary": "项目经理：承接已确认规格与工单，统筹实施写单、联调、审查与验收",
+      "summary": "项目经理：承接已确认规格与工单，按 implement / implement-spec 驱动工单依赖，拆派任务给 frontend / backend 并统筹实施写单、测试、独立审查与验收",
       "primary_deputy_mode": true,
       "headed_only": true,
       "multi_candidate_lead_mode": false,
@@ -108,7 +118,7 @@
     "frontend": {
       "file": "frontend.md",
       "title": "前端开发",
-      "summary": "前端开发：在授权路径内实现界面与交互并完成真实入口验证",
+      "summary": "前端开发：直读代码/术语表/ADR，在 PM 授权路径内用 tdd 与 codebase-design 实现界面交互并完成真实入口验证；不用 research 技能代搜仓库代码",
       "headed_only": true,
       "multi_candidate_lead_mode": false,
       "user_facing": false
@@ -116,15 +126,7 @@
     "backend": {
       "file": "backend.md",
       "title": "后端开发",
-      "summary": "后端开发：在授权路径内实现服务逻辑、接口与数据处理并验证",
-      "headed_only": true,
-      "multi_candidate_lead_mode": false,
-      "user_facing": false
-    },
-    "searcher": {
-      "file": "searcher.md",
-      "title": "只读调研",
-      "summary": "只读调研：查阅源码、文档或一手资料，返回可核查事实与出处",
+      "summary": "后端开发：直读代码/术语表/ADR，在 PM 授权路径内用 tdd 与 codebase-design 实现服务逻辑、接口与数据处理并验证；不用 research 技能代搜仓库代码",
       "headed_only": true,
       "multi_candidate_lead_mode": false,
       "user_facing": false
@@ -132,7 +134,7 @@
     "reviewer": {
       "file": "reviewer.md",
       "title": "代码审查",
-      "summary": "代码审查：独立核对规格、实现与测试，指出问题位置与实际影响",
+      "summary": "代码审查：按 code-review 双轴（编码规范 Standards + 规格验收 Spec）独立核对实现与测试，指出问题位置、触发条件与实际影响",
       "primary_deputy_mode": true,
       "headed_only": true,
       "multi_candidate_lead_mode": false,
@@ -141,7 +143,7 @@
     "designer": {
       "file": "designer.md",
       "title": "设计",
-      "summary": "设计：结合业务目标与视觉规范产出交互/视觉方案与设计产物",
+      "summary": "设计（可选扩展）：超出 Matt 核心流程时的视觉与交互方案席位，结合业务目标与视觉规范产出可验证设计产物",
       "headed_only": true,
       "multi_candidate_lead_mode": false,
       "user_facing": false
@@ -149,7 +151,7 @@
     "merger": {
       "file": "merger.md",
       "title": "合并与提交",
-      "summary": "合并与提交：在用户授权后串行核对差异、测试证据并执行合并或提交",
+      "summary": "合并与提交：在用户授权后串行核对差异、测试证据并执行合并或提交，按需用 pr 技能撰写 PR 说明",
       "headed_only": true,
       "multi_candidate_lead_mode": false,
       "user_facing": false
@@ -157,7 +159,7 @@
     "translator": {
       "file": "translator.md",
       "title": "翻译转达",
-      "summary": "翻译转达：用户点名后逐字转译指定席位的问题与答复，不替拍板",
+      "summary": "翻译转达（可选扩展）：用户点名后逐字转译指定席位的问题与答复，不替拍板",
       "headed_only": true,
       "multi_candidate_lead_mode": false,
       "user_facing": true

@@ -17,7 +17,8 @@ import {
   inspectPackConfiguration,
   readLegacyRoutingPrefill,
   resolveConfiguredActivePack,
-  scanForbiddenProjectKeys
+  scanForbiddenProjectKeys,
+  validateRoleAliases
 } from "../config/routing.mjs";
 import { normalizeAgentModelEffort, normalizeSurface, validateLaunchPreferences } from "../orca/capabilities.mjs";
 import { SECRETARY_ALLOWED_SKILLS, validateSkillName } from "../protocol/skills.mjs";
@@ -234,7 +235,9 @@ export function initialRouting({ homeDir = os.homedir(), workspaceRoot = null, s
 
 function normalizePublishedRouting(rawRouting, manifest) {
   const rolesOut = {};
-  const rawRoles = rawRouting?.roles || {};
+  const packShim = { manifest, roles: manifest.roles };
+  validateRoleAliases(rawRouting?.roles || {}, { packId: manifest.pack_id }, packShim);
+  const rawRoles = canonicalRoutingRoles(rawRouting?.roles || {}, packShim);
   for (const [roleName] of Object.entries(manifest.roles)) {
     const r = rawRoles[roleName];
     if (!r || typeof r !== "object") {

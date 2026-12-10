@@ -213,9 +213,21 @@ test("the two pack manifests bind their own documents, role aliases and entry ro
   const matt = loadBuiltinPack("mattpocock");
   assert.equal(matt.manifest.single_pm_scope, "workspace");
   assert.equal(matt.manifest.claim_policy.design_phase_issuer_role, "grill");
-  for (const file of [matt.orchestration_path, ...["grill", "pm", "reviewer", "searcher", "designer", "merger"].map(name => matt.roles[name].path)]) {
+  assert.ok(matt.roles.research, "mattpocock canonical research role exists");
+  assert.equal(matt.roles.searcher, undefined, "searcher is an alias, not a canonical role in mattpocock");
+  assert.equal(matt.roles.implementer, undefined, "mattpocock keeps frontend/backend instead of adding implementer");
+  assert.deepEqual(normalizePackRole(matt, "searcher"), { role: "research", via_alias: true, original: "searcher" });
+  assert.ok(matt.manifest.claim_policy.design_artifact_allowlist.includes("research/"));
+  assert.ok(matt.manifest.phases.design.roles.includes("research"));
+  assert.ok(!listOtherPackExclusiveRoles(matt).has("searcher"), "searcher alias must not be treated as another pack's exclusive role");
+  assert.ok(listOtherPackExclusiveRoles(loadBuiltinPack("default")).has("research"));
+  for (const file of [matt.orchestration_path, ...["grill", "research", "prototype", "pm", "reviewer", "designer", "merger"].map(name => matt.roles[name].path)]) {
     assert.match(fs.readFileSync(file, "utf8").split("\n").slice(0, 4).join("\n"), /全员有头规则优先于上游/);
   }
+  const mattOrchDoc = fs.readFileSync(matt.orchestration_path, "utf8");
+  assert.match(mattOrchDoc, /implement-spec.*frontend.*backend|拆派给可见的 `frontend` 与 `backend`/);
+  assert.match(fs.readFileSync(matt.roles.research.path, "utf8"), /不替其他角色做日常仓库代码搜索/);
+  assert.match(fs.readFileSync(matt.roles.pm.path, "utf8"), /frontend.*backend/);
   const prompt = buildMinimalLaunchPrompt({ role: "pm", packId: "default", seatId: "s1", memberId: "m2", gen: 2, isHandoff: true });
   assert.ok(prompt.split("\n").length <= 6);
   assert.match(prompt, /handoff_verify/);
@@ -267,7 +279,7 @@ test("installing a third pack discovers its roles, aliases and setup view withou
   assert.deepEqual(setupPackList(options).configured_packs, []);
   const audit = loadBuiltinPack("audit", options);
   assert.equal(audit.roles.auditor.title, "Auditor");
-  assert.deepEqual([...listOtherPackExclusiveRoles(audit, options)].sort(), ["grill", "prototype"]);
+  assert.deepEqual([...listOtherPackExclusiveRoles(audit, options)].sort(), ["grill", "prototype", "research"]);
   assert.ok(listOtherPackExclusiveRoles(loadBuiltinPack("default", options), options).has("auditor"));
   assert.throws(() => loadBuiltinPack("unfinished", options), err =>
     err.code === "ERR_UNKNOWN_PACK" && err.details.available_packs.join(",") === ids.join(","));
