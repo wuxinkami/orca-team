@@ -157,9 +157,11 @@ function renderSetupMarkdownForm({
       const modelHint = a.launch_model === "none"
         ? "不支持启动指定模型"
         : (a.requires_provider_slash_id ? "模型格式须为 `provider/id`" : "支持指定模型");
-      const effortHint = Array.isArray(a.effort_levels)
-        ? (a.effort_levels.length > 0 ? `effort: \`${a.effort_levels.join(" / ")}\`` : "不支持 `--effort`")
-        : "按模型支持";
+      const effortHint = a.effort_in_model_suffix
+        ? `思考等级拼在模型后缀（如 \`gemini-4-neon-xhigh\`，可用后缀：\`${(a.effort_levels || []).join(" / ")}\`，\`effort\` 留空；填 model+effort 时自动合并）`
+        : Array.isArray(a.effort_levels)
+          ? (a.effort_levels.length > 0 ? `effort: \`${a.effort_levels.join(" / ")}\`` : "不支持 `--effort`")
+          : "按模型支持";
       lines.push(`- \`${a.id}\`${a.default ? "（Orca 默认）" : ""}：${modelHint}；${effortHint}`);
     }
     lines.push("");
@@ -220,6 +222,7 @@ export async function setupForm({
             known_official_id: Boolean(cap),
             launch_model: cap?.launchModel || "unknown",
             effort_levels: cap ? cap.effortLevels : null,
+            effort_in_model_suffix: Boolean(cap?.effortInModelSuffix),
             requires_provider_slash_id: Boolean(cap?.requiresProviderSlashId),
             native_chat: cap?.nativeChat ?? null
           };

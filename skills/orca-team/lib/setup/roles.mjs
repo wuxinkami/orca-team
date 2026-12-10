@@ -4,7 +4,7 @@ import os from "node:os";
 import path from "node:path";
 import { OrcaTeamError } from "../core/errors.mjs";
 import { assertInsideDir, canonicalRoutingRoles, loadEffectiveConfig, normalizeRoleKey, removeLegacyActivationDefaults, validateRoleAliases } from "../config/routing.mjs";
-import { normalizeSurface, validateLaunchPreferences } from "../orca/capabilities.mjs";
+import { AGENT_CAPABILITIES, normalizeSurface, validateLaunchPreferences } from "../orca/capabilities.mjs";
 import { SECRETARY_ALLOWED_SKILLS, validateSkillName } from "../protocol/skills.mjs";
 import { atomicWriteJson, writeExclusiveFile } from "../core/lock-store.mjs";
 
@@ -95,12 +95,23 @@ function applySingleRolePatch(nextRaw, effectiveRoles, patch, scope) {
     }
 
     // Validate against Orca v1.4.290 45-agent capability matrix BEFORE saving!
-    validateLaunchPreferences({
+    const isSuffixEffortAgent = Boolean(AGENT_CAPABILITIES[selectedAgent]?.effortInModelSuffix);
+    let modelToValidate = selectedModel;
+    const effortToValidate = effortOv.provided ? effortOv.value : (agentChanged || modelChanged ? null : existingCand.effort);
+    if (isSuffixEffortAgent && !modelOv.provided && effortOv.provided && effortOv.value && modelToValidate) {
+      modelToValidate = modelToValidate.replace(/-(minimal|low|medium|high|xhigh|max|ultra)$/i, "");
+    }
+    const validated = validateLaunchPreferences({
       agent: selectedAgent,
       surface,
-      model: selectedModel,
-      effort: effortOv.provided ? effortOv.value : (agentChanged || modelChanged ? null : existingCand.effort)
+      model: modelToValidate,
+      effort: effortToValidate
     });
+    if (isSuffixEffortAgent) {
+      if (validated.model) nextCand.model = validated.model;
+      else if (modelOv.provided && modelOv.value === null && scope === "global") delete nextCand.model;
+      delete nextCand.effort;
+    }
 
     roleObj.candidates[cid] = nextCand;
   };

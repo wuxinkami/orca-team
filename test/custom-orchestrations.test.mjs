@@ -523,3 +523,113 @@ test("ADR 0005: setup ui has NO auto-countdown by default, supports custom strat
   assert.equal(opened.opened[0].member.model, "gpt-6.2-astra");
   assert.ok(homeDir);
 });
+
+test("Antigravity effort folds into model suffix across setup set-role, setup pack publish, kickoff-confirm --save-scope, Web UI draft, and orca agent launch (effort stays empty on disk)", async (t) => {
+  const { root, homeDir, wsDir, statePath, logPath, baseEnv } = makeEnvFixture(t, { initDefault: true });
+  t.after(() => {
+    try { runCli(["setup", "ui-stop", "--clean-draft"], baseEnv, { expectOk: false }); } catch { /* ignore */ }
+  });
+
+  // 1. setup set-role folds antigravity model + effort into suffixed model and leaves effort empty on disk
+  runCli([
+    "setup", "set-role", "--scope", "global", "--pack", "default",
+    "--role", "pm", "--candidate", "agy", "--agent", "antigravity",
+    "--model", "gemini-4-neon", "--effort", "xhigh", "--surface", "terminal", "--set-default", "--apply"
+  ], baseEnv);
+  const globalRoutingPath = path.join(homeDir, ".agents", "orca-team", "orchestrations", "default", "routing.json");
+  let diskRouting = JSON.parse(fs.readFileSync(globalRoutingPath, "utf8"));
+  assert.equal(diskRouting.roles.pm.candidates.agy.model, "gemini-4-neon-xhigh");
+  assert.equal(Object.hasOwn(diskRouting.roles.pm.candidates.agy, "effort"), false, "effort MUST NOT be written on disk for antigravity");
+
+  // Updating ONLY --effort on an existing suffixed antigravity model replaces the suffix cleanly and keeps effort absent
+  runCli([
+    "setup", "set-role", "--scope", "global", "--pack", "default",
+    "--role", "pm", "--candidate", "agy", "--effort", "high", "--apply"
+  ], baseEnv);
+  diskRouting = JSON.parse(fs.readFileSync(globalRoutingPath, "utf8"));
+  assert.equal(diskRouting.roles.pm.candidates.agy.model, "gemini-4-neon-high");
+  assert.equal(Object.hasOwn(diskRouting.roles.pm.candidates.agy, "effort"), false);
+
+  // Explicit conflicting --model gemini-4-neon-low --effort high MUST still fail with ERR_CONFLICTING_EFFORT
+  assert.equal(
+    runCli([
+      "setup", "set-role", "--scope", "global", "--pack", "default",
+      "--role", "pm", "--candidate", "agy", "--agent", "antigravity",
+      "--model", "gemini-4-neon-low", "--effort", "high", "--apply"
+    ], baseEnv, { expectOk: false }).error.code,
+    "ERR_CONFLICTING_EFFORT"
+  );
+
+  // 2. roster kickoff-confirm --save-scope folds model + effort -> suffixed model + no effort in Session Schedule AND on disk, and member open launches WITHOUT --effort
+  const conf = runCli([
+    "roster", "kickoff-confirm", "--workspace", wsDir, "--pack", "default", "--save-scope", "workspace",
+    "--schedule-json", JSON.stringify({
+      roles: {
+        pm: { candidate_id: "agy", agent: "antigravity", model: "gemini-4-neon", effort: "xhigh", surface: "terminal" }
+      }
+    })
+  ], baseEnv).result;
+  assert.equal(conf.approved_schedule.roles.pm.candidates.agy.model, "gemini-4-neon-xhigh");
+  assert.equal(conf.approved_schedule.roles.pm.candidates.agy.effort, null);
+
+  const wsRoutingPath = path.join(wsDir, ".agents", "orca-team", "orchestrations", "default", "routing.json");
+  const wsDiskRouting = JSON.parse(fs.readFileSync(wsRoutingPath, "utf8"));
+  assert.equal(wsDiskRouting.roles.pm.candidates.agy.model, "gemini-4-neon-xhigh");
+  assert.equal(Object.hasOwn(wsDiskRouting.roles.pm.candidates.agy, "effort"), false);
+
+  const opened = runCli(["member", "open", "--workspace", wsDir, "--role", "pm", "--json"], baseEnv).result;
+  assert.equal(opened.opened[0].member.model, "gemini-4-neon-xhigh");
+  assert.equal(opened.opened[0].member.effort, null);
+  const st = JSON.parse(fs.readFileSync(statePath, "utf8"));
+  assert.equal(st.launches.length, 1);
+  assert.equal(st.launches[0].model, "gemini-4-neon-xhigh");
+  assert.equal(st.launches[0].effort, null, "orca agent launch MUST NOT receive --effort for antigravity");
+  const rawCalls = fs.readFileSync(logPath, "utf8").trim().split("\n").map((l) => JSON.parse(l));
+  const launchCall = rawCalls.find((args) => args[0] === "agent" && args[1] === "launch");
+  assert.ok(launchCall.includes("gemini-4-neon-xhigh"));
+  assert.equal(launchCall.includes("--effort"), false);
+
+  // 3. Web UI submit + setup ui-draft + setup pack publish --draft normalize antigravity model+effort cleanly onto disk
+  const started = runCli(["setup", "ui", "--workspace", wsDir, "--no-open"], baseEnv).result;
+  const token = new URL(started.url).searchParams.get("token");
+  const baseUrl = `http://127.0.0.1:${started.port}`;
+  const submitRes = await (await fetch(`${baseUrl}/api/submit`, {
+    method: "POST",
+    headers: { "X-Orca-Setup-Token": token, "Content-Type": "application/json" },
+    body: JSON.stringify({
+      scope: "global",
+      workspace_root: wsDir,
+      active_pack: "agy-pack",
+      packs: {
+        "agy-pack": {
+          configure: true,
+          title: "AGY 测试策略",
+          description: "验证 AGY 模型后缀落盘",
+          orchestration_md: "# AGY 测试流程\n",
+          roles: [{
+            role: "lead",
+            title: "负责人",
+            summary: "负责推进",
+            enabled: true,
+            default_active: true,
+            default_skills: [],
+            role_md: "# 负责人\n",
+            candidates: [{ candidate_id: "agy", agent: "antigravity", model: "gemini-4-hydrogen", effort: "medium", surface: "terminal" }]
+          }]
+        }
+      }
+    })
+  })).json();
+  assert.equal(submitRes.ok, true);
+
+  const inspected = runCli(["setup", "ui-draft", "--workspace", wsDir, "--draft", started.draft_file], baseEnv).result;
+  assert.equal(inspected.valid, true);
+  assert.equal(inspected.normalized_packs["agy-pack"].roles.lead.candidates.agy.model, "gemini-4-hydrogen-medium");
+  assert.equal(inspected.normalized_packs["agy-pack"].roles.lead.candidates.agy.effort, null);
+
+  runCli(["setup", "pack", "publish", "--draft", started.draft_file, "--scope", "global", "--apply"], baseEnv);
+  const pubRouting = JSON.parse(fs.readFileSync(path.join(homeDir, ".agents", "orca-team", "orchestrations", "agy-pack", "routing.json"), "utf8"));
+  assert.equal(pubRouting.roles.lead.candidates.agy.model, "gemini-4-hydrogen-medium");
+  assert.equal(Object.hasOwn(pubRouting.roles.lead.candidates.agy, "effort"), false);
+  assert.ok(root);
+});

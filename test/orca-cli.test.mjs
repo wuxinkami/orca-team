@@ -7,6 +7,8 @@ import os from "node:os";
 import path from "node:path";
 import {
   AGENT_CAPABILITIES,
+  expandAgentModelsCatalog,
+  normalizeAgentModelEffort,
   normalizeSurface,
   resolveOrcaCli,
   validateLaunchPreferences,
@@ -93,20 +95,36 @@ test("validateLaunchPreferences enforces per-agent model/effort/surface rules", 
   );
   assert.doesNotThrow(() => validateLaunchPreferences({ agent: "muse", surface: "terminal", model: "m1" }));
 
-  // antigravity accepts the xhigh level reported for Gemini Neon and rejects conflicting suffixes.
-  assert.doesNotThrow(() =>
-    validateLaunchPreferences({ agent: "antigravity", surface: "terminal", model: "gemini-4-neon-xhigh" })
+  // antigravity folds thinking effort into the launch model suffix (e.g. gemini-4-neon-xhigh), leaves --effort empty, and rejects conflicting suffixes.
+  assert.deepEqual(
+    validateLaunchPreferences({ agent: "antigravity", surface: "terminal", model: "gemini-4-neon-xhigh" }).model,
+    "gemini-4-neon-xhigh"
+  );
+  assert.deepEqual(
+    normalizeAgentModelEffort({ agent: "antigravity", model: "gemini-4-neon", effort: "xhigh" }),
+    { model: "gemini-4-neon-xhigh", effort: null, folded: true }
   );
   assert.deepEqual(
     buildLaunchArgs({ agent: "antigravity", surface: "terminal", model: "gemini-4-neon", effort: "xhigh" }),
-    ["agent", "launch", "--agent", "antigravity", "--surface", "terminal", "--model", "gemini-4-neon", "--effort", "xhigh", "--json"]
+    ["agent", "launch", "--agent", "antigravity", "--surface", "terminal", "--model", "gemini-4-neon-xhigh", "--json"]
   );
   assert.throws(
     () => validateLaunchPreferences({ agent: "antigravity", surface: "terminal", model: "gemini-4-neon-low", effort: "high" }),
     (err) => err.code === "ERR_CONFLICTING_EFFORT"
   );
-  assert.doesNotThrow(() =>
-    validateLaunchPreferences({ agent: "antigravity", surface: "terminal", model: "gemini-4-neon-high", effort: "high" })
+  const agyMatched = validateLaunchPreferences({ agent: "antigravity", surface: "terminal", model: "gemini-4-neon-high", effort: "high" });
+  assert.equal(agyMatched.model, "gemini-4-neon-high");
+  assert.equal(agyMatched.effort, null);
+
+  // expandAgentModelsCatalog expands Orca antigravity base models with their real efforts into directly launchable suffixed IDs.
+  assert.deepEqual(
+    expandAgentModelsCatalog("antigravity", [
+      { id: "gemini-4-neon", efforts: [{ value: "low" }, { value: "xhigh" }] },
+      { id: "gemini-4-carbon", efforts: [{ value: "high" }] },
+      { id: "gemini-pro-orchestrator-neon", efforts: [] },
+      { id: "gemini-4-hydrogen-xhigh" }
+    ]),
+    ["gemini-4-neon-low", "gemini-4-neon-xhigh", "gemini-4-carbon-high", "gemini-pro-orchestrator-neon", "gemini-4-hydrogen-xhigh"]
   );
 
   // pi requires provider/id format; opencode rejects effort

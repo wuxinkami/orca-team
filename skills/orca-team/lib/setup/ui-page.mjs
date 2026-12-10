@@ -1377,6 +1377,30 @@ export function renderSetupUiHtml({ token }) {
       if (floatState.open && floatState.anchor) positionFloatingMenu(floatState.anchor, floatState.width);
     });
 
+    const MODEL_SUFFIX_EFFORT_RE = /-(minimal|low|medium|high|xhigh|max|ultra)$/i;
+
+    function extractEffortSuffix(model) {
+      const m = String(model || "").trim().match(MODEL_SUFFIX_EFFORT_RE);
+      return m ? m[1].toLowerCase() : "";
+    }
+
+    function applyEffortSuffixToModel(model, effort) {
+      const cleanModel = String(model || "").trim();
+      if (!cleanModel) return null;
+      const base = cleanModel.replace(MODEL_SUFFIX_EFFORT_RE, "");
+      const cleanEff = String(effort || "").trim().toLowerCase();
+      return cleanEff ? (base + "-" + cleanEff) : base;
+    }
+
+    function syncSuffixEffortButton(panel, rIdx, cIdx, cand) {
+      const cap = getAgentCap(cand.agent);
+      if (!cap?.effortInModelSuffix) return;
+      const btn = panel.querySelector('[data-pick-effort="' + rIdx + ':' + cIdx + '"] .picker-btn-text');
+      if (!btn) return;
+      const suf = extractEffortSuffix(cand.model);
+      btn.textContent = suf ? ("后缀: " + suf) : "随模型后缀";
+    }
+
     function collectPayload() {
       const packsOut = {};
       for (const [packId, p] of Object.entries(state.packs)) {
@@ -1399,15 +1423,27 @@ export function renderSetupUiHtml({ token }) {
             default_active: Boolean(r.default_active),
             default_skills: r.default_skills.map((s) => s.trim()).filter(Boolean),
             role_md: String(r.role_md || ""),
-            candidates: r.candidates.map((c, idx) => ({
-              candidate_id: c.candidate_id || (idx === 0 ? (c.agent || "primary") : ("deputy_" + idx)),
-              tier: r.primary_deputy_mode ? (idx === 0 ? "primary" : "deputy") : null,
-              enabled: true,
-              agent: String(c.agent || "").trim(),
-              model: String(c.model || "").trim() || null,
-              effort: String(c.effort || "").trim() || null,
-              surface: c.surface || null
-            }))
+            candidates: r.candidates.map((c, idx) => {
+              const agent = String(c.agent || "").trim();
+              const cap = getAgentCap(agent);
+              let model = String(c.model || "").trim() || null;
+              let effort = String(c.effort || "").trim() || null;
+              if (cap?.effortInModelSuffix && model && effort && !extractEffortSuffix(model)) {
+                model = applyEffortSuffixToModel(model, effort);
+                effort = null;
+              } else if (cap?.effortInModelSuffix && model && effort && extractEffortSuffix(model) === effort.toLowerCase()) {
+                effort = null;
+              }
+              return {
+                candidate_id: c.candidate_id || (idx === 0 ? (agent || "primary") : ("deputy_" + idx)),
+                tier: r.primary_deputy_mode ? (idx === 0 ? "primary" : "deputy") : null,
+                enabled: true,
+                agent,
+                model,
+                effort,
+                surface: c.surface || null
+              };
+            })
           }))
         };
       }
@@ -1596,6 +1632,10 @@ export function renderSetupUiHtml({ token }) {
         options,
         onSelect: (val) => {
           cand.model = val || null;
+          if (getAgentCap(cand.agent)?.effortInModelSuffix) {
+            cand.effort = null;
+            syncSuffixEffortButton(panel, rIdx, cIdx, cand);
+          }
           const inp = panel.querySelector('[data-cand-input="' + rIdx + ':' + cIdx + ':model"]');
           if (inp) inp.value = cand.model || "";
         }
@@ -1764,9 +1804,16 @@ export function renderSetupUiHtml({ token }) {
           '</div>';
 
           // 5. 思考等级
+          const isSuffixEffort = Boolean(cap?.effortInModelSuffix);
+          const suffixEffortVal = isSuffixEffort ? extractEffortSuffix(c.model) : "";
           html += '<div class="cell" data-effort-cell="' + rIdx + ':' + cIdx + '"><div class="cell-label">思考等级</div>';
           if (effortDisabled) {
             html += '<button type="button" class="picker-btn" disabled><span class="picker-btn-text">不支持</span><span class="picker-btn-arrow"><span class="caret-icon"></span></span></button>';
+          } else if (isSuffixEffort) {
+            html += '<button type="button" class="picker-btn" title="Antigravity 思考等级拼在模型后缀，落盘时 effort 留空" data-pick-effort="' + rIdx + ':' + cIdx + '">' +
+              '<span class="picker-btn-text">' + escapeHtml(suffixEffortVal ? ("后缀: " + suffixEffortVal) : "随模型后缀") + '</span>' +
+              '<span class="picker-btn-arrow"><span class="caret-icon"></span></span>' +
+            '</button>';
           } else if (effortLevels && effortLevels.length > 0) {
             html += '<button type="button" class="picker-btn" data-pick-effort="' + rIdx + ':' + cIdx + '">' +
               '<span class="picker-btn-text">' + escapeHtml(c.effort || "默认") + '</span>' +
@@ -2002,6 +2049,12 @@ export function renderSetupUiHtml({ token }) {
               if (changed) {
                 const cap = getAgentCap(val);
                 if (cap && cap.launchModel === "none") { cand.model = null; cand.effort = null; }
+                else if (cap && cap.effortInModelSuffix) {
+                  if (cand.model && cand.effort && !extractEffortSuffix(cand.model)) {
+                    cand.model = applyEffortSuffixToModel(cand.model, cand.effort);
+                  }
+                  cand.effort = null;
+                }
                 else if (cap && Array.isArray(cap.effortLevels) && cap.effortLevels.length === 0) { cand.effort = null; }
                 renderPackPanel();
               }
@@ -2032,6 +2085,10 @@ export function renderSetupUiHtml({ token }) {
             }
           } else if (field === "model") {
             cand.model = val || null;
+            if (getAgentCap(cand.agent)?.effortInModelSuffix) {
+              cand.effort = null;
+              syncSuffixEffortButton(panel, rIdx, cIdx, cand);
+            }
           } else if (field === "effort") {
             cand.effort = val || null;
           }
@@ -2084,6 +2141,38 @@ export function renderSetupUiHtml({ token }) {
           const cand = p.roles[rIdx].candidates[cIdx];
           const cap = getAgentCap(cand.agent);
           const levels = Array.isArray(cap?.effortLevels) ? cap.effortLevels : [];
+          if (cap?.effortInModelSuffix) {
+            const curSuffix = extractEffortSuffix(cand.model);
+            const opts = [
+              { value: "", label: "不带后缀", sub: "移除模型末尾等级后缀（effort 始终留空）" },
+              ...levels.map((lv) => ({ value: lv, label: lv, sub: "自动拼到模型末尾，如 -"+lv+"（effort 留空）", mono: true }))
+            ];
+            openSingleMenu({
+              key: "effort:" + p.pack_id + ":" + rIdx + ":" + cIdx,
+              anchorEl: btn,
+              title: "Antigravity 思考等级（拼入模型后缀）",
+              currentValue: curSuffix,
+              minWidth: 230,
+              options: opts,
+              onSelect: (val) => {
+                if (val && !String(cand.model || "").trim()) {
+                  showToast("请先选择或填写 Antigravity 模型，再追加思考等级后缀", "error");
+                  return;
+                }
+                if (String(cand.model || "").trim()) {
+                  cand.model = applyEffortSuffixToModel(cand.model, val);
+                  const modelInp = panel.querySelector('[data-cand-input="' + rIdx + ':' + cIdx + ':model"]');
+                  if (modelInp) modelInp.value = cand.model || "";
+                }
+                cand.effort = null;
+                syncSuffixEffortButton(panel, rIdx, cIdx, cand);
+                if (val && cand.model) {
+                  showToast("已将思考等级拼入模型后缀：" + cand.model + "（effort 保持为空）", "ok");
+                }
+              }
+            });
+            return;
+          }
           const opts = [
             { value: "", label: "默认", sub: "沿用 CLI/模型默认" },
             ...levels.map((lv) => ({ value: lv, label: lv, mono: true }))

@@ -287,7 +287,7 @@ test("kickoff confirmation hard-blocks unconfirmed/stale/mismatched/phase-gated 
   assert.match(sessionDoc, /## 本轮已确认会话分工表/);
   assert.match(sessionDoc, /gpt-6\.2-astra/);
   assert.match(sessionDoc, /gpt-6\.1-sol/);
-  assert.match(sessionDoc, /gemini-4-hydrogen/);
+  assert.match(sessionDoc, /gemini-4-hydrogen-high/);
   assert.match(sessionDoc, /playwright-cli/);
   assert.match(sessionDoc, /已核对并同意上述角色/);
   assert.match(sessionDoc, /fresh_worker_per_task=true/);

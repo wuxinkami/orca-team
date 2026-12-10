@@ -115,11 +115,11 @@ export function buildLaunchArgs({
   if (environment) {
     args.push("--environment", environment);
   }
-  if (model) {
-    args.push("--model", model);
+  if (preferences.model) {
+    args.push("--model", preferences.model);
   }
-  if (effort) {
-    args.push("--effort", effort);
+  if (preferences.effort) {
+    args.push("--effort", preferences.effort);
   }
   if (typeof prompt === "string" && prompt.length > 0) {
     args.push("--prompt", prompt);

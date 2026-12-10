@@ -5,7 +5,7 @@ import { OrcaTeamError } from "../core/errors.mjs";
 import { acquireWorkspaceLock } from "../core/lock-store.mjs";
 import { assertRuntimeConsistent } from "../runtime/intents.mjs";
 import { canonicalRoutingRoles, loadEffectiveConfig, normalizeRoleKey } from "../config/routing.mjs";
-import { normalizeSurface, validateLaunchPreferences } from "../orca/capabilities.mjs";
+import { normalizeAgentModelEffort, normalizeSurface, validateLaunchPreferences } from "../orca/capabilities.mjs";
 import { validateSkillName } from "../protocol/skills.mjs";
 import { getRolePhase, listOtherPackExclusiveRoles } from "../packs/registry.mjs";
 import { assertControlCaller, readRoster } from "../runtime/roster-store.mjs";
@@ -18,12 +18,18 @@ function sha256Json(value) {
 function normalizeCandidateSpec(cid, raw = {}, defaultSource = "config") {
   const enabled = raw.enabled !== false;
   const agent = raw.agent ? String(raw.agent).trim() : null;
-  const model = raw.model ? String(raw.model).trim() : null;
-  const effort = raw.effort ? String(raw.effort).trim() : null;
+  let model = raw.model ? String(raw.model).trim() : null;
+  let effort = raw.effort ? String(raw.effort).trim() : null;
   const surface = normalizeSurface(raw.surface);
   const surfaceSource = raw.provenance?.surface || raw.surface_source || (surface ? defaultSource : "orca_default");
   if (enabled && agent) {
-    validateLaunchPreferences({ agent, surface, model: model || undefined, effort: effort || undefined });
+    const prefs = validateLaunchPreferences({ agent, surface, model: model || undefined, effort: effort || undefined });
+    model = prefs.model;
+    effort = prefs.effort;
+  } else if (agent) {
+    const norm = normalizeAgentModelEffort({ agent, model, effort });
+    model = norm.model;
+    effort = norm.effort;
   }
   return {
     candidate_id: cid,
@@ -485,16 +491,24 @@ export function assertKickoffApprovedForLaunch({
   }
 
   const launchSurface = requestedSurface !== undefined ? normalizeSurface(requestedSurface) : normalizeSurface(candidate?.surface);
-  const launchModel = candidate?.model || null;
-  const launchEffort = candidate?.effort || null;
+  const normLaunch = normalizeAgentModelEffort({
+    agent: candidate?.agent || null,
+    model: candidate?.model || null,
+    effort: candidate?.effort || null
+  });
+  const launchModel = normLaunch.model;
+  const launchEffort = normLaunch.effort;
   const approvedCands = Object.values(approvedRole.candidates || {}).filter((c) => c.enabled);
-  const matched = approvedCands.find((c) =>
-    (!candidate?.candidate_id || c.candidate_id === candidate.candidate_id) &&
-    c.agent === candidate?.agent &&
-    (c.model || null) === launchModel &&
-    (c.effort || null) === launchEffort &&
-    normalizeSurface(c.surface) === launchSurface
-  );
+  const matched = approvedCands.find((c) => {
+    const normApproved = normalizeAgentModelEffort({ agent: c.agent, model: c.model || null, effort: c.effort || null });
+    return (
+      (!candidate?.candidate_id || c.candidate_id === candidate.candidate_id) &&
+      c.agent === candidate?.agent &&
+      normApproved.model === launchModel &&
+      normApproved.effort === launchEffort &&
+      normalizeSurface(c.surface) === launchSurface
+    );
+  });
   if (!matched) {
     throw new OrcaTeamError(
       "ERR_KICKOFF_PLAN_MISMATCH",

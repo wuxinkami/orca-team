@@ -15,7 +15,7 @@ import {
   isSameDir,
   resolveConfiguredActivePack
 } from "../config/routing.mjs";
-import { AGENT_CAPABILITIES, normalizeSurface, validateLaunchPreferences } from "../orca/capabilities.mjs";
+import { AGENT_CAPABILITIES, expandAgentModelsCatalog, normalizeAgentModelEffort, normalizeSurface, validateLaunchPreferences } from "../orca/capabilities.mjs";
 import { isPackId, isRoleName } from "../packs/manifest.mjs";
 import { BUILTIN_SKILL_ROOT, listPresetPacks, loadPackForPreview } from "../packs/registry.mjs";
 import { SECRETARY_ALLOWED_SKILLS, validateSkillName } from "../protocol/skills.mjs";
@@ -711,9 +711,7 @@ export async function runSetupUiServer({
         if (!mRes?.ok) {
           return sendJson(200, { ok: true, agent: agentId, models: [], warning: mRes?.error?.message || "Failed to query models" });
         }
-        const models = (mRes.result?.models || [])
-          .map((m) => (typeof m === "string" ? m : m?.id))
-          .filter(Boolean);
+        const models = expandAgentModelsCatalog(agentId, mRes.result?.models || []);
         return sendJson(200, { ok: true, agent: agentId, models });
       }
 
@@ -738,13 +736,38 @@ export async function runSetupUiServer({
           installedAgents: initialState.installed_agents,
           localSkills: initialState.local_skills
         });
+        const recordPayload = structuredClone(body);
+        if (recordPayload && typeof recordPayload === "object" && recordPayload.packs && typeof recordPayload.packs === "object") {
+          for (const packDraft of Object.values(recordPayload.packs)) {
+            if (!packDraft || !Array.isArray(packDraft.roles)) continue;
+            for (const roleDraft of packDraft.roles) {
+              if (!roleDraft || !Array.isArray(roleDraft.candidates)) continue;
+              for (const cand of roleDraft.candidates) {
+                if (!cand || !cand.agent) continue;
+                try {
+                  const norm = normalizeAgentModelEffort({
+                    agent: String(cand.agent).trim(),
+                    model: cand.model || null,
+                    effort: cand.effort || null
+                  });
+                  if (norm.folded) {
+                    cand.model = norm.model;
+                    cand.effort = null;
+                  }
+                } catch {
+                  // Preserve conflicting candidate as-is so validation error stays visible
+                }
+              }
+            }
+          }
+        }
         const record = {
           schema_version: 2,
           session_id: sid,
           status: "submitted",
           submitted_at: new Date().toISOString(),
           draft_file: draftFile,
-          payload: body,
+          payload: recordPayload,
           validation
         };
         atomicWriteJson(draftFile, record);
@@ -1060,11 +1083,21 @@ export async function setupUiInspectDraft({
         while (usedIds.has(cid)) cid = `${cid}_${idx + 1}`;
         usedIds.add(cid);
         orderedIds.push(cid);
+        const agent = String(c.agent || "").trim();
+        let normModel = c.model ? String(c.model).trim() : null;
+        let normEffort = c.effort ? String(c.effort).trim() : null;
+        try {
+          const norm = normalizeAgentModelEffort({ agent, model: normModel, effort: normEffort });
+          normModel = norm.model;
+          normEffort = norm.effort;
+        } catch {
+          // Keep original values when conflicting so validation errors remain visible
+        }
         const entry = {
           enabled: c.enabled !== false,
-          agent: String(c.agent || "").trim(),
-          model: c.model ? String(c.model).trim() : null,
-          effort: c.effort ? String(c.effort).trim() : null,
+          agent,
+          model: normModel,
+          effort: normEffort,
           surface: c.surface || null
         };
         candMap[cid] = entry;

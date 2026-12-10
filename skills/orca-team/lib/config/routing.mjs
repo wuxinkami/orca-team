@@ -4,7 +4,7 @@ import path from "node:path";
 import { isDeepStrictEqual } from "node:util";
 import { safeRealpath } from "../core/paths.mjs";
 import { OrcaTeamError } from "../core/errors.mjs";
-import { normalizeSurface, validateLaunchPreferences } from "../orca/capabilities.mjs";
+import { normalizeAgentModelEffort, normalizeSurface, validateLaunchPreferences } from "../orca/capabilities.mjs";
 import {
   BUILTIN_SKILL_ROOT,
   discoverAllKnownPackIds,
@@ -324,16 +324,9 @@ function normalizeCandidate(rawCand, layer, roleName, candId) {
   const c = rawCand || {};
   const enabled = c.enabled !== undefined ? Boolean(c.enabled) : true;
   const agent = c.agent || null;
-  const model = c.model || null;
-  const effort = c.effort || null;
+  let model = c.model || null;
+  let effort = c.effort || null;
   const surface = normalizeSurface(c.surface);
-  const provenance = {
-    enabled: c.enabled !== undefined ? layer : "default",
-    agent: agent ? layer : "none",
-    model: model ? layer : "none",
-    effort: effort ? layer : "none",
-    surface: c.surface !== undefined ? layer : "orca_default"
-  };
 
   if (enabled) {
     if (!agent) {
@@ -343,8 +336,22 @@ function normalizeCandidate(rawCand, layer, roleName, candId) {
         { role: roleName, candidateId: candId }
       );
     }
-    validateLaunchPreferences({ agent, surface, model: model || undefined, effort: effort || undefined });
+    const prefs = validateLaunchPreferences({ agent, surface, model: model || undefined, effort: effort || undefined });
+    model = prefs.model;
+    effort = prefs.effort;
+  } else if (agent) {
+    const norm = normalizeAgentModelEffort({ agent, model, effort });
+    model = norm.model;
+    effort = norm.effort;
   }
+
+  const provenance = {
+    enabled: c.enabled !== undefined ? layer : "default",
+    agent: agent ? layer : "none",
+    model: model ? layer : "none",
+    effort: effort ? layer : "none",
+    surface: c.surface !== undefined ? layer : "orca_default"
+  };
 
   return {
     candidate_id: candId,

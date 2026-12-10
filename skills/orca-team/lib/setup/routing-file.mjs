@@ -19,7 +19,7 @@ import {
   resolveConfiguredActivePack,
   scanForbiddenProjectKeys
 } from "../config/routing.mjs";
-import { normalizeSurface, validateLaunchPreferences } from "../orca/capabilities.mjs";
+import { normalizeAgentModelEffort, normalizeSurface, validateLaunchPreferences } from "../orca/capabilities.mjs";
 import { SECRETARY_ALLOWED_SKILLS, validateSkillName } from "../protocol/skills.mjs";
 import { isPackId, validatePackManifest } from "../packs/manifest.mjs";
 import { BUILTIN_SKILL_ROOT, loadPackForPreview, loadPackFromDirectory } from "../packs/registry.mjs";
@@ -260,12 +260,18 @@ function normalizePublishedRouting(rawRouting, manifest) {
     for (const [cid, c] of candEntries) {
       const agent = String(c?.agent || "").trim();
       const enabled = c?.enabled !== false;
-      const model = c?.model ? String(c.model).trim() : null;
-      const effort = c?.effort ? String(c.effort).trim() : null;
+      let model = c?.model ? String(c.model).trim() : null;
+      let effort = c?.effort ? String(c.effort).trim() : null;
       const surface = normalizeSurface(c?.surface);
       if (enabled) {
         if (!agent) throw new OrcaTeamError("ERR_MISSING_AGENT", `Candidate "${roleName}.${cid}" requires an agent ID.`);
-        validateLaunchPreferences({ agent, surface, model: model || undefined, effort: effort || undefined });
+        const validated = validateLaunchPreferences({ agent, surface, model: model || undefined, effort: effort || undefined });
+        model = validated.model;
+        effort = validated.effort;
+      } else if (agent) {
+        const norm = normalizeAgentModelEffort({ agent, model, effort });
+        model = norm.model;
+        effort = norm.effort;
       }
       const cleanCand = { enabled, agent };
       if (model) cleanCand.model = model;

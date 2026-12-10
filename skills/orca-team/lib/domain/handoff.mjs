@@ -1071,12 +1071,19 @@ export async function spawnSuccessor({
   if (candidate.enabled === false) {
     throw new OrcaTeamError("ERR_CANDIDATE_DISABLED", `Candidate "${candidate.candidate_id}" is disabled.`);
   }
-  let requestedSurface = validateLaunchPreferences({
+  const validatedSuccessorPrefs = validateLaunchPreferences({
     agent: candidate.agent,
     surface: candidate.surface,
     model: candidate.model || undefined,
     effort: candidate.effort || undefined
-  }).surface;
+  });
+  let requestedSurface = validatedSuccessorPrefs.surface;
+  candidate = {
+    ...candidate,
+    model: validatedSuccessorPrefs.model,
+    effort: validatedSuccessorPrefs.effort,
+    surface: validatedSuccessorPrefs.surface
+  };
 
   const previous = readHandoffState(runtimeDir, handoffId);
   if (["verify_mail_ready", "verify_mail_sending", "verify_mail_unknown"].includes(previous?.stage)) {

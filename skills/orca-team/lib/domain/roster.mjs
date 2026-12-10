@@ -628,7 +628,14 @@ export async function spawnMember({
   }
   let requestedSurface;
   try {
-    requestedSurface = validateLaunchPreferences(candidate).surface;
+    const validatedPrefs = validateLaunchPreferences(candidate);
+    requestedSurface = validatedPrefs.surface;
+    candidate = {
+      ...candidate,
+      model: validatedPrefs.model,
+      effort: validatedPrefs.effort,
+      surface: validatedPrefs.surface
+    };
   } catch (err) {
     err.details = { ...err.details, launch_status: "failed" };
     throw err;

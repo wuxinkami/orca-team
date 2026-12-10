@@ -10,6 +10,7 @@ import {
   resolveConfiguredActivePack
 } from "../config/routing.mjs";
 import { BUILTIN_SKILL_ROOT, listPresetPacks, loadPackForPreview, loadRunnablePack } from "../packs/registry.mjs";
+import { normalizeAgentModelEffort } from "../orca/capabilities.mjs";
 import { publishStrategyFolder, withConfigIndexLock } from "./routing-file.mjs";
 
 function checkWorkspaceOption(workspaceRoot) {
@@ -245,9 +246,13 @@ export function buildStrategySpecFromDraftPack(packId, draftPack, { homeDir = os
     for (let i = 0; i < cands.length; i++) {
       const c = cands[i];
       const cid = String(c.candidate_id || (i === 0 ? (c.agent || "primary") : `deputy_${i}`)).trim();
-      const entry = { enabled: c.enabled !== false, agent: String(c.agent || "").trim() };
-      if (c.model) entry.model = String(c.model).trim();
-      if (c.effort) entry.effort = String(c.effort).trim();
+      const agent = String(c.agent || "").trim();
+      const rawModel = c.model ? String(c.model).trim() : null;
+      const rawEffort = c.effort ? String(c.effort).trim() : null;
+      const norm = normalizeAgentModelEffort({ agent, model: rawModel, effort: rawEffort });
+      const entry = { enabled: c.enabled !== false, agent };
+      if (norm.model) entry.model = norm.model;
+      if (norm.effort) entry.effort = norm.effort;
       if (c.surface) entry.surface = String(c.surface).trim();
       candMap[cid] = entry;
       if (entry.enabled) participantIds.push(cid);
