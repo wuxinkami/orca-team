@@ -1252,7 +1252,7 @@ export function renderSetupUiHtml({ token }) {
                 write_claim_mode: "none",
                 user_facing: true,
                 enabled: true,
-                default_active: true,
+                default_active: false,
                 default_skills: [],
                 role_md: "",
                 candidates: [{ candidate_id: defAgent, agent: defAgent, model: null, effort: null, surface: null }]

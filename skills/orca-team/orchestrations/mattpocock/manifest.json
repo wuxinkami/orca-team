@@ -11,9 +11,7 @@
     "grill",
     "pm"
   ],
-  "default_active_roles": [
-    "grill"
-  ],
+  "default_active_roles": [],
   "role_aliases": {
     "merge": "merger"
   },

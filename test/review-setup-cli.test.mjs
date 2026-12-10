@@ -678,7 +678,8 @@ test("setup works without active secretary, rejects workspace parent-symlink esc
       agentInstalled: async () => ({ ok: true, result: { agents: [{ id: "codex", default: true }, { id: "antigravity" }, { id: "claude" }] } })
     }
   });
-  assert.deepEqual(kickoff.default_active_roles, ["pm"]);
+  assert.deepEqual(kickoff.default_active_roles, []);
+  assert.ok(kickoff.on_demand_roles.some((r) => r.role === "pm"));
   assert.ok(kickoff.on_demand_roles.some((r) => r.role === "reviewer"));
   assert.match(kickoff.markdown_plan, /开工前团队模式与 Agent 工具确认表/);
   assert.ok(kickoff.on_demand_roles.some(role => role.role === "frontend"));

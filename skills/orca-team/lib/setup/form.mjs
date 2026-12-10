@@ -483,12 +483,7 @@ export async function buildKickoffPlan({
     `- **当前编排模式**：\`${orchestration.id}\`（来源：${source}）${orchestration.summary ? `。${orchestration.summary}` : ""}`,
     `- **执行者复用策略**：${reuseText}`,
     secretaryLine,
-    `- **配置摘要（\`plan_hash\`）**：\`${canonical.plan_hash}\``,
-    "",
-    "**本次默认激活的岗位**",
-    "",
-    "| 身份 | Agent | 模型 | 思考等级 | 载体（来源） | 默认启用 Skill | 当前在线 | 说明 |",
-    "|---|---|---|---|---|---|---|---|"
+    `- **配置摘要（\`plan_hash\`）**：\`${canonical.plan_hash}\``
   ];
 
   const pushRoleRows = (list) => {
@@ -504,7 +499,21 @@ export async function buildKickoffPlan({
     }
   };
 
-  pushRoleRows(activeRoles);
+  if (activeRoles.length > 0) {
+    lines.push(
+      "",
+      "**本次默认激活的岗位**",
+      "",
+      "| 身份 | Agent | 模型 | 思考等级 | 载体（来源） | 默认启用 Skill | 当前在线 | 说明 |",
+      "|---|---|---|---|---|---|---|---|"
+    );
+    pushRoleRows(activeRoles);
+  } else {
+    lines.push(
+      "",
+      "**本次默认激活的岗位**：无（所有岗位均按需开启，由你按本次任务指定开窗）"
+    );
+  }
 
   lines.push(
     "",

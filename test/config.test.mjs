@@ -201,7 +201,8 @@ test("the two pack manifests bind their own documents, role aliases and entry ro
   ]) {
     const pack = loadBuiltinPack(id);
     assert.equal(Object.keys(pack.roles).length, count);
-    assert.deepEqual(pack.manifest.default_active_roles, [entry]);
+    assert.deepEqual(pack.manifest.default_active_roles, []);
+    assert.ok(pack.manifest.user_entry_roles.includes(entry));
     assert.deepEqual(normalizePackRole(pack, alias), { role: canonical, via_alias: true, original: alias });
     for (const role of Object.values(pack.roles)) {
       assert.equal(role.headed_only, true);
@@ -346,24 +347,24 @@ test("legacy v1 flat routing.json and packs/ routing are non-runnable at runtime
   setupInit({ homeDir, packId: "default", skillRoot, apply: true });
   const activeDefault = Object.values(loadEffectiveConfig({ homeDir, workspaceRoot: wsDir }).roles)
     .filter(role => role.default_active).map(role => role.role).sort();
-  assert.deepEqual(activeDefault, ["pm"]);
+  assert.deepEqual(activeDefault, []);
   assert.throws(() => loadEffectiveConfig({ homeDir, workspaceRoot: wsDir, packId: "mattpocock" }), { code: "ERR_PACK_NOT_CONFIGURED" });
 
-  // Independently initializing mattpocock creates orchestrations/mattpocock/ with grill default active
+  // Independently initializing mattpocock creates orchestrations/mattpocock/ with NO roles default active
   setupInit({ homeDir, packId: "mattpocock", skillRoot, apply: true });
   setupPackUse({ homeDir, packId: "mattpocock" });
   const activeMatt = Object.values(loadEffectiveConfig({ homeDir, workspaceRoot: wsDir }).roles)
     .filter(role => role.default_active).map(role => role.role).sort();
-  assert.deepEqual(activeMatt, ["grill"]);
+  assert.deepEqual(activeMatt, []);
 
   // Per-pack edits to mattpocock never mutate default's activation
   setupSetRole({ homeDir, packId: "mattpocock", role: "backend", defaultActive: true, apply: true });
   const activeMatt2 = Object.values(loadEffectiveConfig({ homeDir, workspaceRoot: wsDir, packId: "mattpocock" }).roles)
     .filter(role => role.default_active).map(role => role.role).sort();
-  assert.deepEqual(activeMatt2, ["backend", "grill"]);
+  assert.deepEqual(activeMatt2, ["backend"]);
   const activeDefaultAfter = Object.values(loadEffectiveConfig({ homeDir, workspaceRoot: wsDir, packId: "default" }).roles)
     .filter(role => role.default_active).map(role => role.role).sort();
-  assert.deepEqual(activeDefaultAfter, ["pm"]);
+  assert.deepEqual(activeDefaultAfter, []);
 });
 
 test("handwritten per-pack activation survives loading and pack switching independently", () => {

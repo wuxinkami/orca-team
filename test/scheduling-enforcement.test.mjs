@@ -1981,7 +1981,7 @@ test("setup form lists all configurable items (default global scope, per-pack in
   assert.match(md, /`true`（不复用/);
   assert.match(md, /本策略默认审查组合（`default_review`）/);
   assert.match(md, /\| 身份 \| 默认状态 \| Agent \| 模型 \| 思考等级 \| 载体（来源） \| 默认启用 Skill \| 说明 \|/);
-  assert.match(md, /\| `pm\(主\)` \| 默认激活 \|.*最少1主0副，可以多副，主角色接管副角色统一汇总报告 \|/);
+  assert.match(md, /\| `pm\(主\)` \| 按需动态启用 \|.*最少1主0副，可以多副，主角色接管副角色统一汇总报告 \|/);
   assert.match(md, /\| `reviewer\(主\)` \| 按需动态启用 \| `codex` \|.*最少1主0副，可以多副，主角色接管副角色统一汇总报告 \|/);
   assert.doesNotMatch(md, /\| `reviewer\(副\)` \|/, "default template reviewer starts as 1 primary 0 deputy");
   assert.doesNotMatch(md, /reviewer\s*\(`?(?:codex|agy)`?\)/, "candidate IDs must not appear in identity column");
@@ -1993,8 +1993,8 @@ test("setup form lists all configurable items (default global scope, per-pack in
   runCli(["setup", "set-role", "--scope", "global", "--pack", "default", "--role", "pm", "--candidate", "co_claude", "--agent", "claude", "--apply"], baseEnv);
   runCli(["setup", "set-role", "--scope", "global", "--pack", "default", "--role", "reviewer", "--candidate", "agy", "--agent", "antigravity", "--review-lead", "agy", "--review-participant", "agy", "--review-participant", "codex", "--apply"], baseEnv);
   const pmDeputyMd = runCli(["setup", "form", "--workspace", wsDir, "--pack", "default"], baseEnv).result.markdown_form;
-  assert.match(pmDeputyMd, /\| `pm\(主\)` \| 默认激活 \| `codex` \|.*最少1主0副，可以多副，主角色接管副角色统一汇总报告 \|/);
-  assert.match(pmDeputyMd, /\| `pm\(副\)` \| 默认激活 \| `claude` \|.*副角色/);
+  assert.match(pmDeputyMd, /\| `pm\(主\)` \| 按需动态启用 \| `codex` \|.*最少1主0副，可以多副，主角色接管副角色统一汇总报告 \|/);
+  assert.match(pmDeputyMd, /\| `pm\(副\)` \| 按需动态启用 \| `claude` \|.*副角色/);
   assert.match(pmDeputyMd, /\| `reviewer\(主\)` \| 按需动态启用 \| `antigravity` \|.*最少1主0副，可以多副，主角色接管副角色统一汇总报告 \|/);
   assert.match(pmDeputyMd, /\| `reviewer\(副\)` \| 按需动态启用 \| `codex` \|.*副角色/);
   assert.ok(pmDeputyMd.indexOf("| `reviewer(主)` |") < pmDeputyMd.indexOf("| `reviewer(副)` |"), "reviewer(主) must appear before reviewer(副)");
@@ -2012,8 +2012,8 @@ test("setup form lists all configurable items (default global scope, per-pack in
   // grill in mattpocock ALSO uses primary/deputy mode: grill(主) + grill(副) with full 说明!
   runCli(["setup", "set-role", "--scope", "global", "--pack", "mattpocock", "--role", "grill", "--candidate", "deputy_claude", "--agent", "claude", "--apply"], baseEnv);
   const mpFormMd = runCli(["setup", "form", "--workspace", wsDir, "--pack", "mattpocock"], baseEnv).result.markdown_form;
-  assert.match(mpFormMd, /\| `grill\(主\)` \| 默认激活 \| `codex` \|.*最少1主0副，可以多副，主角色接管副角色统一汇总报告 \|/);
-  assert.match(mpFormMd, /\| `grill\(副\)` \| 默认激活 \| `claude` \|.*副角色/);
+  assert.match(mpFormMd, /\| `grill\(主\)` \| 按需动态启用 \| `codex` \|.*最少1主0副，可以多副，主角色接管副角色统一汇总报告 \|/);
+  assert.match(mpFormMd, /\| `grill\(副\)` \| 按需动态启用 \| `claude` \|.*副角色/);
   assert.doesNotMatch(mpFormMd, /grill\s*\(`?(?:codex|deputy_claude)`?\)/);
 
   const mpKickoffMd = runCli(["roster", "kickoff-plan", "--workspace", wsDir, "--pack", "mattpocock"], baseEnv).result.markdown_plan;

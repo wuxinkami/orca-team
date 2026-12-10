@@ -403,7 +403,8 @@ test("configured chat and CLI launches override host preferences; omitted and au
   const before = fs.readFileSync(file, "utf8");
   const form = run(["setup", "form", "--pack=mattpocock"]);
   assert.equal(form.active_pack, "mattpocock");
-  assert.ok(form.roles.some(role => role.role === "grill" && role.default_active));
+  assert.ok(form.roles.some(role => role.role === "grill"));
+  assert.ok(form.roles.every(role => role.default_active === false));
   assert.match(form.markdown_form, /跟随 Orca/);
 
   run(["secretary", "bind"]);

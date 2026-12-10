@@ -10,9 +10,7 @@
   "user_entry_roles": [
     "pm"
   ],
-  "default_active_roles": [
-    "pm"
-  ],
+  "default_active_roles": [],
   "role_aliases": {
     "merger": "merge"
   },
