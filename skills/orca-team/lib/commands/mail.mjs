@@ -7,7 +7,7 @@ import { listRoster } from "../domain/roster.mjs";
 import { fetchInboundMessageById, replyPacketMail, resolveMailTarget, sendLightMail, sendPacketMail } from "../domain/mail.mjs";
 import { mailAddressMatchesRecord } from "../orca/identity.mjs";
 import { loadPackForPreview } from "../packs/registry.mjs";
-import { assertNonWriteMail } from "../protocol/light-mail.mjs";
+import { assertNoReceiptHeaders } from "../protocol/light-mail.mjs";
 import { parsePacket } from "../protocol/packet.mjs";
 import { resolveRecipientSkills } from "../protocol/skills.mjs";
 import { composeMailEnvelope, resolveSenderActor } from "../protocol/envelope.mjs";
@@ -21,7 +21,7 @@ function mailPack(ctx, homeDir, explicitPackId, roster, selector) {
     if (packId !== null) return loadPackForPreview(packId, { homeDir, workspaceRoot: ctx.workspace.workspaceRoot });
     return loadEffectiveConfig({ homeDir, workspaceRoot: ctx.workspace.workspaceRoot, allowUninitialized: true }).pack;
   } catch (error) {
-    // A sealed address or an exact roster ID needs no role alias. The send still verifies liveness and the claim.
+    // A sealed address or an exact roster ID needs no role alias. The send still verifies liveness.
     const members = [roster.secretary, ...roster.seats.map(seat => seat.current_member), ...roster.unmanaged];
     const exact = selector == null || members.some(member => member && (selector === member.member_id ||
       selector === member.seat_id || mailAddressMatchesRecord(selector, member)));
@@ -41,7 +41,7 @@ export async function mailCommand({ sub, flags, multi = {}, homeDir, context }) 
   }
   if (sub === "quick-send") {
     const rawBody = readBody(flags);
-    assertNonWriteMail(rawBody);
+    assertNoReceiptHeaders(rawBody);
     const liveRoster = await listRoster(ctx);
     const pack = mailPack(ctx, homeDir, flags.pack, liveRoster, flags.to);
     const recipient = resolveMailTarget(liveRoster, flags.to, pack);

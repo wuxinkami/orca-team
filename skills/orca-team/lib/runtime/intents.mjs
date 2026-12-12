@@ -39,7 +39,6 @@ export function assertRuntimeConsistent(
   { hostname = os.hostname(), isPidAlive = defaultIsPidAlive, ignorePendingOpIds = null } = {}
 ) {
   const roster = readJsonIfExists(path.join(runtimeDir, "roster.json"), null);
-  const claims = readJsonIfExists(path.join(runtimeDir, "write-claims.json"), null);
   const pending = readPendingOps(runtimeDir);
   const issues = [];
 
@@ -76,54 +75,6 @@ export function assertRuntimeConsistent(
           seat_id: seatId,
           member_id: seat.current_member_id
         });
-      }
-    }
-  }
-
-  // 3. Cross-table invariants between roster.json & write-claims.json (catches half-committed prepare AND complete!)
-  if (claims) {
-    for (const [packetId, claim] of Object.entries(claims.claims || {})) {
-      const seat = claim.seat_id ? roster?.seats?.[claim.seat_id] : null;
-      const recMember = claim.recipient_member_id ? roster?.members?.[claim.recipient_member_id] : null;
-
-      if (claim.status === "handoff_locked") {
-        if (!seat || !claim.handoff_id || seat.handoff_id !== claim.handoff_id) {
-          issues.push({
-            type: "orphaned_handoff_locked_claim",
-            packet_id: packetId,
-            seat_id: claim.seat_id,
-            claim_handoff_id: claim.handoff_id || null,
-            seat_handoff_id: seat?.handoff_id || null
-          });
-        }
-      }
-
-      if (claim.status === "active" && claim.recipient_managed) {
-        if (!recMember || recMember.status !== "active") {
-          issues.push({
-            type: "active_claim_on_non_active_member",
-            packet_id: packetId,
-            member_id: claim.recipient_member_id,
-            member_status: recMember?.status || "missing"
-          });
-        }
-        if (seat && seat.handoff_id && claim.supersedes_packet_id) {
-          issues.push({
-            type: "half_committed_handoff_complete",
-            packet_id: packetId,
-            seat_id: claim.seat_id,
-            seat_handoff_id: seat.handoff_id
-          });
-        }
-        if (seat && seat.current_member_id !== claim.recipient_member_id) {
-          issues.push({
-            type: "active_claim_seat_member_mismatch",
-            packet_id: packetId,
-            seat_id: claim.seat_id,
-            claim_member_id: claim.recipient_member_id,
-            seat_current_member_id: seat.current_member_id
-          });
-        }
       }
     }
   }

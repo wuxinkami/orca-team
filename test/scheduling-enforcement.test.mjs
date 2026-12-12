@@ -27,7 +27,6 @@ import {
   readHandoffState
 } from "../skills/orca-team/lib/handoff.mjs";
 import { confirmKickoffSchedule } from "../skills/orca-team/lib/domain/kickoff.mjs";
-import { acquireWriteClaim, releaseWriteClaim } from "../skills/orca-team/lib/write-claims.mjs";
 import { loadBuiltinPack } from "../skills/orca-team/lib/packs/registry.mjs";
 import { resolveRecipientSkills, requiredSkillsForVerification, verifySkillEvidenceReceipt } from "../skills/orca-team/lib/protocol/skills.mjs";
 import { ENVELOPE_BANNER, extractInnerBody, composeMailEnvelope, resolveSenderActor } from "../skills/orca-team/lib/protocol/envelope.mjs";
@@ -652,7 +651,7 @@ test("unified code-generated mail envelope wraps all outbound channels, preserve
     body: spoofedBody
   });
   assert.ok(wrappedSpoof.startsWith(`${ENVELOPE_BANNER}\n- 发件方：unmanaged`));
-  assert.match(wrappedSpoof.split("--- 以下为发件方正文 ---")[0], /写权状态：只读/);
+  assert.doesNotMatch(wrappedSpoof.split("--- 以下为发件方正文 ---")[0], /写权状态/);
   assert.equal(extractInnerBody(wrappedSpoof), spoofedBody);
 });
 
@@ -708,7 +707,7 @@ test("fresh_worker_per_task policy configures global/workspace routing, injects 
   const d1Mail = readState(statePath).messages.find((m) => m.id === d1MsgId);
   assert.match(d1Mail.body, /\[orca-team 调度指令｜由代码自动生成\]/);
 
-  // Backend #1 completes task_1 and PM releases write claim with reason=completed
+  // Backend #1 completes task_1 by sending a completion receipt
   const wsKey4 = bind.result.workspace_key;
   const doneFile = path.join(wsDir, "..", "be1-done.txt");
   fs.writeFileSync(doneFile, [
@@ -724,11 +723,6 @@ test("fresh_worker_per_task policy configures global/workspace routing, injects 
     "已完成 task_1"
   ].join("\n"));
   const doneReply = runCli(["mail", "reply", "--workspace", wsDir, "--msg-id", d1MsgId, "--packet-file", doneFile], be1Env).result;
-  runCli([
-    "claim", "release", "--workspace", wsDir,
-    "--packet-id", d1.packet_id, "--reason", "completed",
-    "--evidence-msg-id", doneReply.messageId
-  ], pmEnv);
 
   // PM attempts to dispatch NEW task_2 to the SAME backend #1 -> MUST BE BLOCKED (ERR_WORKER_REUSE_FORBIDDEN)!
   const reuseBlocked = runCli([
@@ -824,12 +818,7 @@ test("chat and terminal handoff supports all 4 surface transitions, chat logical
     assert.equal(spawned.member.requested_surface, fromSurface);
     assert.equal(spawned.member.surface, fromSurface);
 
-    // Give write claim to prove transfer across every surface transition
     assignPmTask({ runtimeDir, caller, taskId: `task_tr_${idx}`, memberId: pm.member.member_id });
-    acquireWriteClaim({
-      runtimeDir, workspaceRoot: wsRoot, caller: pmCaller,
-      packetId: `pkt_tr_${idx}`, to: spawned.member.member_id, taskId: `task_tr_${idx}`, paths: [`src/f${idx}.js`]
-    });
 
     const ho = prepareHandoff({ runtimeDir, caller, seatId: spawned.seat.seat_id, reason: `${fromSurface}->${toSurface}` });
     assert.equal(ho.old_surface, fromSurface);
@@ -908,12 +897,10 @@ test("chat and terminal handoff supports all 4 surface transitions, chat logical
     const done = completeHandoff({
       runtimeDir, workspace, caller, handoffId: ho.handoff_id,
       verifyMsgId: verifyMsg.id, verifiedVerifyMessage: verifyMsg,
-      liveSuccessorInstance: liveInstance, newPacketIds: [`pkt_tr_new_${idx}`]
+      liveSuccessorInstance: liveInstance
     });
     assert.equal(done.handoff.stage, "completed");
     assert.equal(done.new_member.status, "active");
-    assert.equal(done.transferred_claims.length, 1);
-    assert.equal(done.transferred_claims[0].new_claim.recipient_member_id, succ.member.member_id);
   }
 
   // Standalone chat member close: blocked without --stop-msg-id, logical retirement with verified --stop-msg-id
@@ -1003,18 +990,11 @@ test("chat and terminal handoff supports all 4 surface transitions, chat logical
     { code: "ERR_STOP_RECEIPT_REPLAYED" }
   );
 
-  // Retired chat MUST stay excluded from unmanaged, NEVER be resurrected by reconcile, and reject new claims!
+  // Retired chat MUST stay excluded from unmanaged, NEVER be resurrected by reconcile!
   const listed = await listRoster({ runtimeDir, orcaClient, workspace });
   assert.ok(!listed.unmanaged.some((u) => u.address === chatRev.member.address));
   await reconcileRoster({ runtimeDir, orcaClient, workspace, caller });
   assert.equal(readRoster(runtimeDir).members[chatRev.member.member_id].status, "retired");
-  assert.throws(
-    () => acquireWriteClaim({
-      runtimeDir, workspaceRoot: wsRoot, caller: pmCaller,
-      packetId: "pkt_retired_chat", to: chatRev.member.member_id, paths: ["src/x.js"]
-    }),
-    { code: "ERR_RECIPIENT_NOT_ACTIVE" }
-  );
 
   // Requested chat vs unexpected terminal return is strictly rejected by surface mismatch guard
   state.forceReturnSurface = "terminal";
@@ -1027,7 +1007,7 @@ test("chat and terminal handoff supports all 4 surface transitions, chat logical
   state.forceReturnSurface = null;
 });
 
-test("roster reset closes standby terminals, guards PM-issued/recipient claims and unfinished read-only dispatches, reports chat members, preserves session logs, and invalidates kickoff confirmation", async (t) => {
+test("roster reset closes standby terminals, guards unfinished dispatches, reports chat members, preserves session logs, and invalidates kickoff confirmation", async (t) => {
   const env = makeDomainEnv(t);
   const { runtimeDir, wsRoot, homeDir, workspace, orcaClient, caller } = env;
   const pack = loadBuiltinPack("default");
@@ -1056,12 +1036,7 @@ test("roster reset closes standby terminals, guards PM-issued/recipient claims a
   const revChat = await spawnMember({ runtimeDir, orcaClient, workspace, caller, pack, role: "reviewer", candidate: roles.reviewer.candidates.c_chat });
 
   const pmCaller = { address: pm.member.address, sessionRef: pm.member.session_ref };
-  // PM issues active write claim to backend
   assignPmTask({ runtimeDir, caller, taskId: "task_r", memberId: pm.member.member_id });
-  acquireWriteClaim({
-    runtimeDir, workspaceRoot: wsRoot, caller: pmCaller,
-    packetId: "pkt_rst_write", to: be.member.member_id, taskId: "task_r", paths: ["src/app.js"]
-  });
   // PM sends unfinished read-only dispatch to searcher
   const roRaw = formatPacket({
     kind: "dispatch", packet_id: "pkt_rst_ro", workspace_key: workspace.key,
@@ -1076,11 +1051,11 @@ test("roster reset closes standby terminals, guards PM-issued/recipient claims a
     callerKey: roGate.callerKey, opId: roGate.opId, msgId: "msg_ro_1", status: "sent"
   });
 
-  // 1. Default reset (without --discard-readonly): closes feStandby ONLY; protects pm, be, searcher, revChat, secretary, unmanaged
+  // Idle members retire, unfinished tasks remain active.
   const r1 = await resetWorkspaceRoster({ runtimeDir, homeDir, orcaClient, workspace, caller });
   assert.ok(r1.results.some((x) => x.member_id === feStandby.member.member_id && x.outcome === "retired"));
-  assert.ok(r1.results.some((x) => x.member_id === be.member.member_id && x.outcome === "blocked_by_claims"));
-  assert.ok(r1.results.some((x) => x.member_id === pm.member.member_id && x.outcome === "blocked_by_claims"));
+  assert.ok(r1.results.some((x) => x.member_id === be.member.member_id && x.outcome === "retired"));
+  assert.ok(r1.results.some((x) => x.member_id === pm.member.member_id && x.outcome === "retired"));
   assert.ok(r1.results.some((x) => x.member_id === searcher.member.member_id && x.outcome === "blocked_by_active_task"));
   assert.ok(r1.results.some((x) => x.member_id === revChat.member.member_id && x.outcome === "requires_stop_reply"));
   assert.equal(r1.kickoff_confirmation_cleared, true);
@@ -1097,25 +1072,9 @@ test("roster reset closes standby terminals, guards PM-issued/recipient claims a
     { code: "ERR_KICKOFF_CONFIRMATION_REQUIRED" }
   );
 
-  // 2. Reset with --discard-readonly closes searcher while still protecting pm and backend
+  // Explicit cancellation allows the remaining task to be discarded.
   const r2 = await resetWorkspaceRoster({ runtimeDir, homeDir, orcaClient, workspace, caller, discardReadonly: true });
   assert.ok(r2.results.some((x) => x.member_id === searcher.member.member_id && x.outcome === "retired"));
-  assert.ok(r2.results.some((x) => x.member_id === pm.member.member_id && x.outcome === "blocked_by_claims"));
-  assert.ok(r2.results.some((x) => x.member_id === be.member.member_id && x.outcome === "blocked_by_claims"));
-
-  // 3. After releasing write claim, reset cleanly closes both pm and backend
-  releaseWriteClaim({
-    runtimeDir, caller: pmCaller, packetId: "pkt_rst_write", reason: "completed",
-    evidenceMsgId: "msg_be_done",
-    verifiedMessage: {
-      id: "msg_be_done", from: be.member.address, to: pm.member.address,
-      body: "in_reply_to_packet: pkt_rst_write\nphase: completed\nwrites_stopped: true\n\ndone"
-    }
-  });
-  const r3 = await resetWorkspaceRoster({ runtimeDir, homeDir, orcaClient, workspace, caller });
-  assert.ok(r3.results.some((x) => x.member_id === be.member.member_id && x.outcome === "retired"));
-  assert.ok(r3.results.some((x) => x.member_id === pm.member.member_id && x.outcome === "retired"));
-  assert.equal(r3.results.filter((x) => x.outcome === "blocked_by_claims").length, 0);
   assert.ok(fs.existsSync(sessionLogPath));
 });
 
@@ -1245,7 +1204,7 @@ test("Astra P1-3: roster reset protects terminals that already received a forwar
   assert.equal(retiredPm.discarded_tasks_audit.length, 1);
 });
 
-test("Astra P1-4, P1-5, P1-6, P1-7, P1-8 & P2: host verification, spoof guards, step-by-step fresh worker lock, cancelled claim exemption, formal claim skill verification, cross-gen request_id, and previous_deliveries", async (t) => {
+test("Astra P1-4, P1-5, P1-6, P1-7, P1-8 & P2: host verification, spoof guards, step-by-step fresh worker lock, skill verification, cross-gen request_id, and previous_deliveries", async (t) => {
   const { homeDir, wsDir, statePath, baseEnv, bind } = createCliFixture(t);
   const runtimeDir = getRuntimeDir(bind.result.workspace_key, { homeDir });
 
@@ -1338,40 +1297,13 @@ test("Astra P1-4, P1-5, P1-6, P1-7, P1-8 & P2: host verification, spoof guards, 
   ], pmEnv, { expectOk: false });
   assert.equal(unknownAct.error.code, "ERR_UNKNOWN_ACTION");
 
-  // P1-7: Cancelled claim release MUST NOT lock out worker under fresh_worker_per_task=true!
-  const cCancel = runCli([
-    "claim", "acquire", "--workspace", wsDir,
-    "--packet-id", "pkt_cancel_1", "--to", be.member.member_id, "--task", "t_cancel", "--path", "src/app.js"
-  ], pmEnv).result;
-  const pCancel = runCli([
-    "packet", "build", "--workspace", wsDir,
-    "--kind", "dispatch", "--packet-id", cCancel.packet_id, "--write-claim-id", cCancel.packet_id,
-    "--to-member", be.member.member_id, "--task", "t_cancel", "--body", "temp task"
-  ], pmEnv).result;
-  const pCancelFile = path.join(wsDir, "..", "pkt-cancel.txt");
-  fs.writeFileSync(pCancelFile, pCancel.raw_packet);
-  const cancelSend = runCli(["mail", "send", "--workspace", wsDir, "--to", be.member.address, "--packet-file", pCancelFile], pmEnv).result;
-  const cancelReplyFile = path.join(wsDir, "..", "cancel-reply.txt");
-  fs.writeFileSync(cancelReplyFile, [
-    "schema: orca-team/packet/v1", "kind: receipt", "packet_id: pkt_cancel_rcpt",
-    `workspace_key: ${bind.result.workspace_key}`, `from_address: ${be.member.address}`,
-    `in_reply_to_packet: ${cCancel.packet_id}`, "phase: completed", "writes_stopped: true", "", "已取消停写"
-  ].join("\n"));
-  const cancelReply = runCli(["mail", "reply", "--workspace", wsDir, "--msg-id", cancelSend.messageId, "--packet-file", cancelReplyFile], beEnv).result;
-  runCli(["claim", "release", "--workspace", wsDir, "--packet-id", cCancel.packet_id, "--reason", "cancelled", "--evidence-msg-id", cancelReply.messageId], pmEnv);
-
-  // Step-by-step claim acquire for t_done MUST succeed because t_cancel was cancelled (not completed)!
-  const cDone = runCli([
-    "claim", "acquire", "--workspace", wsDir,
-    "--packet-id", "pkt_done_1", "--to", be.member.member_id, "--task", "t_done", "--path", "src/app.js"
-  ], pmEnv).result;
   const pDone = runCli([
     "packet", "build", "--workspace", wsDir,
-    "--kind", "dispatch", "--packet-id", cDone.packet_id, "--write-claim-id", cDone.packet_id,
+    "--kind", "dispatch", "--packet-id", "pkt_done_1",
     "--to-member", be.member.member_id, "--task", "t_done", "--body", "complete t_done"
   ], pmEnv).result;
-  // Inject a required skill_entry on the sealed snapshot to verify formal claim release verifies skill_entries end-to-end!
-  const snapPath = path.join(runtimeDir, "packets", `${cDone.packet_id}.json`);
+  // Require evidence before this task can count as completed.
+  const snapPath = path.join(runtimeDir, "packets", `${pDone.packet_id}.json`);
   const snapDoc = JSON.parse(fs.readFileSync(snapPath, "utf8"));
   snapDoc.metadata.skill_entries = [{ skill: "shared-audit", required: true, verify_mode: "required", status: "resolved", skill_md_path: path.join(wsSkillDir, "SKILL.md") }];
   fs.writeFileSync(snapPath, JSON.stringify(snapDoc, null, 2));
@@ -1380,44 +1312,30 @@ test("Astra P1-4, P1-5, P1-6, P1-7, P1-8 & P2: host verification, spoof guards, 
   fs.writeFileSync(pDoneFile, pDone.raw_packet);
   const doneSend = runCli(["mail", "send", "--workspace", wsDir, "--to", be.member.address, "--packet-file", pDoneFile], pmEnv).result;
 
-  // Reply 1 WITHOUT skill_evidence -> claim release --reason completed MUST reject ERR_MISSING_SKILL_EVIDENCE!
+  // The first reply lacks evidence. The next one supplies it.
   const doneReplyNoSkill = path.join(wsDir, "..", "done-noskill.txt");
   fs.writeFileSync(doneReplyNoSkill, [
     "schema: orca-team/packet/v1", "kind: receipt", "packet_id: pkt_done_rcpt_1",
     `workspace_key: ${bind.result.workspace_key}`, `from_address: ${be.member.address}`,
-    `in_reply_to_packet: ${cDone.packet_id}`, "phase: completed", "writes_stopped: true", "", "完工但漏填技能证据"
+    `in_reply_to_packet: ${pDone.packet_id}`, "phase: completed", "writes_stopped: true", "", "完工但漏填技能证据"
   ].join("\n"));
   const doneMsg1 = runCli(["mail", "reply", "--workspace", wsDir, "--msg-id", doneSend.messageId, "--packet-file", doneReplyNoSkill], beEnv).result;
-  const relMissing = runCli([
-    "claim", "release", "--workspace", wsDir,
-    "--packet-id", cDone.packet_id, "--reason", "completed", "--evidence-msg-id", doneMsg1.messageId
-  ], pmEnv, { expectOk: false });
-  assert.equal(relMissing.error.code, "ERR_MISSING_SKILL_EVIDENCE");
 
   // Reply 2 WITH valid skill_evidence -> succeeds AND P2-1 delivery record preserves previous_deliveries!
   const doneReplyWithSkill = path.join(wsDir, "..", "done-withskill.txt");
   fs.writeFileSync(doneReplyWithSkill, [
     "schema: orca-team/packet/v1", "kind: receipt", "packet_id: pkt_done_rcpt_2",
     `workspace_key: ${bind.result.workspace_key}`, `from_address: ${be.member.address}`,
-    `in_reply_to_packet: ${cDone.packet_id}`, "phase: completed", "writes_stopped: true",
+    `in_reply_to_packet: ${pDone.packet_id}`, "phase: completed", "writes_stopped: true",
     `skill_evidence: ${JSON.stringify([{ skill: "shared-audit", source: path.join(wsSkillDir, "SKILL.md"), rule: "按审计清单完成核对" }])}`,
     "", "已补齐技能证据"
   ].join("\n"));
   const doneMsg2 = runCli(["mail", "reply", "--workspace", wsDir, "--msg-id", doneSend.messageId, "--packet-file", doneReplyWithSkill], beEnv).result;
   assert.notEqual(doneMsg2.messageId, doneMsg1.messageId);
-  const delivDoc = JSON.parse(fs.readFileSync(path.join(runtimeDir, "deliveries", `${cDone.packet_id}.json`), "utf8"));
+  const delivDoc = JSON.parse(fs.readFileSync(path.join(runtimeDir, "deliveries", `${pDone.packet_id}.json`), "utf8"));
   const compStage = Object.values(delivDoc.stages).find((s) => s.stage === "completed");
   assert.equal(compStage.previous_deliveries.length, 1, "P2-1: previous_deliveries MUST survive finishLockedMailDelivery");
   assert.equal(compStage.previous_deliveries[0].msg_id, doneMsg1.messageId);
-
-  runCli(["claim", "release", "--workspace", wsDir, "--packet-id", cDone.packet_id, "--reason", "completed", "--evidence-msg-id", doneMsg2.messageId], pmEnv);
-
-  // P1-7: Step-by-step `claim acquire` AND step-by-step read-only `packet build` + `mail send` for new task MUST BOTH be blocked inside locks!
-  const stepClaimBlocked = runCli([
-    "claim", "acquire", "--workspace", wsDir,
-    "--packet-id", "pkt_step_blocked", "--to", be.member.member_id, "--task", "t_step_blocked", "--path", "src/app.js"
-  ], pmEnv, { expectOk: false });
-  assert.equal(stepClaimBlocked.error.code, "ERR_WORKER_REUSE_FORBIDDEN");
 
   const stepRoBuilt = runCli([
     "packet", "build", "--workspace", wsDir,
@@ -1672,14 +1590,13 @@ test("Astra Round-2 P1-1, P1-2, P1-7, P1-8 & P2-1: preview hash equals committed
     `in_reply_to_packet: ${d1.packet_id}`, "phase: completed", "writes_stopped: true", "", "t1 done"
   ].join("\n"));
   const done1Reply = runCli(["mail", "reply", "--workspace", wsDir, "--msg-id", d1Msg, "--packet-file", done1], beEnv).result;
-  runCli(["claim", "release", "--workspace", wsDir, "--packet-id", d1.packet_id, "--reason", "completed", "--evidence-msg-id", done1Reply.messageId], pmEnv);
 
   // Partial reset ONLY frontend seat -> clears kickoff_confirmations for new spawns, YET surviving backend STILL enforces fresh_worker_per_task!
   const partialReset = runCli(["roster", "reset", "--workspace", wsDir, "--seat", fe.seat.seat_id], baseEnv).result;
   assert.equal(partialReset.kickoff_confirmation_cleared, true);
   assert.equal(readRoster(runtimeDir).members[be.member.member_id].status, "active");
   const blockedAfterPartialReset = runCli([
-    "claim", "acquire", "--workspace", wsDir,
+    "dispatch", "--body", "Update file", "--workspace", wsDir,
     "--packet-id", "pkt_after_partial_reset", "--to", be.member.member_id, "--task", "t2", "--path", "src/app.js"
   ], pmEnv, { expectOk: false });
   assert.equal(blockedAfterPartialReset.error.code, "ERR_WORKER_REUSE_FORBIDDEN");
@@ -1991,7 +1908,8 @@ test("setup form lists all configurable items (default global scope, per-pack in
   assert.doesNotMatch(md, /\| `reviewer\(副\)` \|/, "default template reviewer starts as 1 primary 0 deputy");
   assert.doesNotMatch(md, /reviewer\s*\(`?(?:codex|agy)`?\)/, "candidate IDs must not appear in identity column");
   assert.match(md, /\| `backend` \| 按需动态启用 \|.*\| tdd \| 后端开发：/);
-  assert.match(md, /\| `searcher` \| 已禁用 \|.*\| 只读调研：/);
+  assert.match(md, /\| `searcher` \| 已禁用 \|.*\| 调研：/);
+  assert.doesNotMatch(md, /写单|写权|授权路径|只读调研/);
   assert.match(md, /最终确认项/);
 
   // Adding a deputy PM and a deputy reviewer shows (主) before (副) cleanly without candidate IDs, in BOTH setup form AND kickoff-plan!
@@ -2046,7 +1964,7 @@ test("all orca-team config and runtime files stay strictly under .agents/orca-te
   runCli(["member", "assign-task", "--workspace", wsDir, "--task", "task_contain", "--member", openedPm.result.opened[0].member.member_id], baseEnv);
   const pmEnv = memberCliEnv(baseEnv, openedPm.result.opened[0].member);
   runCli([
-    "claim", "acquire", "--workspace", wsDir, "--packet-id", "pkt_contain_1",
+    "dispatch", "--body", "Update file", "--workspace", wsDir, "--packet-id", "pkt_contain_1",
     "--to", openedBe.result.opened[0].member.address, "--task", "task_contain", "--path", "src/app.js"
   ], pmEnv);
   runCli(["roster", "list", "--workspace", wsDir], baseEnv);
@@ -2219,6 +2137,7 @@ test("setup ui opens temporary loopback configurator without Orca tab, writes dr
         fresh_worker_per_task: false,
         roles: stateRes.packs.find((p) => p.pack_id === "default").roles.map((r) => ({
           role: r.role,
+          ...(r.role === "reviewer" ? { primary_deputy_mode: false } : {}),
           enabled: r.enabled,
           default_active: r.default_active,
           default_skills: r.default_skills,
@@ -2295,6 +2214,7 @@ test("setup ui opens temporary loopback configurator without Orca tab, writes dr
   const typoErr = inspected.errors.find((e) => e.code === "ERR_UNKNOWN_AGENT" && e.value === "codez");
   assert.ok(typoErr, "setup ui-draft MUST flag typo agent codez");
   assert.equal(typoErr.suggestion, "codex");
+  assert.equal(inspected.normalized_packs.default.roles.reviewer.default_review, undefined);
   assert.deepEqual(inspected.normalized_packs.mattpocock.roles.reviewer.default_review, {
     lead: "primary",
     participants: ["primary", "deputy_1"]

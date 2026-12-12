@@ -36,13 +36,8 @@ function configSourceLabel(source) {
 
 const PRIMARY_DEPUTY_RULE = "最少1主0副，可以多副，主角色接管副角色统一汇总报告";
 
-function isPrimaryDeputyRole(roleRow) {
-  if (roleRow?.primary_deputy_mode === true) return true;
-  return roleRow?.role === "pm" || roleRow?.role === "reviewer" || roleRow?.role === "grill";
-}
-
 function orderCandidatesPrimaryFirst(roleRow, cands) {
-  if (!isPrimaryDeputyRole(roleRow) || cands.length <= 1) return cands;
+  if (!roleRow.primary_deputy_mode || cands.length <= 1) return cands;
   const dr = roleRow.default_review || roleRow.default_dual_review;
   const primaryId =
     (dr?.lead && cands.some((c) => c.candidate_id === dr.lead) ? dr.lead : null) ||
@@ -58,7 +53,7 @@ function expandRoleDisplayRows(roleRow) {
   const baseCands = roleRow.candidates && roleRow.candidates.length > 0
     ? roleRow.candidates
     : [{ candidate_id: null, agent: "未配置", model: null, effort: null, surface: null, surface_source: null }];
-  const primaryDeputy = isPrimaryDeputyRole(roleRow);
+  const primaryDeputy = roleRow.primary_deputy_mode;
   const ordered = orderCandidatesPrimaryFirst(roleRow, baseCands);
   const purpose = roleRow.summary || roleRow.title || roleRow.role;
   return ordered.map((c, idx) => {
@@ -124,10 +119,10 @@ function renderSetupMarkdownForm({
     : [`  - \`${activePack}\`：${packConfigured ? "已配置" : "未配置"}`];
 
   const reuseText = freshWorkerPerTask
-    ? `\`true\`（不复用，来源：${configSourceLabel(freshWorkerPerTaskSource)}；执行成员单次任务完工并释放写权后关闭/退役，下个任务新开窗口）`
+    ? `\`true\`（不复用，来源：${configSourceLabel(freshWorkerPerTaskSource)}；执行成员单次任务完工后关闭/退役，下个任务新开窗口）`
     : `\`false\`（默认复用，来源：${configSourceLabel(freshWorkerPerTaskSource)}；如创建 \`后端-01\` 后持续复用）`;
   const reviewSummaries = roles
-    .filter((r) => r.default_review && Array.isArray(r.default_review.participants) && r.default_review.participants.length > 0)
+    .filter((r) => r.primary_deputy_mode && Array.isArray(r.default_review?.participants) && r.default_review.participants.length > 0)
     .map((r) => {
       const candById = new Map((r.candidates || []).map((c) => [c.candidate_id, c]));
       const leadId = r.default_review.lead || r.default_review.participants[0];
@@ -285,7 +280,7 @@ export async function setupForm({
     const defaultActive =
       roleCfg.default_active !== undefined ? Boolean(roleCfg.default_active) : pack.manifest.default_active_roles.includes(roleName);
     const manifestRole = pack.roles[roleName] || {};
-    const primaryDeputyMode = manifestRole.primary_deputy_mode === true || roleName === "pm" || roleName === "reviewer" || roleName === "grill";
+    const primaryDeputyMode = manifestRole.primary_deputy_mode === true;
     const rowObj = {
       role: roleName,
       title: manifestRole.title || roleName,
@@ -393,6 +388,7 @@ export async function buildKickoffPlan({
   homeDir = os.homedir(),
   workspaceRoot = null,
   workspaceType = null,
+  workspaceBranch = null,
   orcaClient = null,
   liveRoster = null,
   storedRoster = null,
@@ -429,7 +425,7 @@ export async function buildKickoffPlan({
 
   const activeByRole = new Map();
   for (const s of liveRoster?.seats || []) {
-    if (s.current_member?.status === "active") {
+    if (s.current_member?.status === "active" && s.current_member.live_on_host !== false) {
       const agentPart = s.current_member.agent || "手开面板";
       const suffix = s.current_member.origin === "joined" ? `${agentPart}·已加入` : agentPart;
       activeByRole.set(s.role, [...(activeByRole.get(s.role) || []), `${s.display_name || s.seat_id} (${suffix})`]);
@@ -489,15 +485,19 @@ export async function buildKickoffPlan({
   const twPolicy = effective.task_worktree || { mode: "ask", base_branch: null };
   const isFolderWs = workspaceType === "folder";
   const confirmedWtChoice = priorConfirmation?.worktree_choice || null;
-  const confirmedBaseBranch = priorConfirmation?.base_branch || twPolicy.base_branch || null;
+  const defaultBaseBranch = priorConfirmation?.base_branch || twPolicy.base_branch || workspaceBranch || null;
+  const confirmedBaseBranch = defaultBaseBranch;
   const worktreeChoiceRequired = !isFolderWs && twPolicy.mode === "ask" && !confirmedWtChoice;
   const twSummaryText = isFolderWs
     ? "普通文件夹工作区（不涉及 Git Worktree，自动留在当前工作区）"
-    : `\`mode=${twPolicy.mode}\`${twPolicy.base_branch ? `，默认基线 \`${twPolicy.base_branch}\`` : ""}${confirmedWtChoice ? `（本轮已选：\`${confirmedWtChoice}\`${confirmedBaseBranch ? ` / 基线 \`${confirmedBaseBranch}\`` : ""}）` : "（本轮尚未确认，必答）"}`;
+    : `\`mode=${twPolicy.mode}\`${defaultBaseBranch ? `，默认基线 \`${defaultBaseBranch}\`` : ""}${confirmedWtChoice ? `（本轮已选：\`${confirmedWtChoice}\`${confirmedBaseBranch ? ` / 基线 \`${confirmedBaseBranch}\`` : ""}）` : "（本轮尚未确认，必答）"}`;
 
-  const secretaryLine = storedRoster?.secretary
-    ? `- **当值秘书**：已绑定（\`${storedRoster.secretary.address}\`）`
-    : `- **当值秘书**：未绑定（支持无秘书直接冷启动，后续可随时补绑）`;
+  const secretaryStatus = liveRoster?.secretary_status ?? (storedRoster?.secretary ? "unverifiable" : "unbound");
+  const secretaryAddress = liveRoster?.secretary_address ?? storedRoster?.secretary?.address ?? null;
+  const secretaryLabel = { active: "已绑定", offline: "已离线", unverifiable: "暂时无法核实" };
+  const secretaryLine = secretaryStatus === "unbound"
+    ? "- **当值秘书**：未绑定（支持无秘书直接冷启动，后续可随时补绑）"
+    : `- **当值秘书**：${secretaryLabel[secretaryStatus]}（\`${secretaryAddress}\`）`;
   const lines = [
     `### 开工前团队模式与 Agent 工具确认表`,
     "",
@@ -564,9 +564,9 @@ export async function buildKickoffPlan({
     lines.push(
       "",
       "**必答确认项：任务代码隔离与临时 Orca Worktree 选择（回答结果必须传给 `orca-team.mjs`）**",
-      "- `local`：本轮默认留在当前工作区改代码（单任务可随时口头覆盖为新开）",
-      `- \`new\`（须同时指定基线分支，如 \`${confirmedBaseBranch || "dev"}\`）：本轮每个新 PM 任务默认绑定独立临时 Orca Worktree；\`grill\` 与 PM 领单留在当前工作区，首次为任务开启代码实施/测试/审查成员时由秘书从基线分支自动懒创建临时工作区`,
-      "- `per_task`：每个新 PM 任务开窗前都单独问一次并把选择传给 `orca-team.mjs`"
+      "- `local`：本轮默认留在当前工作区协作（单任务可随时显式覆盖为新开）",
+      `- \`new\`（默认基线分支 \`${defaultBaseBranch || "dev"}\`，可传 \`--base-branch\` 覆盖）：**启用主控区纯净化硬约束**——主控工作区仅保留 1 位秘书与 1~N 位 PM（允许手开面板 \`member join --role pm\`），其余所有岗位（含 \`grill\`、调研、原型、翻译、开发、测试、审查与合入）一律落入子 Orca Worktree；单个 PM 可按切片并行开出 1~N 棵子 Worktree，完工后串行合回基线分支`,
+      "- `per_task`：每个新任务开窗前都单独确认一次 `local` 或 `new` 并把选择传给 `orca-team.mjs`"
     );
   }
 
@@ -583,8 +583,8 @@ export async function buildKickoffPlan({
     workspace_type: workspaceType || null,
     orchestration,
     round_id: round?.round_id ?? null,
-    secretary_status: storedRoster?.secretary ? "active" : "unbound",
-    secretary_address: storedRoster?.secretary?.address || null,
+    secretary_status: secretaryStatus,
+    secretary_address: secretaryAddress,
     active_pack: form.active_pack,
     active_pack_source: source,
     allow_multi_pm: Boolean(effective.pack.manifest.allow_multi_pm),
@@ -594,6 +594,7 @@ export async function buildKickoffPlan({
     worktree_choice_required: worktreeChoiceRequired,
     confirmed_worktree_choice: confirmedWtChoice,
     confirmed_base_branch: confirmedBaseBranch,
+    default_base_branch: defaultBaseBranch,
     plan_hash: canonical.plan_hash,
     schedule: canonical.schedule,
     installed_agents: form.installed_agents,

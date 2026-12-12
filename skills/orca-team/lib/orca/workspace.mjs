@@ -73,6 +73,10 @@ export function deriveWorkspaceKey({ installationId, row } = {}) {
   }
 
   const rawPath = row.path || row.worktreePath || null;
+  const rawBranch = typeof row.branch === "string" && row.branch.trim()
+    ? row.branch.trim().replace(/^refs\/heads\//, "")
+    : null;
+  const resolvedBranch = rawBranch && rawBranch !== "HEAD" ? rawBranch : null;
   const resolvedRepoId =
     row.repoId ||
     (row.repo && typeof row.repo === "object" ? row.repo.id : null) ||
@@ -85,6 +89,7 @@ export function deriveWorkspaceKey({ installationId, row } = {}) {
     workspaceType,
     worktreeId: rowWorktreeId,
     workspaceRoot: rawPath ? safeRealpath(rawPath) : null,
+    branch: resolvedBranch,
     hostId,
     repoId: resolvedRepoId,
     address: {

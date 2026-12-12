@@ -13,7 +13,8 @@ export async function secretaryCommand({ sub, flags, multi, homeDir, context }) 
     return openConfiguredMembers({ ctx, homeDir, role: flags.role, requested: multi.candidate || [],
       count: flags.count, lead: flags.lead, taskId: flags.task, secretaryOpen: true, packId: flags.pack, surface: flags.surface,
       worktreeMode: flags["worktree-mode"] || null, baseBranch: flags["base-branch"] || null,
-      branch: flags.branch || null, worktreeName: flags["worktree-name"] || null, newWorktree: Boolean(flags["new-worktree"]),
+      branch: flags.branch || null, worktreeName: flags["worktree-name"] || null,
+      targetWorktree: flags["target-worktree"] || null, newWorktree: Boolean(flags["new-worktree"]),
       forward: hasTask ? readBody(flags, { textKey: "forward-text", fileKey: "forward-file" }) : undefined });
   }
   if (sub === "bind") {

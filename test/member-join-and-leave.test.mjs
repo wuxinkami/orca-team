@@ -471,7 +471,7 @@ function setupFixture({ pack = "mattpocock", allowMultiPm = false } = {}) {
   return { tmpRoot, homeDir, wsDir: realWs, wtId, runCli, readState, writeState, envUserPm, envSec, envUser2 };
 }
 
-test("user-opened pane self-joins as PM (cold-start, different agent than routing), issues/releases hard write claims, survives late secretary bind & roster reset, and leaves cleanly to switch roles", (t) => {
+test("user-opened pane self-joins as PM (cold-start, different agent than routing), dispatches work, survives late secretary bind & roster reset, and leaves cleanly to switch roles", (t) => {
   const fx = setupFixture({ pack: "mattpocock", allowMultiPm: false });
   t.after(() => fs.rmSync(fx.tmpRoot, { recursive: true, force: true }));
 
@@ -535,7 +535,7 @@ test("user-opened pane self-joins as PM (cold-start, different agent than routin
   const beMember = openedBe.result.opened[0].member;
   assert.equal(beMember.worktree_id, fx.wtId);
 
-  // 5. Joined PM dispatches hard write claim to backend -> succeeds & sends verified from_role: pm envelope!
+  // 5. Joined PM dispatches a task to backend -> succeeds & sends verified from_role: pm envelope!
   const dispatched = fx.runCli(
     [
       "dispatch",
@@ -550,35 +550,18 @@ test("user-opened pane self-joins as PM (cold-start, different agent than routin
   );
   assert.equal(dispatched.ok, true);
   const packetId = dispatched.result.packet_id;
-  assert.equal(dispatched.result.write_claim_id, packetId);
+  assert.equal(dispatched.result.write_claim_id, undefined);
 
   const stateAfterDisp = fx.readState();
   const dispMsg = stateAfterDisp.messages.find((m) => m.id === dispatched.result.messageId);
   assert.match(dispMsg.body, /from_role: pm/);
   assert.match(dispMsg.body, /发件方：pm（/);
 
-  // 6. Backend checks write permission -> allowed: true!
   const beEnv = {
     ORCA_TERMINAL_HANDLE: beMember.address,
     ORCA_PANE_KEY: beMember.pane_key,
     ORCA_AGENT_SESSION_ID: beMember.orca_session_id
   };
-  const checkRes = fx.runCli(
-    ["claim", "check", "--workspace", fx.wsDir, "--packet-id", packetId, "--path", "src/api.ts", "--json"],
-    beEnv
-  );
-  assert.equal(checkRes.ok, true);
-  assert.equal(checkRes.result.allowed, true);
-
-  // 7. While write claim is active, joined PM CANNOT leave!
-  const blockedLeave = fx.runCli(
-    ["member", "leave", "--workspace", fx.wsDir, "--json"],
-    fx.envUserPm,
-    { expectFail: true }
-  );
-  assert.equal(blockedLeave.error.code, "ERR_MEMBER_HAS_ACTIVE_CLAIMS");
-
-  // 8. Backend completes & replies; joined PM releases write claim!
   const replyFile = path.join(fx.tmpRoot, "be-reply.txt");
   fs.writeFileSync(
     replyFile,
@@ -589,20 +572,6 @@ test("user-opened pane self-joins as PM (cold-start, different agent than routin
     beEnv
   );
   assert.equal(replyRes.ok, true);
-
-  const released = fx.runCli(
-    [
-      "claim", "release",
-      "--workspace", fx.wsDir,
-      "--packet-id", packetId,
-      "--reason", "completed",
-      "--evidence-msg-id", replyRes.result.messageId,
-      "--json"
-    ],
-    fx.envUserPm
-  );
-  assert.equal(released.ok, true);
-  assert.equal(released.result.status, "released");
 
   // 9. Late secretary bind in term_sec_1 preserves joined PM seat & task policy!
   const secBound = fx.runCli(["secretary", "bind", "--workspace", fx.wsDir, "--json"], fx.envSec);
@@ -618,7 +587,9 @@ test("user-opened pane self-joins as PM (cold-start, different agent than routin
   const stAfterReset = fx.runCli(["status", "--workspace", fx.wsDir, "--json"]);
   assert.ok(stAfterReset.result.seats.some((s) => s.current_member?.member_id === pmMemberId && s.current_member?.status === "active"));
 
-  // 11. Joined PM cleanly leaves role -> window stays open, returns to unmanaged, then joins as grill!
+  // 11. Joined PM cleanly leaves role -> window stays open, returns to unmanaged!
+  // Under ADR 0009, while round worktree_choice is "new", Home Workspace blocks joining as "grill" (ERR_HOME_WORKSPACE_ROLE_FORBIDDEN),
+  // allows re-joining as "pm" on Home Workspace, and allows joining "grill" once round switches to "local" (or inside a child wt)!
   const left = fx.runCli(["member", "leave", "--workspace", fx.wsDir, "--json"], fx.envUserPm);
   assert.equal(left.ok, true);
   assert.equal(left.result.left, true);
@@ -629,6 +600,34 @@ test("user-opened pane self-joins as PM (cold-start, different agent than routin
   const afterLeaveList = fx.runCli(["roster", "list", "--workspace", fx.wsDir, "--json"]);
   assert.ok(afterLeaveList.result.unmanaged.some((u) => u.address === "term_user_pm"));
 
+  // Re-confirm kickoff with worktree_choice="new" (roster reset cleared prior kickoff_confirmation),
+  // then verify Home Workspace blocks joining "grill" while still allowing "pm"!
+  fx.runCli(
+    ["roster", "kickoff-confirm", "--workspace", fx.wsDir, "--worktree-choice", "new", "--phase", "implementation", "--json"],
+    fx.envSec
+  );
+
+  const blockedHomeGrill = fx.runCli(
+    ["member", "join", "--workspace", fx.wsDir, "--role", "grill", "--json"],
+    fx.envUserPm,
+    { expectFail: true }
+  );
+  assert.equal(blockedHomeGrill.error.code, "ERR_HOME_WORKSPACE_ROLE_FORBIDDEN");
+
+  // Re-joining as PM on Home Workspace STILL succeeds under "new" mode!
+  const rejoinedPm = fx.runCli(
+    ["member", "join", "--workspace", fx.wsDir, "--role", "pm", "--task", "A4-P2-T02", "--json"],
+    fx.envUserPm
+  );
+  assert.equal(rejoinedPm.ok, true);
+  assert.equal(rejoinedPm.result.member.role, "pm");
+  fx.runCli(["member", "leave", "--workspace", fx.wsDir, "--json"], fx.envUserPm);
+
+  // Under "local" mode, Home Workspace permits joining as grill normally
+  fx.runCli(
+    ["roster", "kickoff-confirm", "--workspace", fx.wsDir, "--worktree-choice", "local", "--phase", "implementation", "--json"],
+    fx.envSec
+  );
   const rejoinedGrill = fx.runCli(
     ["member", "join", "--workspace", fx.wsDir, "--role", "grill", "--json"],
     fx.envUserPm
@@ -638,7 +637,7 @@ test("user-opened pane self-joins as PM (cold-start, different agent than routin
   assert.equal(rejoinedGrill.result.seat.seat_role_tier, "lead");
 });
 
-test("enrolling another already-opened terminal (including inside managed worktree) and native chat, with worktree claim isolation and close gate", (t) => {
+test("enrolling another already-opened terminal (including inside managed worktree) and native chat, with worktree dispatch and close gate", (t) => {
   const fx = setupFixture({ pack: "mattpocock", allowMultiPm: true });
   t.after(() => fs.rmSync(fx.tmpRoot, { recursive: true, force: true }));
 
@@ -714,15 +713,38 @@ test("enrolling another already-opened terminal (including inside managed worktr
   assert.equal(childJoin.result.member.worktree_id, childWt.worktree_id);
   assert.equal(childJoin.result.member.worktree_path, childWt.path);
 
-  // Secretary enrolls a native Chat pane as reviewer
-  const chatJoin = fx.runCli(
+  // ADR 0009: Enrolling a native Chat pane located on the Git Home Workspace as reviewer under "new" mode is blocked!
+  const homeChatRevFail = fx.runCli(
     ["member", "join", "--workspace", fx.wsDir, "--address", "orca_session_id:sess_chat_rev", "--role", "reviewer", "--candidate", "claude", "--json"],
+    fx.envSec,
+    { expectFail: true }
+  );
+  assert.equal(homeChatRevFail.error.code, "ERR_HOME_WORKSPACE_ROLE_FORBIDDEN");
+
+  // A native Chat pane opened INSIDE childWt joins cleanly as reviewer (even auto-inheriting task_id="t02"!)
+  const stWithChildChat = fx.readState();
+  stWithChildChat.agents.push({
+    kind: "chat",
+    agent: "claude",
+    model: "claude-sonnet-4-6",
+    orcaSessionId: "sess_child_chat_rev",
+    worktreeId: childWt.worktree_id,
+    worktreePath: childWt.path,
+    executionHostId: "host_local",
+    sleeping: false
+  });
+  fx.writeState(stWithChildChat);
+
+  const chatJoin = fx.runCli(
+    ["member", "join", "--workspace", fx.wsDir, "--address", "orca_session_id:sess_child_chat_rev", "--role", "reviewer", "--candidate", "claude", "--json"],
     fx.envSec
   );
   assert.equal(chatJoin.ok, true);
   assert.equal(chatJoin.result.member.surface, "chat");
-  assert.equal(chatJoin.result.member.address, "orca_session_id:sess_chat_rev");
+  assert.equal(chatJoin.result.member.address, "orca_session_id:sess_child_chat_rev");
   assert.equal(chatJoin.result.member.candidate_id, "claude");
+  assert.equal(chatJoin.result.member.worktree_id, childWt.worktree_id);
+  assert.equal(chatJoin.result.seat.task_id, "t02");
 
   // Plain shell & Hermes chat are rejected
   const shellFail = fx.runCli(
@@ -739,16 +761,12 @@ test("enrolling another already-opened terminal (including inside managed worktr
   );
   assert.equal(hermesFail.error.code, "ERR_HERMES_CHAT_UNSUPPORTED");
 
-  // PM dispatches claim to joined child-worktree backend -> scoped to childWt!
+  // PM dispatches work to joined child-worktree backend -> scoped to childWt!
   const disp = fx.runCli(
     ["dispatch", "--workspace", fx.wsDir, "--to", childJoin.result.member.member_id, "--task", "t02", "--path", "src/api.ts", "--body", "Work in wt", "--json"],
     fx.envUserPm
   );
   assert.equal(disp.ok, true);
-  const claims = fx.runCli(["claim", "list", "--workspace", fx.wsDir, "--json"]);
-  assert.equal(claims.result.claims[disp.result.packet_id].worktree_id, childWt.worktree_id);
-
-  // Release claim, then verify worktree close is still blocked by active joined member in childWt
   const childEnv = {
     ORCA_TERMINAL_HANDLE: "term_child_manual",
     ORCA_PANE_KEY: "tab_cm:leaf_cm",
@@ -760,15 +778,19 @@ test("enrolling another already-opened terminal (including inside managed worktr
     `schema: orca-team/packet/v1\nkind: receipt\npacket_id: pkt_cm_r1\nin_reply_to_packet: ${disp.result.packet_id}\nphase: completed\nwrites_stopped: true\n\nDone.`
   );
   const rep = fx.runCli(["mail", "reply", "--workspace", childWt.path, "--msg-id", disp.result.messageId, "--packet-file", rcptFile, "--json"], childEnv);
-  fx.runCli(["claim", "release", "--workspace", fx.wsDir, "--packet-id", disp.result.packet_id, "--reason", "completed", "--evidence-msg-id", rep.result.messageId, "--json"], fx.envUserPm);
 
   const wtBlocked = fx.runCli(["worktree", "close", "--workspace", fx.wsDir, "--task", "t02", "--json"], fx.envSec, { expectFail: true });
   assert.equal(wtBlocked.error.code, "ERR_WORKTREE_HAS_ACTIVE_MEMBERS");
 
-  // Child joined backend runs member leave from inside childWt -> resolves home team via federation & detaches cleanly!
+  // Child joined backend & child chat reviewer detach from childWt cleanly!
   const childLeft = fx.runCli(["member", "leave", "--workspace", childWt.path, "--json"], childEnv);
   assert.equal(childLeft.ok, true);
   assert.equal(childLeft.result.window_still_open, true);
+  const childRevLeft = fx.runCli(
+    ["member", "leave", "--workspace", childWt.path, "--json"],
+    { ORCA_AGENT_SESSION_ID: "sess_child_chat_rev" }
+  );
+  assert.equal(childRevLeft.ok, true);
 
   // Now worktree close succeeds!
   const wtClosed = fx.runCli(["worktree", "close", "--workspace", fx.wsDir, "--task", "t02", "--json"], fx.envSec);
@@ -796,10 +818,17 @@ test("guardrails: dual-identity prevention, single-PM lock, PM group co-PM, reti
   );
   assert.equal(unknownRoleFail.error.code, "ERR_UNKNOWN_ROLE");
 
-  // 3. Joining PM with --worktree-mode new without --base-branch fails
-  const missingBase = fx.runCli(
-    ["member", "join", "--workspace", fx.wsDir, "--role", "pm", "--task", "t01", "--worktree-mode", "new", "--json"],
-    fx.envUserPm,
+  // 3. Joining PM with --worktree-mode new without --base-branch defaults to Home Workspace current branch ("dev") when known,
+  // and fails with ERR_BASE_BRANCH_REQUIRED when Home Workspace is on detached HEAD (no branch)!
+  const detachedFx = setupFixture({ pack: "mattpocock", allowMultiPm: false });
+  t.after(() => fs.rmSync(detachedFx.tmpRoot, { recursive: true, force: true }));
+  runGit(detachedFx.wsDir, ["checkout", "--detach", "HEAD"]);
+  const detSt = detachedFx.readState();
+  detSt.worktrees[0].branch = "HEAD";
+  detachedFx.writeState(detSt);
+  const missingBase = detachedFx.runCli(
+    ["member", "join", "--workspace", detachedFx.wsDir, "--role", "pm", "--task", "t01", "--worktree-mode", "new", "--json"],
+    detachedFx.envUserPm,
     { expectFail: true }
   );
   assert.equal(missingBase.error.code, "ERR_BASE_BRANCH_REQUIRED");
@@ -847,13 +876,6 @@ test("guardrails: dual-identity prevention, single-PM lock, PM group co-PM, reti
   );
   assert.equal(coPmJoin.ok, true);
   assert.equal(coPmJoin.result.seat.seat_role_tier, "co");
-
-  const coClaimFail = fx.runCli(
-    ["claim", "acquire", "--workspace", fx.wsDir, "--packet-id", "pkt_co_1", "--to", "term_user_pm", "--task", "t01", "--path", "src/api.ts", "--json"],
-    fx.envUser2,
-    { expectFail: true }
-  );
-  assert.equal(coClaimFail.error.code, "ERR_CO_PM_READONLY");
 
   // 10. Confirm kickoff with --worktree-choice new --base-branch dev -> opening backend for t01 lazily creates a new worktree!
   const plan = fx.runCli(["roster", "kickoff-plan", "--workspace", fx.wsDir, "--json"]);
@@ -978,7 +1000,7 @@ test("member close and full 5-step handoff on user-opened joined terminal perfor
   assert.equal(closeNoStop.error.code, "ERR_JOINED_MEMBER_LOGICAL_RETIRE_REQUIRED");
   assert.equal(fx.readState().closedTerminals.length, 0);
 
-  // 2. Dispatch active write claim to joined backend, then perform full 5-step handoff to gen-2 managed successor!
+  // 2. Dispatch a task to joined backend, then perform full 5-step handoff to gen-2 managed successor!
   const disp = fx.runCli(
     ["dispatch", "--workspace", fx.wsDir, "--to", beMember.member_id, "--task", "t01", "--path", "src/api.ts", "--body", "Build feature", "--json"],
     fx.envUserPm
@@ -1084,43 +1106,9 @@ test("member close and full 5-step handoff on user-opened joined terminal perfor
     fx.envSec
   );
   assert.equal(completed.ok, true);
-  assert.equal(completed.result.transferred_claims.length, 1);
-  const newPacketId = completed.result.transferred_claims[0].new_claim.packet_id;
-
-  // Gen-2 successor passes claim check; old retired user-opened pane is rejected!
-  const gen2Check = fx.runCli(
-    ["claim", "check", "--workspace", fx.wsDir, "--packet-id", newPacketId, "--path", "src/api.ts", "--json"],
-    { ORCA_TERMINAL_HANDLE: newMember.address, ORCA_PANE_KEY: newMember.pane_key, ORCA_AGENT_SESSION_ID: newMember.orca_session_id }
-  );
-  assert.equal(gen2Check.ok, true);
-  assert.equal(gen2Check.result.allowed, true);
-
-  const oldCheckFail = fx.runCli(
-    ["claim", "check", "--workspace", fx.wsDir, "--packet-id", disp.result.packet_id, "--path", "src/api.ts", "--json"],
-    fx.envUser2,
-    { expectFail: true }
-  );
-  assert.equal(oldCheckFail.error.code, "ERR_CLAIM_NOT_ACTIVE");
-
-  // 3. Secretary logically retires joined PM (after releasing gen-2 claim) via member close --stop-msg-id -> window preserved!
-  const rcpt2 = path.join(fx.tmpRoot, "gen2-rcpt.txt");
-  const st3 = fx.readState();
-  const doneMsgId = "msg_gen2_done";
-  st3.messages.push({
-    id: doneMsgId,
-    from_handle: newMember.mail_sender_address,
-    to_handle: "orca_session_id:sess_upm_1",
-    type: "status",
-    subject: "done",
-    body: `schema: orca-team/packet/v1\nkind: receipt\npacket_id: pkt_g2_done\nin_reply_to_packet: ${newPacketId}\nphase: completed\nwrites_stopped: true\n\nDone.`
-  });
-  fx.writeState(st3);
-  fs.writeFileSync(rcpt2, "ok");
-
-  fx.runCli(
-    ["claim", "release", "--workspace", fx.wsDir, "--packet-id", newPacketId, "--reason", "completed", "--evidence-msg-id", doneMsgId, "--json"],
-    fx.envUserPm
-  );
+  assert.equal(completed.result.new_member.status, "active");
+  assert.deepEqual(completed.result.handoff.source_packet_ids, [disp.result.packet_id]);
+  assert.equal(completed.result.transferred_claims, undefined);
 
   const pmStopMsgId = "msg_pm_stop_1";
   const st4 = fx.readState();

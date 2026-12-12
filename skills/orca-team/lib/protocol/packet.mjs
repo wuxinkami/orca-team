@@ -15,7 +15,7 @@ export const VALID_PACKET_KINDS = new Set([
 export const VALID_SKILL_MODES = new Set(["inherit", "append", "replace", "clear"]);
 export const VALID_PHASES = new Set(["accepted", "blocked", "completed"]);
 
-const LIST_KEYS = new Set(["active_skills", "write_scope"]);
+const LIST_KEYS = new Set(["active_skills"]);
 const INT_KEYS = new Set(["to_gen"]);
 const BOOL_KEYS = new Set(["require_ack"]);
 
@@ -39,8 +39,6 @@ const HEADER_ORDER = [
   "orchestration_sha256",
   "active_skills_mode",
   "active_skills",
-  "write_claim_id",
-  "write_scope",
   "require_ack",
   "in_reply_to_packet",
   "handoff_id",
@@ -90,19 +88,6 @@ export function formatPacket(fields = {}) {
   if (fields.phase && !VALID_PHASES.has(fields.phase)) {
     throw new OrcaTeamError("ERR_INVALID_PHASE", `Invalid phase "${fields.phase}".`);
   }
-  if (kind === "skill_check" && (fields.write_claim_id || (Array.isArray(fields.write_scope) && fields.write_scope.length > 0))) {
-    throw new OrcaTeamError(
-      "ERR_SKILL_CHECK_NO_WRITE",
-      "skill_check packet must never carry write_claim_id or write_scope (enabling a skill does not grant write permission)."
-    );
-  }
-  if (kind === "handoff" && (fields.write_claim_id || (Array.isArray(fields.write_scope) && fields.write_scope.length > 0))) {
-    throw new OrcaTeamError(
-      "ERR_HANDOFF_PACKET_NO_WRITE",
-      "handoff control packet must never carry write_claim_id or write_scope."
-    );
-  }
-
   const headerObj = { schema: PACKET_SCHEMA, ...fields };
   const body = typeof fields.body === "string" ? fields.body : "";
   delete headerObj.body;
@@ -210,12 +195,5 @@ export function parsePacket(text) {
   if (header.phase && !VALID_PHASES.has(header.phase)) {
     throw new OrcaTeamError("ERR_INVALID_PHASE", `Invalid phase "${header.phase}".`);
   }
-  if (header.kind === "skill_check" && (header.write_claim_id || (header.write_scope && header.write_scope.length > 0))) {
-    throw new OrcaTeamError("ERR_SKILL_CHECK_NO_WRITE", "skill_check packet cannot carry write_claim_id or write_scope.");
-  }
-  if (header.kind === "handoff" && (header.write_claim_id || (header.write_scope && header.write_scope.length > 0))) {
-    throw new OrcaTeamError("ERR_HANDOFF_PACKET_NO_WRITE", "handoff control packet cannot carry write_claim_id or write_scope.");
-  }
-
   return { header, body };
 }

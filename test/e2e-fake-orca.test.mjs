@@ -485,7 +485,7 @@ test("a round records its members and surfaces in the temporary home without cha
   assert.equal(fs.readFileSync(file, "utf8"), routing);
 });
 
-test("a PM dispatches a writer, the successor verifies native handoff mail, and the PM releases the completed claim", t => {
+test("a PM dispatches a writer, the successor verifies native handoff mail, and the successor finishes the task", t => {
   const { root, homeDir, wsDir, secEnv, binPath, statePath, logPath } = createFixture(t);
   const wsRoutingPath = path.join(wsDir, ".agents", "orca-team", "orchestrations", "default", "routing.json");
   const wsRouting = JSON.parse(fs.readFileSync(wsRoutingPath, "utf8"));
@@ -514,13 +514,6 @@ test("a PM dispatches a writer, the successor verifies native handoff mail, and 
   const pm = runCli(["member", "spawn", "--workspace", wsDir, "--role", "pm", "--task", "task_demo"], secEnv).result.member;
   const pmEnv = memberEnv(secEnv, pm);
 
-  // 4. Acquire write claim for seat A on demo-a.txt, build immutable packet with skill `tdd`, send mail with simulated recipient_delivery_held!
-  const originalClaim = runCli([
-    "claim", "acquire", "--workspace", wsDir,
-    "--packet-id", "pkt_demo_1", "--to", spawnA.result.member.member_id, "--task", "task_demo", "--path", "demo-a.txt"
-  ], pmEnv);
-
-  assert.equal(originalClaim.result.issued_by_member_id, pm.member_id);
   const bodyFile = path.join(root, "body1.txt");
   const pktFile = path.join(root, "pkt1.txt");
   fs.writeFileSync(bodyFile, "Write demo-a.txt line 1.");
@@ -541,7 +534,6 @@ test("a PM dispatches a writer, the successor verifies native handoff mail, and 
     "--to-member", spawnA.result.member.member_id, "--to-gen", "1",
     "--to-address", spawnA.result.member.address,
     "--active-skills-mode", "append", "--skill", "tdd",
-    "--write-claim-id", "pkt_demo_1", "--write-scope", "demo-a.txt",
     "--body-file", bodyFile, "--out", pktFile
   ], pmEnv);
   const sealedOrchSha1 = built1.result.orchestration.sha256;
@@ -576,7 +568,7 @@ test("a PM dispatches a writer, the successor verifies native handoff mail, and 
   assert.equal(mailDup.result.reused_existing, true);
   assert.equal(mailDup.result.messageId, dispMsgId);
 
-  // 5. Seat A runs `orchestration check`, passes `claim check` (STRICTLY READ-ONLY — must NOT touch roster.json!), writes line 1 to demo-a.txt
+  // Seat A receives the task and edits the file immediately.
   const envA = {
     HOME: homeDir,
     ORCA_CLI_COMMAND: binPath,
@@ -587,11 +579,6 @@ test("a PM dispatches a writer, the successor verifies native handoff mail, and 
   assert.equal(aCheck.result.messages.length, 1);
   assert.equal(aCheck.result.messages[0].id, dispMsgId);
 
-  const rosterFilePath = path.join(homeDir, ".agents", "orca-team", "runtime", bindRes.result.workspace_key, "roster.json");
-  const rosterBeforeACheck = fs.readFileSync(rosterFilePath, "utf8");
-  const checkA = runCli(["claim", "check", "--workspace", wsDir, "--packet-id", "pkt_demo_1", "--path", "demo-a.txt"], envA);
-  assert.equal(checkA.result.allowed, true);
-  assert.equal(fs.readFileSync(rosterFilePath, "utf8"), rosterBeforeACheck, "member claim check must NEVER write roster.json");
   fs.writeFileSync(path.join(wsDir, "demo-a.txt"), "line1-by-gen1\n", "utf8");
 
   // Seat B has 0 messages (anti-crosstalk verified!)
@@ -608,14 +595,6 @@ test("a PM dispatches a writer, the successor verifies native handoff mail, and 
   const hoPrep = runCli(["handoff", "prepare", "--workspace", wsDir, "--seat", spawnA.result.seat.seat_id, "--reason", "context_full"], secEnv);
   const hoId = hoPrep.result.handoff_id;
   assert.deepEqual(hoPrep.result.required_skills, ["tdd"]);
-
-  // Once handoff has frozen Seat A, Seat A's `claim check` MUST FAIL!
-  assert.throws(() =>
-    execFileSync(process.execPath, [CLI_SCRIPT, "claim", "check", "--workspace", wsDir, "--packet-id", "pkt_demo_1", "--path", "demo-a.txt"], {
-      env: { ...childEnv, ...envA },
-      stdio: "pipe"
-    })
-  );
 
   // Normal dispatch packet to frozen pending_handoff A MUST still be rejected (ERR_RECIPIENT_NOT_ACTIVE)!
   const badDispPkt = path.join(root, "bad-disp-frozen.txt");
@@ -722,43 +701,36 @@ test("a PM dispatches a writer, the successor verifies native handoff mail, and 
   const vBodyFile = path.join(root, "verify2.md");
   fs.writeFileSync(
     vBodyFile,
-    `handoff_id: ${hoId}\nin_reply_to_packet: ${succ.result.verify_packet_id}\nphase: completed\nhandoff_verified: true\npending_item: 待写入 demo-a.txt 第二行 (line2-by-gen2)\nnext_step: 收到新写单后追加第二行并验证\nskills_verified: true\nskill_evidence: [{"skill":"tdd","source":"/skills/tdd/SKILL.md","rule":"write failing test before implementation"}]\n\n只读核对完毕，等待新写单。`
+    `handoff_id: ${hoId}\nin_reply_to_packet: ${succ.result.verify_packet_id}\nphase: completed\nhandoff_verified: true\npending_item: 待写入 demo-a.txt 第二行 (line2-by-gen2)\nnext_step: 交接完成后追加第二行并验证\nskills_verified: true\nskill_evidence: [{"skill":"tdd","source":"/skills/tdd/SKILL.md","rule":"write failing test before implementation"}]\n\n只读核对完毕，等待交接完成。`
   );
   const g2VerifyMsgId = nativeMail(binPath, envGen2, ["reply", "--id", verifyMail.id, "--body-file", vBodyFile]).messageId;
 
   // Secretary runs `handoff complete` WITHOUT manual reconcile -> inspects live gen=2 host instance,
-  // verifies same PTY/pane/workspace, pins `sess_gen2_first`, accepts `orca_session_id:sess_gen2_first` reply, and transfers write claim!
+  // Confirm the successor session and the original task identity.
   const doneHo = runCli([
     "handoff", "complete", "--workspace", wsDir,
-    "--handoff-id", hoId, "--verify-msg-id", g2VerifyMsgId, "--new-packet-id", "pkt_demo_2"
+    "--handoff-id", hoId, "--verify-msg-id", g2VerifyMsgId
   ], secEnv);
   assert.equal(doneHo.result.new_member.orca_session_id, "sess_gen2_first");
-  assert.equal(doneHo.result.transferred_claims.length, 1);
-  const [transfer] = doneHo.result.transferred_claims;
-  assert.equal(transfer.old_packet_id, "pkt_demo_1");
-  assert.equal(transfer.new_claim.packet_id, "pkt_demo_2");
-  assert.equal(transfer.new_claim.issued_by_member_id, pm.member_id);
-  assert.equal(transfer.new_claim.recipient_orca_session_id, "sess_gen2_first");
+  assert.deepEqual(doneHo.result.handoff.source_packet_ids, ["pkt_demo_1"]);
 
   // A pack switch does not change the frozen orchestration of an existing assignment.
   runCli(["setup", "init", "--scope", "workspace", "--workspace", wsDir, "--pack", "mattpocock", "--apply"], secEnv);
   const switched = runCli(["setup", "pack", "use", "mattpocock", "--workspace", wsDir], secEnv);
   assert.equal(switched.result.active_pack, "mattpocock");
 
-  // The original issuing PM dispatches the transferred claim to generation 2.
+  // The PM continues the same task after a pack switch.
   const body2File = path.join(root, "body2.txt");
   const pkt2File = path.join(root, "pkt2.txt");
   fs.writeFileSync(body2File, "Finish demo-a.txt by appending line2-by-gen2.");
-  // Omit --seat and --write-scope intentionally to verify packet build auto-fills them from active write claim pkt_demo_2!
   const built2 = runCli([
     "packet", "build", "--workspace", wsDir,
     "--kind", "dispatch", "--packet-id", "pkt_demo_2",
     "--to-member", succ.result.member.member_id,
-    "--write-claim-id", "pkt_demo_2",
+    "--continues-packet", "pkt_demo_1",
     "--body-file", body2File, "--out", pkt2File
   ], syncedPmEnv);
-  assert.match(built2.result.raw_packet, new RegExp(`seat_id: ${spawnA.result.seat.seat_id}`), "packet build must auto-fill seat_id from write claim");
-  assert.match(built2.result.raw_packet, /write_scope: \["demo-a\.txt"\]/, "packet build must auto-fill write_scope from write claim");
+  assert.match(built2.result.raw_packet, new RegExp(`seat_id: ${spawnA.result.seat.seat_id}`), "packet build must auto-fill seat_id from the target member");
   assert.equal(built2.result.orchestration.sha256, sealedOrchSha1, "continuation packet must keep sealed orchestration version");
   assert.deepEqual(built2.result.effective_skills, ["tdd"], "continuation packet must keep sealed required skills");
 
@@ -767,50 +739,21 @@ test("a PM dispatches a writer, the successor verifies native handoff mail, and 
 
   // Generation 2 receives the dispatch at its terminal handle and replies from its pinned session.
   //    calls default-caller `orchestration check --json` (NO --terminal flag, matching real v1.4.290 fence!),
-  //    receives dispatch addressed to its terminal handle, passes read-only `claim check`, appends line 2, and replies!
+  //    receives dispatch addressed to its terminal handle, appends line 2, and replies!
   const g2Check = JSON.parse(execFileSync(binPath, ["orchestration", "check", "--json"], { encoding: "utf8", env: { ...childEnv, ...envGen2 } }));
   assert.equal(g2Check.result.messages[0].id, disp2MsgId);
-
-  const checkGen2 = runCli(["claim", "check", "--workspace", wsDir, "--packet-id", "pkt_demo_2", "--path", "demo-a.txt"], envGen2);
-  assert.equal(checkGen2.result.allowed, true);
-  // Same PTY after `/clear` (different ORCA_AGENT_SESSION_ID) MUST fail `claim check`!
-  const fakeStClear = JSON.parse(fs.readFileSync(statePath, "utf8"));
-  fakeStClear.agents.push({
-    kind: "terminal",
-    agent: "codex",
-    worktreeId: fakeStClear.worktrees[0].worktreeId,
-    paneKey: succ.result.member.pane_key,
-    tabId: succ.result.member.tab_id,
-    leafId: succ.result.member.leaf_id,
-    orcaSessionId: "sess_gen2_cleared"
-  });
-  fs.writeFileSync(statePath, JSON.stringify(fakeStClear, null, 2));
-  assert.throws(() =>
-    execFileSync(process.execPath, [CLI_SCRIPT, "claim", "check", "--workspace", wsDir, "--packet-id", "pkt_demo_2", "--path", "demo-a.txt"], {
-      env: { ...childEnv, ...envGen2, ORCA_AGENT_SESSION_ID: "sess_gen2_cleared" },
-      stdio: "pipe"
-    })
-  );
-  // Restore agent list to pinned sess_gen2_first
-  fakeStClear.agents = fakeStClear.agents.filter((a) => a.orcaSessionId !== "sess_gen2_cleared");
-  fs.writeFileSync(statePath, JSON.stringify(fakeStClear, null, 2));
 
   fs.appendFileSync(path.join(wsDir, "demo-a.txt"), "line2-by-gen2\n", "utf8");
   assert.equal(fs.readFileSync(path.join(wsDir, "demo-a.txt"), "utf8"), "line1-by-gen1\nline2-by-gen2\n");
 
-  // Negative check: a `phase: blocked` reply CANNOT release `pkt_demo_2`!
+  // A blocked reply can precede the final completion.
   const blockedPkt = path.join(root, "blocked2.txt");
   fs.writeFileSync(
     blockedPkt,
     `schema: orca-team/packet/v1\nkind: receipt\npacket_id: pkt_blk_2\nworkspace_key: ${bindRes.result.workspace_key}\nfrom_address: orca_session_id:sess_gen2_first\nin_reply_to_packet: pkt_demo_2\nphase: blocked\n\n缺技能，无法完成。`
   );
   const blkReply = runCli(["mail", "reply", "--workspace", wsDir, "--msg-id", disp2MsgId, "--packet-file", blockedPkt], envGen2);
-  assert.throws(() =>
-    execFileSync(process.execPath, [CLI_SCRIPT, "claim", "release", "--workspace", wsDir, "--packet-id", "pkt_demo_2", "--reason", "completed", "--evidence-msg-id", blkReply.result.messageId], {
-      env: { ...childEnv, ...syncedPmEnv },
-      stdio: "pipe"
-    })
-  );
+  assert.ok(blkReply.result.messageId);
 
   // Foreign mailbox message (`msg_foreign_other_ws`) MUST NEVER be adopted by stage-early-receipt!
   assert.throws(() =>
@@ -870,9 +813,7 @@ test("a PM dispatches a writer, the successor verifies native handoff mail, and 
   );
 
   const doneReply = runCli(["mail", "reply", "--workspace", wsDir, "--msg-id", disp2MsgId, "--packet-file", donePkt, "--retry-request", retryReplyUuid], envGen2);
-  const relRes = runCli(["claim", "release", "--workspace", wsDir, "--packet-id", "pkt_demo_2", "--reason", "completed", "--evidence-msg-id", doneReply.result.messageId], syncedPmEnv);
-  assert.equal(relRes.result.status, "released");
-  assert.equal(relRes.result.release_evidence.released_by, pm.member_id);
+  assert.ok(doneReply.result.messageId);
 
   // 9. Worktree create requires exact bound approval matching repo, name, branch, base, AND parent mode!
   assert.throws(() =>
@@ -956,7 +897,7 @@ test("secretary open launches a standby grill and forwards the user's original t
   assert.equal(messages[0].to, item.member.address);
   assert.ok(messages[0].body.startsWith(ENVELOPE_BANNER));
   assert.equal(extractInnerBody(messages[0].body), original);
-  assert.equal(runCli(["status", "--workspace", wsDir], secEnv).result.active_claims.length, 0);
+  assert.equal(runCli(["status", "--workspace", wsDir], secEnv).result.active_claims, undefined);
 });
 
 test("roster finds the same merger seat by both names after a pack switch without rebinding", t => {
@@ -1017,7 +958,7 @@ test("ordinary and sealed mail resolve a third pack's alias, and exact addresses
   assert.throws(() => send("scribe"), err => JSON.parse(err.stderr).error.code === "ERR_CONFIG_INVALID_JSON");
 });
 
-test("mattpocock CLI moves from lead-grill design work to single-PM implementation and verified release", t => {
+test("mattpocock CLI moves from lead-grill design work to single-PM implementation and completion", t => {
   const { root, wsDir, secEnv, binPath, logPath } = createFixture(t);
   const run = (args, env = secEnv) => runCli([...args, "--workspace", wsDir, "--json"], env).result;
   const rejects = (args, env, code) => expectCliError([...args, "--workspace", wsDir, "--json"], env, code);
@@ -1034,9 +975,7 @@ test("mattpocock CLI moves from lead-grill design work to single-PM implementati
   assert.deepEqual(opened.map(item => item.seat.seat_role_tier), ["member", "lead"]);
   const [writer, lead] = opened.map(item => item.member);
   const leadEnv = memberEnv(secEnv, lead);
-  const design = ["dispatch", "--task", task, "--to", writer.member_id, "--scope-kind", "design_artifacts", "--body", "记录验收条件。"];
-  rejects([...design, "--packet-id", "pkt_outside", "--path", "skills/app.mjs"], leadEnv, "ERR_DESIGN_SCOPE_VIOLATION");
-  rejects([...design, "--packet-id", "pkt_nonlead", "--path", "docs/spec.md"], memberEnv(secEnv, writer), "ERR_DESIGN_SCOPE_VIOLATION");
+  const design = ["dispatch", "--task", task, "--to", writer.member_id, "--body", "记录验收条件。"];
 
   function receiveAndComplete(dispatch, member, manager, file, content) {
     const env = memberEnv(secEnv, member);
@@ -1046,10 +985,8 @@ test("mattpocock CLI moves from lead-grill design work to single-PM implementati
     assert.equal(mail[0].from, manager.address);
     assert.equal(mail[0].to, member.address);
     const { header } = parsePacket(mail[0].body);
-    assert.equal(header.write_claim_id, dispatch.packet_id);
-    assert.deepEqual(header.write_scope, [file]);
-    const check = run(["claim", "check", "--packet-id", dispatch.packet_id, "--path", file], env);
-    assert.equal(check.allowed, true);
+    assert.equal(header.packet_id, dispatch.packet_id);
+    assert.equal(header.write_claim_id, undefined);
     const target = path.join(wsDir, file);
     fs.mkdirSync(path.dirname(target), { recursive: true });
     fs.writeFileSync(target, content);
@@ -1060,28 +997,22 @@ test("mattpocock CLI moves from lead-grill design work to single-PM implementati
       "phase: completed", "writes_stopped: true", "", "文件已写完。"
     ].join("\n"));
     const reply = run(["mail", "reply", "--msg-id", mail[0].id, "--packet-file", receiptFile], env);
-    return { replyId: reply.messageId, claim: check.claim };
+    assert.ok(reply.messageId);
   }
 
   const designPacket = run([...design, "--packet-id", "pkt_design", "--path", "docs/spec.md"], leadEnv);
-  const designDone = receiveAndComplete(designPacket, writer, lead, "docs/spec.md", "确认订单后发送通知。\n");
-  assert.equal(designDone.claim.claim_scope_kind, "design_artifacts");
-  assert.equal(designDone.claim.issued_by_seat_id, lead.seat_id);
-  const designRelease = run(["claim", "release", "--packet-id", designPacket.packet_id, "--reason", "completed", "--evidence-msg-id", designDone.replyId], leadEnv);
-  assert.equal(designRelease.release_evidence.released_by, lead.member_id);
+  receiveAndComplete(designPacket, writer, lead, "docs/spec.md", "确认订单后发送通知。\n");
 
-  // Alias "searcher" opens canonical "research" role in mattpocock, and lead grill can issue research/ design claims.
+  // The searcher alias resolves to the research role.
   const researcherOpen = run(["secretary", "open", "--role", "searcher", "--task", task]);
   assert.equal(researcherOpen.opened.length, 1);
   assert.equal(researcherOpen.opened[0].seat.role, "research");
   const researcher = researcherOpen.opened[0].member;
   const researchPacket = run([
-    "dispatch", "--task", task, "--to", researcher.member_id, "--scope-kind", "design_artifacts",
+    "dispatch", "--task", task, "--to", researcher.member_id,
     "--packet-id", "pkt_research", "--path", "research/api-notes.md", "--body", "核查外部通知接口官方文档并沉淀笔记。"
   ], leadEnv);
-  const researchDone = receiveAndComplete(researchPacket, researcher, lead, "research/api-notes.md", "# API 调研结论\n");
-  assert.equal(researchDone.claim.claim_scope_kind, "design_artifacts");
-  run(["claim", "release", "--packet-id", researchPacket.packet_id, "--reason", "completed", "--evidence-msg-id", researchDone.replyId], leadEnv);
+  receiveAndComplete(researchPacket, researcher, lead, "research/api-notes.md", "# API 调研结论\n");
 
   const pmOpen = ["secretary", "open", "--role", "pm", "--task", task];
   // Entering implementation phase in mattpocock must require explicit implementation confirmation!
@@ -1096,21 +1027,12 @@ test("mattpocock CLI moves from lead-grill design work to single-PM implementati
   const pmEnv = memberEnv(secEnv, pm);
   const delivery = run(["dispatch", "--packet-id", "pkt_implementation", "--task", task, "--to", developer.member_id,
     "--path", "src/notify.mjs", "--body", "实现通知功能。"], pmEnv);
-  const active = run(["status"]);
-  assert.deepEqual(active.active_claims.map(claim => [claim.packet_id, claim.issued_by_seat_id]), [[delivery.packet_id, pm.seat_id]]);
-  const implementation = receiveAndComplete(delivery, developer, pm, "src/notify.mjs", "export const notify = true;\n");
-  assert.equal(implementation.claim.claim_scope_kind, "implementation");
+  receiveAndComplete(delivery, developer, pm, "src/notify.mjs", "export const notify = true;\n");
   run(["round", "start", "--pack=default"]);
-  const record = run(["claim", "record-receipt", "--packet-id", delivery.packet_id, "--evidence-msg-id", implementation.replyId], pmEnv);
-  assert.deepEqual(JSON.parse(fs.readFileSync(record.receipt_path, "utf8")), record.receipt);
-  assert.equal(record.receipt.from_member_id, developer.member_id);
-  assert.equal(record.receipt.writes_stopped, true);
-  const closed = run(["claim", "release", "--packet-id", delivery.packet_id, "--reason", "completed"], pmEnv);
-  assert.equal(closed.release_evidence.evidence_msg_id, implementation.replyId);
   const status = run(["status"]);
   assert.equal(status.active_pack, "default");
   assert.equal(status.seats.filter(seat => seat.role === "pm").length, 1);
-  assert.deepEqual(status.active_claims, []);
+  assert.equal(status.active_claims, undefined);
   assert.deepEqual(status.pending_operations, []);
   assert.deepEqual(status.handoffs, []);
   assert.equal(fs.readFileSync(path.join(wsDir, "src/notify.mjs"), "utf8"), "export const notify = true;\n");

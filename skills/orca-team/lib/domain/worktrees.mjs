@@ -7,10 +7,9 @@ import { acquireWorkspaceLock, atomicWriteJson, readJsonIfExists } from "../core
 import { safeRealpath, validateSafeId } from "../core/paths.mjs";
 import { isValidBranchName } from "../packs/manifest.mjs";
 import { deriveWorkspaceKey, fetchAllWorktreePsRows } from "../orca/workspace.mjs";
-import { getClaimsPath, readWriteClaims } from "../runtime/claim-store.mjs";
 import { assertRuntimeConsistent } from "../runtime/intents.mjs";
 import { assertControlCaller, getRosterPath, readRoster } from "../runtime/roster-store.mjs";
-import { saveRosterWithSessionLogs, withSessionLogWarning } from "./rounds.mjs";
+import { buildColdStartRoster, saveRosterWithSessionLogs, withSessionLogWarning } from "./rounds.mjs";
 
 export function getWorktreeLinksPath(homeDir = os.homedir()) {
   return path.join(homeDir, ".agents", "orca-team", "runtime", "worktree-links.json");
@@ -109,6 +108,36 @@ export function summarizeTaskTitle(text, fallback = null) {
   return line.length > 64 ? `${line.slice(0, 61)}...` : line;
 }
 
+export function resolveHomeCurrentBranch(workspace) {
+  const fromWs = typeof workspace?.branch === "string" && workspace.branch.trim()
+    ? workspace.branch.trim().replace(/^refs\/heads\//, "")
+    : null;
+  if (fromWs && fromWs !== "HEAD" && isValidBranchName(fromWs)) {
+    return fromWs;
+  }
+  if (workspace?.workspaceType === "worktree" && workspace?.workspaceRoot && fs.existsSync(workspace.workspaceRoot)) {
+    const res = runGitChecked(workspace.workspaceRoot, ["symbolic-ref", "--quiet", "--short", "HEAD"]);
+    if (res.ok && res.stdout && res.stdout !== "HEAD" && isValidBranchName(res.stdout)) {
+      return res.stdout;
+    }
+  }
+  return null;
+}
+
+export function resolveManagedWorktree(roster, selector, { activeOnly = false } = {}) {
+  if (!selector || typeof selector !== "string") return null;
+  const needle = selector.trim();
+  if (!needle) return null;
+  const all = Object.values(roster?.managed_worktrees || {}).filter((wt) => wt && (!activeOnly || wt.status === "active"));
+  if (roster?.managed_worktrees?.[needle] && (!activeOnly || roster.managed_worktrees[needle].status === "active")) {
+    return roster.managed_worktrees[needle];
+  }
+  const byExactId = all.find((w) => w.worktree_id === needle || w.address_worktree === needle || `id:${w.worktree_id}` === needle);
+  if (byExactId) return byExactId;
+  const activeFirst = [...all].sort((a, b) => Number(b.status === "active") - Number(a.status === "active"));
+  return activeFirst.find((w) => w.name === needle || w.branch === needle || `refs/heads/${w.branch}` === needle) || null;
+}
+
 export function getActiveManagedWorktrees(roster) {
   return Object.values(roster?.managed_worktrees || {}).filter((wt) => wt && wt.status === "active");
 }
@@ -185,6 +214,17 @@ export function upsertTaskPolicyInRoster(roster, {
     updated_at: new Date().toISOString()
   };
   roster.tasks[taskId] = next;
+  if (pmSeatId) {
+    for (const wt of Object.values(roster.managed_worktrees || {})) {
+      if (wt && wt.task_id === taskId && wt.status === "active" && !wt.pm_seat_id) {
+        wt.pm_seat_id = pmSeatId;
+      }
+    }
+    const pmSeat = roster.seats?.[pmSeatId];
+    if (pmSeat && !pmSeat.task_worktree_id && next.managed_worktree_id && roster.managed_worktrees?.[next.managed_worktree_id]?.status === "active") {
+      pmSeat.task_worktree_id = next.managed_worktree_id;
+    }
+  }
   return next;
 }
 
@@ -229,14 +269,16 @@ export async function ensureTaskWorktree({
   orcaClient,
   homeWorkspace,
   caller,
-  taskId,
+  pack = null,
+  taskId = null,
+  targetWorktree = null,
   baseBranch = null,
   branch = null,
   name = null,
   forceNew = false,
   lockOptions = {}
 } = {}) {
-  validateSafeId(taskId, "task_id");
+  if (taskId) validateSafeId(taskId, "task_id");
   if (!homeWorkspace || homeWorkspace.workspaceType !== "worktree" || !homeWorkspace.repoId) {
     throw new OrcaTeamError(
       "ERR_WORKTREE_UNSUPPORTED",
@@ -248,29 +290,69 @@ export async function ensureTaskWorktree({
   let effectiveBase = baseBranch ? String(baseBranch).trim() : null;
   let existingActive = null;
   let existingCountForTask = 0;
+  let existingBranches = new Set();
   let pmSeatId = null;
+  let resolvedTaskId = taskId || null;
   {
     const lock = acquireWorkspaceLock(runtimeDir, lockOptions);
     try {
       assertRuntimeConsistent(runtimeDir);
-      const roster = readRoster(runtimeDir);
+      let roster = readRoster(runtimeDir);
       if (!roster) {
-        throw new OrcaTeamError("ERR_ROSTER_NOT_INITIALIZED", "Workspace roster is not initialized.");
+        if (!pack) {
+          throw new OrcaTeamError("ERR_ROSTER_NOT_INITIALIZED", "Workspace roster is not initialized.");
+        }
+        roster = buildColdStartRoster({ workspace: homeWorkspace, caller, pack, packId: pack.pack_id });
+        saveRosterWithSessionLogs({ runtimeDir, roster, homeDir });
       }
       assertControlCaller(roster, caller, { allowSoftOpen: true, action: "open" });
-      const taskRec = roster.tasks?.[taskId] || null;
-      if (!effectiveBase && taskRec?.base_branch) effectiveBase = taskRec.base_branch;
-      pmSeatId = taskRec?.pm_seat_id || Object.values(roster.seats || {}).find(
-        (s) => s.task_id === taskId && s.seat_role_tier === "primary"
-      )?.seat_id || null;
-      const allForTask = Object.values(roster.managed_worktrees || {}).filter((wt) => wt.task_id === taskId);
-      existingCountForTask = allForTask.length;
-      if (!forceNew) {
-        const boundId = taskRec?.managed_worktree_id || null;
-        if (boundId && roster.managed_worktrees?.[boundId]?.status === "active") {
-          existingActive = roster.managed_worktrees[boundId];
-        } else {
-          existingActive = allForTask.find((wt) => wt.status === "active") || null;
+
+      if (targetWorktree) {
+        const matched = resolveManagedWorktree(roster, targetWorktree, { activeOnly: true });
+        if (!matched) {
+          throw new OrcaTeamError(
+            "ERR_WORKTREE_NOT_FOUND",
+            `No active managed worktree matches --target-worktree "${targetWorktree}".`,
+            { targetWorktree, taskId: resolvedTaskId }
+          );
+        }
+        if (resolvedTaskId && matched.task_id && matched.task_id !== resolvedTaskId) {
+          throw new OrcaTeamError(
+            "ERR_TASK_MISMATCH",
+            `Managed worktree "${matched.name}" (${matched.worktree_id}) belongs to task "${matched.task_id}", not "${resolvedTaskId}".`,
+            { targetWorktree, worktreeId: matched.worktree_id, worktreeTaskId: matched.task_id, taskId: resolvedTaskId }
+          );
+        }
+        existingActive = matched;
+        if (!resolvedTaskId) resolvedTaskId = matched.task_id || null;
+      } else {
+        if (!resolvedTaskId) {
+          throw new OrcaTeamError("ERR_MISSING_ARG", "Creating or resolving a managed worktree requires taskId or --target-worktree.");
+        }
+        const taskRec = roster.tasks?.[resolvedTaskId] || null;
+        if (!effectiveBase && taskRec?.base_branch) effectiveBase = taskRec.base_branch;
+        pmSeatId = taskRec?.pm_seat_id || Object.values(roster.seats || {}).find(
+          (s) => s.task_id === resolvedTaskId && s.seat_role_tier === "primary"
+        )?.seat_id || null;
+        const allWts = Object.values(roster.managed_worktrees || {});
+        for (const wt of allWts) {
+          if (wt?.branch) existingBranches.add(wt.branch);
+        }
+        const allForTask = allWts.filter((wt) => wt.task_id === resolvedTaskId);
+        existingCountForTask = allForTask.length;
+        if (!forceNew) {
+          const activeForTask = allForTask.filter((wt) => wt.status === "active");
+          if (activeForTask.length > 1) {
+            throw new OrcaTeamError(
+              "ERR_WORKTREE_AMBIGUOUS",
+              `Task "${resolvedTaskId}" has ${activeForTask.length} active managed worktrees (${activeForTask.map((w) => `${w.name}:${w.worktree_id}`).join(", ")}); pass --target-worktree <id|name> to reuse a specific worktree, or --new-worktree to create another.`,
+              {
+                taskId: resolvedTaskId,
+                worktrees: activeForTask.map((w) => ({ worktree_id: w.worktree_id, name: w.name, branch: w.branch, path: w.path }))
+              }
+            );
+          }
+          existingActive = activeForTask[0] || null;
         }
       }
     } finally {
@@ -281,16 +363,20 @@ export async function ensureTaskWorktree({
   if (existingActive) {
     return {
       created: false,
+      taskId: resolvedTaskId || existingActive.task_id || null,
       worktree: existingActive,
       targetWorkspace: managedWorktreeToWorkspaceObject(existingActive, homeWorkspace)
     };
   }
 
   if (!effectiveBase) {
+    effectiveBase = resolveHomeCurrentBranch(homeWorkspace);
+  }
+  if (!effectiveBase) {
     throw new OrcaTeamError(
       "ERR_BASE_BRANCH_REQUIRED",
-      `Creating a temporary task worktree for "${taskId}" requires --base-branch <ref> (e.g. dev).`,
-      { taskId }
+      `Creating a temporary task worktree for "${resolvedTaskId}" requires --base-branch <ref> (e.g. dev).`,
+      { taskId: resolvedTaskId }
     );
   }
   if (!isValidBranchName(effectiveBase)) {
@@ -298,8 +384,14 @@ export async function ensureTaskWorktree({
   }
 
   const suffix = existingCountForTask > 0 ? `-${existingCountForTask + 1}` : "";
-  const wtName = (name && String(name).trim()) || `${taskId}${suffix}`;
-  const wtBranch = (branch && String(branch).trim()) || `orca-team/${taskId}${suffix}`;
+  const wtName = (name && String(name).trim()) || `${resolvedTaskId}${suffix}`;
+  const customNamedBranch = name && isValidBranchName(`orca-team/${wtName}`) ? `orca-team/${wtName}` : null;
+  let wtBranch = (branch && String(branch).trim()) || customNamedBranch || `orca-team/${resolvedTaskId}${suffix}`;
+  if (!branch && existingBranches.has(wtBranch)) {
+    let n = 2;
+    while (existingBranches.has(`${wtBranch}-${n}`)) n++;
+    wtBranch = `${wtBranch}-${n}`;
+  }
   if (!isValidBranchName(wtBranch)) {
     throw new OrcaTeamError("ERR_INVALID_ARG", `Invalid branch name "${wtBranch}".`, { branch: wtBranch });
   }
@@ -371,7 +463,7 @@ export async function ensureTaskWorktree({
     base_branch: effectiveBase,
     repo_id: homeWorkspace.repoId,
     host_id: hostId,
-    task_id: taskId,
+    task_id: resolvedTaskId,
     pm_seat_id: pmSeatId,
     status: "active",
     created_at: new Date().toISOString(),
@@ -385,8 +477,8 @@ export async function ensureTaskWorktree({
     roster.managed_worktrees = roster.managed_worktrees || {};
     roster.managed_worktrees[wtId] = record;
     roster.tasks = roster.tasks || {};
-    const prevTask = roster.tasks[taskId] || {
-      task_id: taskId,
+    const prevTask = roster.tasks[resolvedTaskId] || {
+      task_id: resolvedTaskId,
       title: null,
       pack_id: roster.active_pack || null,
       round_id: roster.active_round_id || null,
@@ -398,7 +490,7 @@ export async function ensureTaskWorktree({
       created_at: new Date().toISOString()
     };
     const wtIds = Array.from(new Set([...(prevTask.worktree_ids || []), wtId]));
-    roster.tasks[taskId] = {
+    roster.tasks[resolvedTaskId] = {
       ...prevTask,
       worktree_mode: "new",
       base_branch: effectiveBase,
@@ -407,7 +499,7 @@ export async function ensureTaskWorktree({
       updated_at: new Date().toISOString()
     };
     for (const s of Object.values(roster.seats || {})) {
-      if (s.task_id === taskId && s.seat_role_tier === "primary" && (!s.task_worktree_id || forceNew)) {
+      if (s.task_id === resolvedTaskId && s.seat_role_tier === "primary" && (!s.task_worktree_id || forceNew)) {
         s.task_worktree_id = wtId;
       }
     }
@@ -424,11 +516,12 @@ export async function ensureTaskWorktree({
     homeWorktreeId: homeWorkspace.worktreeId,
     homeWorktreeAddress: homeWorkspace.address?.worktree || null,
     homeWorkspaceRoot: homeWorkspace.workspaceRoot,
-    taskId
+    taskId: resolvedTaskId
   });
 
   return {
     created: true,
+    taskId: resolvedTaskId,
     worktree: record,
     targetWorkspace: managedWorktreeToWorkspaceObject(record, homeWorkspace)
   };
@@ -492,20 +585,14 @@ function verifyGitSafeToRemove({ wt, homeWorkspace }) {
 
 export function listManagedWorktrees({ runtimeDir } = {}) {
   const roster = readRoster(runtimeDir);
-  const claimsDoc = readWriteClaims(runtimeDir);
   const items = Object.values(roster?.managed_worktrees || {}).map((wt) => {
     const activeMembers = Object.values(roster?.members || {})
       .filter((m) => m.status === "active" && m.worktree_id === wt.worktree_id)
       .map((m) => ({ member_id: m.member_id, role: m.role, seat_id: m.seat_id, address: m.address }));
-    const activeClaims = Object.values(claimsDoc.claims || {})
-      .filter((c) => (c.status === "active" || c.status === "handoff_locked") && c.worktree_id === wt.worktree_id)
-      .map((c) => ({ packet_id: c.packet_id, paths: c.paths, recipient_member_id: c.recipient_member_id }));
     return {
       ...wt,
       active_member_count: activeMembers.length,
-      active_members: activeMembers,
-      active_claim_count: activeClaims.length,
-      active_claims: activeClaims
+      active_members: activeMembers
     };
   });
   return {
@@ -545,7 +632,7 @@ export async function closeManagedWorktree({
       assertControlCaller(roster, caller, { action: "roster_manage" });
       const all = Object.values(roster.managed_worktrees || {});
       if (worktreeId) {
-        targetWt = roster.managed_worktrees?.[worktreeId] || all.find((w) => w.address_worktree === worktreeId || w.name === worktreeId) || null;
+        targetWt = resolveManagedWorktree(roster, worktreeId, { activeOnly: false });
       } else {
         const matches = all.filter((w) => w.task_id === taskId && w.status === "active");
         if (matches.length > 1) {
@@ -587,20 +674,7 @@ export async function closeManagedWorktree({
         );
       }
 
-      // Gate 2: Zero active or handoff-locked write claims in this worktree
-      const claimsDoc = readWriteClaims(runtimeDir);
-      const blockingClaims = Object.values(claimsDoc.claims || {}).filter(
-        (c) => (c.status === "active" || c.status === "handoff_locked") && c.worktree_id === targetWt.worktree_id
-      );
-      if (blockingClaims.length > 0) {
-        throw new OrcaTeamError(
-          "ERR_WORKTREE_HAS_ACTIVE_CLAIMS",
-          `Cannot close managed worktree "${targetWt.worktree_id}": release all open write claims first (${blockingClaims.map((c) => c.packet_id).join(", ")}).`,
-          { worktreeId: targetWt.worktree_id, claimIds: blockingClaims.map((c) => c.packet_id) }
-        );
-      }
-
-      // Gate 3: Clean working tree + branch merged into base_branch (unless --discard-unmerged)
+      // Gate 2: Clean working tree + branch merged into base_branch (unless --discard-unmerged)
       if (!discardUnmerged) {
         gitCheck = verifyGitSafeToRemove({ wt: targetWt, homeWorkspace });
       } else {

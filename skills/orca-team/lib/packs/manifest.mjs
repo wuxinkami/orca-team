@@ -5,19 +5,14 @@ const requiredTopKeys = [
 ];
 const optionalTopKeys = [
   "allow_multi_pm", "single_pm_scope", "user_entry_roles", "default_active_roles",
-  "role_aliases", "claim_policy", "action_skills", "phases", "worker_roles",
+  "role_aliases", "claim_policy", "pm_role", "design_lead_role", "action_skills", "phases", "worker_roles",
   "require_kickoff_confirmation", "task_worktree"
 ];
 const actionSkillKeys = ["recommended_skills", "required_skills", "verify_mode"];
 const phaseKeys = ["roles", "requires_phase_confirmation"];
 const VALID_VERIFY_MODES = new Set(["none", "report", "if_installed", "required"]);
-const VALID_WRITE_CLAIM_MODES = new Set(["none", "design_artifacts", "all"]);
 const VALID_WORKTREE_PLACEMENTS = new Set(["home", "task"]);
 const VALID_TASK_WORKTREE_MODES = new Set(["ask", "off", "auto"]);
-const policyKeys = [
-  "design_phase_issuer_role", "design_phase_requires_lead", "design_artifact_allowlist",
-  "dev_phase_issuer_role", "allow_pm_delegation"
-];
 const requiredRoleKeys = ["file", "title"];
 const optionalRoleKeys = [
   "headed_only", "multi_candidate_lead_mode", "user_facing",
@@ -99,12 +94,6 @@ function nameList(value, field, validate) {
   check(new Set(value).size === value.length && value.every(validate), field, "invalid or duplicate entry");
 }
 
-function artifactPath(value) {
-  if (typeof value !== "string" || !/^[a-zA-Z0-9_./-]+$/.test(value)) return false;
-  const segments = value.replace(/\/$/, "").split("/");
-  return segments.every(segment => segment !== "" && segment !== "." && segment !== "..");
-}
-
 function isSkillName(value) {
   return typeof value === "string" && /^[a-zA-Z0-9][a-zA-Z0-9._-]{0,127}$/.test(value) && !value.includes("..");
 }
@@ -141,14 +130,12 @@ export function validatePackManifest(manifest, expectedId = manifest?.pack_id) {
     if (role.user_facing !== undefined) bool(role.user_facing, `${field}.user_facing`);
     if (role.summary !== undefined) textField(role.summary, `${field}.summary`);
     if (role.primary_deputy_mode !== undefined) bool(role.primary_deputy_mode, `${field}.primary_deputy_mode`);
-    if (role.write_claim_mode !== undefined) {
-      check(VALID_WRITE_CLAIM_MODES.has(role.write_claim_mode), `${field}.write_claim_mode`, "expected none, design_artifacts, or all");
-    }
     if (role.worktree_placement !== undefined) {
       check(VALID_WORKTREE_PLACEMENTS.has(role.worktree_placement), `${field}.worktree_placement`, "expected home or task");
     }
+    const { write_claim_mode, ...roleSettings } = role;
     normalizedRoles[name] = {
-      ...role,
+      ...roleSettings,
       headed_only: true,
       multi_candidate_lead_mode: Boolean(role.multi_candidate_lead_mode),
       user_facing: Boolean(role.user_facing),
@@ -183,54 +170,28 @@ export function validatePackManifest(manifest, expectedId = manifest?.pack_id) {
     }
   }
 
-  let normalizedPolicy = {
-    design_phase_issuer_role: null,
-    design_phase_requires_lead: true,
-    design_artifact_allowlist: [],
-    dev_phase_issuer_role: null,
-    allow_pm_delegation: false
+  // Older packs used the same roles for scheduling and file permissions.
+  // Keep the role assignments for task grouping and worktree placement only.
+  const { claim_policy: legacy, ...settings } = manifest;
+  const resolveRole = (key, previous, fallback) => {
+    if (Object.hasOwn(manifest, key)) {
+      check(manifest[key] === null || knownRole(manifest[key]), key, "unknown role");
+      return manifest[key];
+    }
+    if (previous !== undefined) return knownRole(previous) ? previous : null;
+    return knownRole(fallback) ? fallback : null;
   };
-  if (manifest.claim_policy !== undefined && manifest.claim_policy !== null) {
-    const policy = manifest.claim_policy;
-    record(policy, "claim_policy", [], policyKeys);
-    if (policy.design_phase_issuer_role !== undefined && policy.design_phase_issuer_role !== null) {
-      check(knownRole(policy.design_phase_issuer_role), "claim_policy.design_phase_issuer_role", "unknown role");
-    }
-    if (policy.dev_phase_issuer_role !== undefined && policy.dev_phase_issuer_role !== null) {
-      check(knownRole(policy.dev_phase_issuer_role), "claim_policy.dev_phase_issuer_role", "unknown role");
-    }
-    if (policy.design_phase_requires_lead !== undefined) {
-      bool(policy.design_phase_requires_lead, "claim_policy.design_phase_requires_lead");
-    }
-    if (policy.allow_pm_delegation !== undefined) {
-      bool(policy.allow_pm_delegation, "claim_policy.allow_pm_delegation");
-    }
-    if (policy.design_artifact_allowlist !== undefined) {
-      if (policy.design_phase_issuer_role) {
-        nameList(policy.design_artifact_allowlist, "claim_policy.design_artifact_allowlist", artifactPath);
-      } else {
-        optionalNameList(policy.design_artifact_allowlist, "claim_policy.design_artifact_allowlist", artifactPath);
-      }
-    } else if (policy.design_phase_issuer_role) {
-      throw invalidManifest("claim_policy.design_artifact_allowlist", "missing design artifact allowlist for design issuer");
-    }
-    normalizedPolicy = {
-      design_phase_issuer_role: policy.design_phase_issuer_role ?? null,
-      design_phase_requires_lead: policy.design_phase_requires_lead !== undefined ? policy.design_phase_requires_lead : true,
-      design_artifact_allowlist: Array.isArray(policy.design_artifact_allowlist) ? [...policy.design_artifact_allowlist] : [],
-      dev_phase_issuer_role: policy.dev_phase_issuer_role ?? null,
-      allow_pm_delegation: Boolean(policy.allow_pm_delegation)
-    };
-  }
+  const pmRole = resolveRole("pm_role", legacy?.dev_phase_issuer_role, "pm");
+  const designLead = resolveRole("design_lead_role", legacy?.design_phase_issuer_role, "grill");
 
   const allowMultiPm = manifest.allow_multi_pm !== undefined ? manifest.allow_multi_pm : false;
   if (manifest.allow_multi_pm !== undefined) bool(manifest.allow_multi_pm, "allow_multi_pm");
-  const expectedSingleScope = (!allowMultiPm && normalizedPolicy.dev_phase_issuer_role) ? "workspace" : null;
+  const expectedSingleScope = (!allowMultiPm && pmRole) ? "workspace" : null;
   if (manifest.single_pm_scope !== undefined) {
-    if (normalizedPolicy.dev_phase_issuer_role) {
+    if (pmRole) {
       check(manifest.single_pm_scope === expectedSingleScope, "single_pm_scope", "inconsistent PM scope");
     } else {
-      check(manifest.single_pm_scope === null, "single_pm_scope", "must be null when no dev_phase_issuer_role is declared");
+      check(manifest.single_pm_scope === null, "single_pm_scope", "must be null when no PM role is declared");
     }
   }
   const singlePmScope = manifest.single_pm_scope !== undefined ? manifest.single_pm_scope : expectedSingleScope;
@@ -277,13 +238,14 @@ export function validatePackManifest(manifest, expectedId = manifest?.pack_id) {
     : undefined;
 
   return {
-    ...manifest,
+    ...settings,
+    pm_role: pmRole,
+    design_lead_role: designLead,
     allow_multi_pm: allowMultiPm,
     single_pm_scope: singlePmScope,
     user_entry_roles: userEntryRoles,
     default_active_roles: defaultActiveRoles,
     role_aliases: roleAliases,
-    claim_policy: normalizedPolicy,
     require_kickoff_confirmation: requireKickoffConfirmation,
     ...(taskWorktree ? { task_worktree: taskWorktree } : {}),
     roles: normalizedRoles
@@ -307,8 +269,8 @@ export function getPackWorkerRoles(pack) {
   const excluded = new Set([
     "secretary",
     "translator",
-    pack?.manifest?.claim_policy?.dev_phase_issuer_role,
-    pack?.manifest?.claim_policy?.design_phase_issuer_role
+    pack?.manifest?.pm_role,
+    pack?.manifest?.design_lead_role
   ].filter(Boolean));
   return new Set(Object.keys(pack?.manifest?.roles || {}).filter((role) => !excluded.has(role)));
 }
@@ -325,23 +287,19 @@ export function getRolePhase(pack, roleName) {
 }
 
 /**
- * Determines whether a role runs in the Home Workspace ("home") or inside the task's
- * Managed Task Worktree ("task") when the task uses worktree_mode === "new" (ADR 0007).
- * Control, PM, translator, and design-phase roles default to "home"; code execution,
- * testing, review, and merge roles default to "task".
+ * Determines whether a role runs in the Home Workspace ("home") or inside a
+ * Managed Task Worktree ("task") when worktree isolation ("new") is active (ADR 0009).
+ * Only "secretary" and the PM role (e.g. "pm", primary + deputy) default
+ * to "home"; every other role (including grill, research, prototype, designer, translator,
+ * frontend, backend, blackbox, reviewer, merger) defaults to "task" unless a custom pack
+ * explicitly declares role.worktree_placement = "home".
  */
 export function getRoleWorktreePlacement(pack, roleName) {
   const explicit = pack?.roles?.[roleName]?.worktree_placement || pack?.manifest?.roles?.[roleName]?.worktree_placement;
   if (explicit === "home" || explicit === "task") return explicit;
   if (!roleName) return "home";
-  const devRole = pack?.manifest?.claim_policy?.dev_phase_issuer_role || null;
-  const designRole = pack?.manifest?.claim_policy?.design_phase_issuer_role || null;
-  if (roleName === "secretary" || roleName === "translator" || roleName === devRole || roleName === designRole) {
-    return "home";
-  }
-  const phase = getRolePhase(pack, roleName).phase;
-  if (phase === "design") return "home";
-  if (["grill", "research", "searcher", "prototype", "designer"].includes(roleName)) {
+  const devRole = pack?.manifest?.pm_role || null;
+  if (roleName === "secretary" || (devRole && roleName === devRole)) {
     return "home";
   }
   return "task";

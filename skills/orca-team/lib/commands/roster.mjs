@@ -5,6 +5,7 @@ import { OrcaTeamError } from "../errors.mjs";
 import { confirmKickoffSchedule, labelUnmanaged, listRoster, parseScheduleInput, readRoster, reconcileRoster, resetWorkspaceRoster } from "../roster.mjs";
 import { normalizeRoleKey } from "../config/routing.mjs";
 import { listRounds, resolveWorkspacePackId } from "../domain/rounds.mjs";
+import { resolveHomeCurrentBranch } from "../domain/worktrees.mjs";
 import { workspaceConfig } from "./round.mjs";
 import { buildKickoffPlan, setupSetRole } from "../setup.mjs";
 import { routingTarget, withRoutingLock } from "../setup/routing-file.mjs";
@@ -33,6 +34,7 @@ export async function rosterCommand({ sub, flags, multi = {}, homeDir, context }
       homeDir,
       workspaceRoot,
       workspaceType: ctx?.workspace?.workspaceType || null,
+      workspaceBranch: resolveHomeCurrentBranch(ctx?.workspace),
       orcaClient,
       liveRoster,
       storedRoster,

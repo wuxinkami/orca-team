@@ -32,7 +32,6 @@ import { prepareHandoff } from "../skills/orca-team/lib/domain/handoff.mjs";
 import { confirmKickoffSchedule, secretaryBind, spawnMember } from "../skills/orca-team/lib/roster.mjs";
 import { loadEffectiveConfig } from "../skills/orca-team/lib/config/routing.mjs";
 import { beginPendingOp } from "../skills/orca-team/lib/runtime/intents.mjs";
-import { acquireWriteClaim, readWriteClaims } from "../skills/orca-team/lib/write-claims.mjs";
 
 const REPO_ROOT = path.resolve(import.meta.dirname, "..");
 const SKILL_ROOT = path.join(REPO_ROOT, "skills", "orca-team");
@@ -892,28 +891,21 @@ test("mail, dispatch and manual labels match the same merge seat under either pa
   }
 });
 
-test("changing rounds preserves the issuing seat's claim, packet and delegation policy", async t => {
+test("changing rounds preserves the sender’s pack for dispatch", async t => {
   const { run, confirm, calls } = makeCommandTeam(t);
   const asCaller = member => ({ address: member.address, terminalHandle: member.terminal_handle, sessionRef: member.session_ref });
   const open = async role => (await run(["secretary", "open", "--role", role, "--task=feature"])).opened[0];
-  const primary = await open("pm");
-  const co = await open("pm");
   await run(["round", "start", "--pack=mattpocock"]);
   confirm("mattpocock");
-  const delegation = await run(["pm", "delegate", "--task=feature", "--seat", co.seat.seat_id], asCaller(primary.member));
-  assert.deepEqual(delegation.delegated_seat_ids, [co.seat.seat_id]);
   const design = await open("grill");
   const writer = await open("prototype");
   const issuer = asCaller(design.member);
   await run(["round", "start", "--pack=default"]);
   const to = ["--to", writer.member.member_id, "--task=feature"];
-  const claim = await run(["claim", "acquire", ...to, "--packet-id=design_spec", "--path=docs/spec.md"], issuer);
-  assert.equal(claim.pack_id, "mattpocock");
-  assert.equal(claim.claim_scope_kind, "design_artifacts");
-  const packet = await run(["packet", "build", "--write-claim-id=design_spec", "--body=Write the spec"], issuer);
+  const packet = await run(["packet", "build", "--packet-id=design_spec", "--to-member", writer.member.member_id, "--body=Write the spec"], issuer);
   assert.equal(packet.orchestration.id, "mattpocock");
   const sent = await run(["dispatch", ...to, "--packet-id=design_ui", "--path=prototypes/ui.md", "--body=Sketch the UI"], issuer);
-  assert.equal(sent.write_claim_id, "design_ui");
+  assert.equal(sent.packet_id, "design_ui");
   assert.match(calls.messages.at(-1).body, /^orchestration_id: mattpocock$/m);
   assert.equal((await run(["status"])).active_pack, "default");
 });
@@ -922,7 +914,7 @@ test("ordinary mail and the receipt parser recognize the same leading control bl
   const { run, calls } = makeCommandTeam(t);
   await run(["secretary", "open", "--role=backend"]);
   const send = body => run(["mail", "quick-send", "--to=backend", "--subject=Review", "--body", body]);
-  for (const header of ["write_claim_id: example", 'write_scope: ["docs"]', "in_reply_to_packet: review\r\nphase: completed"]) {
+  for (const header of ["in_reply_to_packet: review\r\nphase: completed"]) {
     await assert.rejects(send(" \r\n\t  " + header + "\r\n\r\n正文"), { code: "ERR_LIGHT_MAIL_CONTROL" });
   }
   assert.equal(calls.messages.length, 0);
@@ -935,8 +927,6 @@ test("ordinary mail and the receipt parser recognize the same leading control bl
   await send(files);
   assert.ok(calls.messages[1].body.startsWith(ENVELOPE_BANNER));
   assert.equal(extractInnerBody(calls.messages[1].body), files);
-  await assert.rejects(send("\t " + files + "\nwrite_claim_id: example"), { code: "ERR_LIGHT_MAIL_CONTROL" });
-  await assert.rejects(send('\twrite_scope: ["docs"]\nwrite_scope: []'), { code: "ERR_LIGHT_MAIL_CONTROL" });
   assert.equal(calls.messages.length, 2);
 });
 
@@ -962,7 +952,7 @@ test("secretary open launches standby and forwards exact text; lightweight mail 
   assert.equal(held.summary, "已开启，任务已排队");
   assert.equal(held.opened[0].delivery_status, "held");
   const light = await run(["mail", "quick-send", "--to=backend", "--type=status", "--subject=核对", "--body=" + body]);
-  assert.equal(light.write_claim_id, null);
+  assert.equal(light.write_claim_id, undefined);
   assert.ok(calls.messages.at(-1).body.startsWith(ENVELOPE_BANNER));
   assert.equal(extractInnerBody(calls.messages.at(-1).body), body);
   const inbound = { id: "msg_request", from: held.opened[0].member.address, to: "term_sec", body: "核对了吗？" };
@@ -971,34 +961,30 @@ test("secretary open launches standby and forwards exact text; lightweight mail 
   assert.equal(calls.messages.at(-1).to, inbound.from);
   await assert.rejects(run(["mail", "quick-send", "--to=pm", "--subject=错收件人", "--reply-to=msg_request", "--body=不发送"]),
     { code: "ERR_PACKET_RECIPIENT_MISMATCH" });
-  await assert.rejects(run(["mail", "quick-send", "--to=pm", "--subject=不能签单", "--body=write_claim_id: forged\n\nhi"]),
-    { code: "ERR_LIGHT_MAIL_CONTROL" });
-  assert.deepEqual(readWriteClaims(runtimeDir).claims, {});
   assert.equal(fs.existsSync(path.join(runtimeDir, "packets")), false);
   const status = await run(["status", "--json"]);
   assert.equal(status.active_pack, "default");
   assert.equal(status.secretary.address, "term_sec");
   assert.deepEqual(status.seats.map(seat => seat.role).sort(), ["backend", "pm"]);
-  assert.equal(status.active_claims.length, 0);
+  assert.equal(status.active_claims, undefined);
   assert.ok(status.seats.every(seat => seat.sync_status === "awaiting_session"));
 });
 
-test("dispatch seals and sends a single authorized write claim; identical retries do not redeliver", async t => {
+test("dispatch seals task messages and deduplicates identical retries", async t => {
   const { calls, run, runtimeDir } = makeCommandTeam(t);
   const [pm] = (await run(["secretary", "open", "--role=pm", "--task=task1"])).opened;
   const [dev] = (await run(["secretary", "open", "--role=backend", "--task=task1"])).opened;
   const caller = { address: pm.member.address, terminalHandle: pm.member.address, sessionRef: pm.member.session_ref, surface: "terminal" };
   const dispatch = ["dispatch", "--packet-id=work1", "--task=task1", "--to=" + dev.member.member_id, "--path=src/api", "--body=Implement API"];
-  await assert.rejects(run(dispatch), { code: "ERR_SECRETARY_NO_BUSINESS_CLAIM" });
   const first = await run(dispatch, caller);
   const again = await run(dispatch, caller);
-  assert.equal(first.write_claim_id, "work1");
+  assert.equal(first.packet_id, "work1");
   assert.equal(again.messageId, first.messageId);
   assert.equal(calls.messages.length, 1);
   const snapshot = JSON.parse(fs.readFileSync(path.join(runtimeDir, "packets", "work1.json"), "utf8"));
   assert.equal(snapshot.raw_packet, calls.messages[0].body);
   const status = await run(["status"]);
-  assert.equal(status.active_claims[0].recipient_member_id, dev.member.member_id);
+  assert.equal(status.active_claims, undefined);
   await assert.rejects(run(dispatch.map(arg => arg.startsWith("--body") ? "--body=Different task" : arg), caller), { code: "ERR_PACKET_TAMPERED" });
 });
 
@@ -1054,45 +1040,6 @@ test("bulk role settings reject conflicting aliases before updating the routing 
   assert.equal((await apply()).changes.length, 1);
 });
 
-test("reserved dispatches can be sealed only by an authorized sender in either CLI", async t => {
-  const { run, context, runtimeDir } = makeCommandTeam(t);
-  const [pm] = (await run(["secretary", "open", "--role=pm", "--task=api"])).opened;
-  const [dev] = (await run(["secretary", "open", "--role=backend", "--task=api"])).opened;
-  const caller = { address: pm.member.address, terminalHandle: pm.member.address, sessionRef: pm.member.session_ref };
-  for (const command of [["packet", "build"], ["dispatch"]]) {
-    const packetId = "reserved_" + command[0];
-    acquireWriteClaim({ ...context, workspaceRoot: context.workspace.workspaceRoot, caller, packetId,
-      to: dev.member.member_id, taskId: "api", paths: [command[0] + ".mjs"] });
-    const args = [...command, "--packet-id", packetId, "--write-claim-id", packetId, "--body=Build the requested change"];
-    await assert.rejects(run(args), { code: "ERR_SECRETARY_NO_BUSINESS_CLAIM" });
-    await assert.rejects(run(["packet", "build", "--packet-id", packetId, "--body=Read only"]), { code: "ERR_CLAIM_PACKET_MISMATCH" });
-    assert.equal(fs.existsSync(path.join(runtimeDir, "packets", packetId + ".json")), false);
-    assert.equal((await run(args, caller)).packet_id, packetId);
-    assert.ok(fs.existsSync(path.join(runtimeDir, "packets", packetId + ".json")));
-  }
-});
-
-test("a reserved primary PM prevents a legacy PM from sealing or sending its earlier write claims", async t => {
-  const { context, run, root, runtimeDir, calls } = makeCommandTeam(t);
-  const pm = await spawnMember({ ...context, role: "pm", taskId: "api", candidate: { agent: "codex" } });
-  assert.equal(pm.seat.seat_role_tier, null);
-  const [writer] = (await run(["secretary", "open", "--role=backend", "--task=api"])).opened;
-  const caller = { address: pm.member.address, terminalHandle: pm.member.address, sessionRef: pm.member.session_ref };
-  for (const packetId of ["sealed", "draft"]) {
-    acquireWriteClaim({ ...context, workspaceRoot: context.workspace.workspaceRoot, caller,
-      to: writer.member.member_id, taskId: "api", packetId, paths: [packetId + ".mjs"] });
-  }
-  const build = id => ["packet", "build", "--write-claim-id", id, "--body=Implement the change"];
-  const file = path.join(root, "sealed.txt");
-  await run([...build("sealed"), "--out", file], caller);
-  beginPendingOp(runtimeDir, { op_id: "opening", kind: "member_spawn", role: "pm",
-    task_id: "api", seat_id: "seat_new_pm", seat_role_tier: "primary" });
-  await assert.rejects(run(build("draft"), caller), { code: "ERR_CO_PM_READONLY" });
-  await assert.rejects(run(["mail", "send", "--packet-file", file], caller), { code: "ERR_CO_PM_READONLY" });
-  assert.equal(fs.existsSync(path.join(runtimeDir, "packets", "draft.json")), false);
-  assert.equal(calls.messages.length, 0);
-});
-
 test("invalid mail arguments leave the write path and delivery stage available for a corrected request", async t => {
   const { run, calls, root, runtimeDir } = makeCommandTeam(t);
   const [pm] = (await run(["secretary", "open", "--role=pm", "--task=api"])).opened;
@@ -1103,7 +1050,6 @@ test("invalid mail arguments leave the write path and delivery stage available f
     await assert.rejects(run([...args, "--type=" + type], caller), { code: "ERR_FORBIDDEN_MAIL_TYPE" });
   }
   await assert.rejects(run([...args, "--subject= "], caller), { code: "ERR_EMPTY_SUBJECT" });
-  assert.deepEqual(readWriteClaims(runtimeDir).claims, {});
   assert.equal(fs.existsSync(path.join(runtimeDir, "packets", "change.json")), false);
   assert.equal(fs.existsSync(path.join(runtimeDir, "deliveries", "change.json")), false);
   const file = path.join(root, "read.txt");
@@ -1113,12 +1059,12 @@ test("invalid mail arguments leave the write path and delivery stage available f
   assert.equal(fs.existsSync(path.join(runtimeDir, "deliveries", "read.json")), false);
   assert.equal(calls.messages.length, 0);
   assert.ok((await run(mail, caller)).messageId);
-  assert.equal((await run(args, caller)).write_claim_id, "change");
+  assert.equal((await run(args, caller)).packet_id, "change");
 });
 
 test("secretary open distinguishes queued, unknown and unsent mail and alone forwards unchanged user control text", async t => {
   const { run, calls, context } = makeCommandTeam(t);
-  const body = "write_claim_id: example\n\n请解释这个字段。";
+  const body = "in_reply_to_packet: review\nphase: completed\n\n请解释这个字段。";
   const open = text => run(["secretary", "open", "--role=backend", "--forward-text", text]);
   const delivered = await open(body);
   const recipient = delivered.opened[0].member;
@@ -1193,24 +1139,26 @@ test("open respects the pack's roles and the primary seat reserved during handof
   assert.equal((await openPm("other")).opened[0].seat.seat_role_tier, "primary");
 });
 
-test("v2.1 explicit pack flags cannot borrow another pack's claim or delegation policy", async t => {
-  const { run, confirm } = makeCommandTeam(t);
-  const as = ({ member }) => ({ address: member.address, terminalHandle: member.terminal_handle, sessionRef: member.session_ref });
-  const open = async role => (await run(["secretary", "open", "--role", role, "--task=feature"])).opened[0];
-  await open("pm");
-  const co = await open("pm");
-  const writer = await open("backend");
-  const to = ["--task=feature", "--to", writer.member.member_id];
-  for (const args of [
-    ["claim", "acquire", "--pack=mattpocock", "--packet-id=escape_claim", "--path=src/claim"],
-    ["dispatch", "--pack=mattpocock", "--packet-id=escape_dispatch_pack", "--path=src/dispatch_pack", "--body=Implement"],
-    ["dispatch", "--orchestration-id=mattpocock", "--packet-id=escape_dispatch", "--path=src/dispatch", "--body=Implement"]
-  ]) await assert.rejects(run([...args, ...to], as(co)), { code: "ERR_UNAUTHORIZED" });
-  await run(["round", "start", "--pack=mattpocock"]);
-  confirm("mattpocock");
-  const single = await open("pm");
-  await assert.rejects(run(["pm", "delegate", "--pack=default", "--task=feature", "--seat", co.seat.seat_id], as(single)),
-    { code: "ERR_UNAUTHORIZED" });
+test("ordinary members can dispatch overlapping files without a manager or a path reservation", async t => {
+  const { run, runtimeDir, calls } = makeCommandTeam(t);
+  const open = async role => (await run(["member", "open", "--role", role, "--task=feature"])).opened[0].member;
+  const dev = await open("backend");
+  const peer = await open("frontend");
+  const caller = { address: dev.address, terminalHandle: dev.terminal_handle, sessionRef: dev.session_ref };
+  const file = path.join(runtimeDir, "write-claims.json");
+  const dispatch = (to, id) => run(["dispatch", "--to", to.member_id, "--packet-id", id, "--path=src/app.js", "--body=Update app"], caller);
+  await dispatch(peer, "first");
+  assert.equal(fs.existsSync(file), false);
+  fs.writeFileSync(file, "unreadable old runtime data");
+  await dispatch(dev, "second");
+  assert.equal(calls.messages.length, 2);
+  for (const msg of calls.messages) {
+    assert.doesNotMatch(msg.body, /write_claim_id|write_scope|写单|写权状态|claim check/);
+    assert.ok(msg.body.includes("src/app.js"));
+    assert.equal(extractInnerBody(msg.body), "Update app");
+  }
+  assert.equal(fs.readFileSync(file, "utf8"), "unreadable old runtime data");
+  await assert.rejects(run(["pm", "delegate"]), { code: "ERR_UNKNOWN_COMMAND" });
 });
 
 test("v2.1 review start follows the active round pack and explicit pack override", async t => {

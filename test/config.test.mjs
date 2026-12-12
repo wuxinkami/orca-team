@@ -12,7 +12,7 @@ import {
 } from "../skills/orca-team/lib/config.mjs";
 
 import { buildMinimalLaunchPrompt, discoverPackIds, listBuiltinPacks, listOtherPackExclusiveRoles, loadBuiltinPack, normalizePackRole, validatePackManifest } from "../skills/orca-team/lib/packs/registry.mjs";
-import { setupForm, setupInit, setupPackList, setupPackUse, setupSetRole } from "../skills/orca-team/lib/setup.mjs";
+import { buildKickoffPlan, setupForm, setupInit, setupPackList, setupPackUse, setupSetRole } from "../skills/orca-team/lib/setup.mjs";
 
 const skillRoot = path.resolve(import.meta.dirname, "../skills/orca-team");
 
@@ -212,12 +212,12 @@ test("the two pack manifests bind their own documents, role aliases and entry ro
   }
   const matt = loadBuiltinPack("mattpocock");
   assert.equal(matt.manifest.single_pm_scope, "workspace");
-  assert.equal(matt.manifest.claim_policy.design_phase_issuer_role, "grill");
+  assert.equal(matt.manifest.design_lead_role, "grill");
   assert.ok(matt.roles.research, "mattpocock canonical research role exists");
   assert.equal(matt.roles.searcher, undefined, "searcher is an alias, not a canonical role in mattpocock");
   assert.equal(matt.roles.implementer, undefined, "mattpocock keeps frontend/backend instead of adding implementer");
   assert.deepEqual(normalizePackRole(matt, "searcher"), { role: "research", via_alias: true, original: "searcher" });
-  assert.ok(matt.manifest.claim_policy.design_artifact_allowlist.includes("research/"));
+  assert.equal(matt.manifest.claim_policy, undefined);
   assert.ok(matt.manifest.phases.design.roles.includes("research"));
   assert.ok(!listOtherPackExclusiveRoles(matt).has("searcher"), "searcher alias must not be treated as another pack's exclusive role");
   assert.ok(listOtherPackExclusiveRoles(loadBuiltinPack("default")).has("research"));
@@ -225,7 +225,7 @@ test("the two pack manifests bind their own documents, role aliases and entry ro
     assert.match(fs.readFileSync(file, "utf8").split("\n").slice(0, 4).join("\n"), /全员有头规则优先于上游/);
   }
   const mattOrchDoc = fs.readFileSync(matt.orchestration_path, "utf8");
-  assert.match(mattOrchDoc, /implement-spec.*frontend.*backend|拆派给可见的 `frontend` 与 `backend`/);
+  assert.match(mattOrchDoc, /拆派给可见的 `frontend` 与 `backend`/);
   assert.match(fs.readFileSync(matt.roles.research.path, "utf8"), /不替其他角色做日常仓库代码搜索/);
   assert.match(fs.readFileSync(matt.roles.pm.path, "utf8"), /frontend.*backend/);
   const prompt = buildMinimalLaunchPrompt({ role: "pm", packId: "default", seatId: "s1", memberId: "m2", gen: 2, isHandoff: true });
@@ -235,14 +235,104 @@ test("the two pack manifests bind their own documents, role aliases and entry ro
   assert.ok(!prompt.includes("主 PM 可显式委托"));
 });
 
+test("templates point to live settings and the dispatch header without prescribing business skills", () => {
+  for (const { pack_id } of listBuiltinPacks()) {
+    const pack = loadBuiltinPack(pack_id);
+    const flow = fs.readFileSync(pack.orchestration_path, "utf8");
+    for (const reference of ["manifest.json", "routing.json", "本单激活技能"]) {
+      assert.ok(flow.includes(reference), `${pack.pack_id} missing ${reference}`);
+    }
+    assert.doesNotMatch(flow, /^\|.*阶段.*技能/m);
+  }
+
+  const matt = loadBuiltinPack("mattpocock");
+  const flow = fs.readFileSync(matt.orchestration_path, "utf8");
+  for (const field of ["phases", "action_skills", "default_skills"]) assert.ok(flow.includes(field));
+  const docs = [flow, matt.manifest.description];
+  for (const [id, role] of Object.entries(matt.roles)) {
+    docs.push(matt.manifest.roles[id].summary, fs.readFileSync(role.path, "utf8"));
+  }
+  for (const doc of docs) {
+    assert.doesNotMatch(doc, /(?:allow_multi_pm|default_active_roles|requires_phase_confirmation|default_skills)\s*[:=]/);
+    assert.doesNotMatch(doc, /\b(?:grilling|grill-with-docs|wayfinder|implement-spec|tdd|codebase-design|code-review|diagnosing-bugs)\b|(?:research|prototype|pr)`? 技能/);
+  }
+});
+
+test("setup and kickoff follow the configured role modes and skills without rewriting the workflow", async (t) => {
+  const { root, homeDir, wsDir } = makeTempDirs();
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  const options = { homeDir, workspaceRoot: wsDir, skillRoot, packId: "mattpocock" };
+  setupInit({ ...options, scope: "global", apply: true });
+  const dir = path.join(homeDir, ".agents", "orca-team", "orchestrations", options.packId);
+  const read = name => fs.readFileSync(path.join(dir, name), "utf8");
+  const flow = read("orchestration.md");
+  const manifest = JSON.parse(read("manifest.json"));
+  const routing = JSON.parse(read("routing.json"));
+  for (const role of ["grill", "pm", "reviewer"]) {
+    manifest.roles[role].primary_deputy_mode = false;
+    manifest.roles[role].multi_candidate_lead_mode = false;
+  }
+  routing.roles.pm.default_skills = ["custom-planning"];
+  fs.writeFileSync(path.join(dir, "manifest.json"), JSON.stringify(manifest));
+  fs.writeFileSync(path.join(dir, "routing.json"), JSON.stringify(routing));
+  const form = await setupForm(options);
+  const plan = await buildKickoffPlan(options);
+  for (const table of [form.markdown_form, plan.markdown_plan]) {
+    assert.doesNotMatch(table, /(?:pm|grill|reviewer)\([主副]\)/);
+    assert.match(table, /\| `pm` \|.*\| custom-planning \|/);
+  }
+  assert.equal(read("orchestration.md"), flow);
+});
+
+test("kickoff shows live seats without reviving offline members from the stored roster", async (t) => {
+  const { root, homeDir, wsDir } = makeTempDirs();
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  const options = { homeDir, workspaceRoot: wsDir, skillRoot, packId: "mattpocock" };
+  setupInit({ ...options, scope: "global", apply: true });
+  const plan = await buildKickoffPlan({
+    ...options,
+    storedRoster: { secretary: { address: "old-secretary" } },
+    liveRoster: {
+      secretary_status: "offline",
+      seats: [
+        { role: "grill", display_name: "old-seat", current_member: { status: "active", live_on_host: false } },
+        { role: "pm", display_name: "live-seat", current_member: { status: "active", live_on_host: true } }
+      ]
+    }
+  });
+  assert.match(plan.markdown_plan, /live-seat/);
+  assert.doesNotMatch(plan.markdown_plan, /old-seat/);
+  assert.match(plan.markdown_plan, /当值秘书.*离线/);
+  assert.equal(plan.secretary_status, "offline");
+});
+
+test("legacy file permissions are discarded while custom scheduling roles survive", () => {
+  const manifest = structuredClone(loadBuiltinPack("mattpocock").manifest);
+  delete manifest.pm_role;
+  delete manifest.design_lead_role;
+  manifest.roles.backend.write_claim_mode = "none";
+  manifest.claim_policy = {
+    dev_phase_issuer_role: "backend",
+    design_phase_issuer_role: "designer",
+    design_artifact_allowlist: ["docs/"],
+    allow_pm_delegation: false
+  };
+  const updated = validatePackManifest(manifest);
+  assert.equal(updated.pm_role, "backend");
+  assert.equal(updated.design_lead_role, "designer");
+  assert.equal(updated.claim_policy, undefined);
+  assert.equal(updated.roles.backend.write_claim_mode, undefined);
+  assert.deepEqual(validatePackManifest(updated), updated);
+});
+
 test("manifest schema rejects unknown or operational keys, missing fields and escaping paths", () => {
   const { manifest } = loadBuiltinPack("default");
   for (const mutate of [
-    m => { m.extra = true; }, m => { m.roles.pm.args = []; }, m => { m.claim_policy.env = {}; },
+    m => { m.extra = true; }, m => { m.roles.pm.args = []; }, m => { m.pm_role = "missing"; },
     m => { m.orchestration_file = "../other.md"; }, m => { m.roles.pm.file = "/host/pm.md"; },
     m => { m.roles.pm.headed_only = false; }, m => { delete m.roles.pm.title; },
     m => { m.role_aliases.shell = "pm"; }, m => { m.role_aliases.a = "absent"; },
-    m => { m.default_active_roles = ["absent"]; }, m => { m.claim_policy.design_artifact_allowlist = ["docs/../src/"]; }
+    m => { m.default_active_roles = ["absent"]; }, m => { m.design_lead_role = "absent"; }
   ]) {
     const invalid = structuredClone(manifest);
     mutate(invalid);

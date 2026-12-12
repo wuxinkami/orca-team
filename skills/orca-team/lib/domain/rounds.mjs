@@ -35,7 +35,7 @@ function addRound(roster, { packId, packSource, title, now }) {
 /**
  * Cold-start helper (call while holding workspace lock): creates a secretary-optional
  * roster when none exists yet, recording the verified caller without granting
- * destructive or write-claim privileges.
+ * destructive privileges.
  */
 export function buildColdStartRoster({ workspace, caller, pack = null, packId = null, packSource = "config", title = null, now = new Date().toISOString() }) {
   if (!workspace || !workspace.key || !workspace.address?.worktree) {

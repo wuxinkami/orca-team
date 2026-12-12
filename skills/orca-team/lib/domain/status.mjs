@@ -3,7 +3,6 @@ import path from "node:path";
 import { readJsonIfExists } from "../core/lock-store.mjs";
 import { sessionRefsMatch } from "../orca/identity.mjs";
 import { readPendingOps } from "../runtime/intents.mjs";
-import { readWriteClaims } from "../runtime/claim-store.mjs";
 import { readRoster } from "../runtime/roster-store.mjs";
 import { getPackKickoffConfirmation } from "./kickoff.mjs";
 import { listRoster } from "./roster.mjs";
@@ -73,8 +72,6 @@ export async function teamStatus({ workspace, runtimeDir, orcaClient, pack, acti
     secretary: live.secretary,
     seats: live.seats.map(seat => ({ ...seat, sync_status: syncState(seat.current_member, live.host_verified) })),
     unmanaged: live.unmanaged,
-    active_claims: Object.values(readWriteClaims(runtimeDir).claims).filter(claim =>
-      claim.status === "active" || claim.status === "handoff_locked"),
     pending_operations: Object.values(readPendingOps(runtimeDir).ops),
     handoffs: activeRecords(runtimeDir, "handoffs", ".state.json", record => record.stage !== "completed"),
     reviews: activeRecords(runtimeDir, "reviews", ".json", record => !record.summarized)

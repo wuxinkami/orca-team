@@ -33,7 +33,7 @@ export function deriveCanonicalPaneKey(row) {
 }
 
 /**
- * Checks whether a verified live caller matches a recorded member/secretary/claim identity,
+ * Checks whether a verified live caller matches a recorded member/secretary identity,
  * supporting both plain Terminal callers (`term_...`) and Terminals with host-verified injected
  * `ORCA_AGENT_SESSION_ID` (`mailAddress = orca_session_id:<id>`, `terminalHandle = term_...`).
  */
@@ -92,7 +92,7 @@ export function mailAddressMatchesRecord(mailAddr, record) {
 }
 
 /**
- * Unified canonical session instance reference shared across workspace, roster, write-claims, and handoff.
+ * Unified canonical session instance reference shared across workspace, roster, and handoff.
  */
 export function computeSessionRef({
   surface = "terminal",

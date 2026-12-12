@@ -1,34 +1,36 @@
-# 派工、技能与原信回执
+# 派工与回信
 
-下列命令中的 `team_cli` 是[命令脚本](../scripts/orca-team.mjs)的绝对路径。`workspace` 是项目根目录，`member` 是 `roster list` 中的成员 ID 或可投递地址。
-
-## 普通邮件与结构化派工
+从 `roster list` 取成员 ID 或地址作为 `member`。按岗位发送时使用生效策略的别名，可用 `--pack` 指定策略。
 
 ```bash
-node "$team_cli" mail quick-send --workspace "$workspace" --to "$member" \
-  --subject '验收数据' --type question --body '这次验收使用哪个数据集？' --json
 node "$team_cli" dispatch --workspace "$workspace" --to "$member" --task "$task" \
-  --packet-id "$packet_id" --path "$target" --body-file "$brief" --require-ack --json
+  --packet-id "$packet_id" --body-file "$brief" --json
+node "$team_cli" mail quick-send --workspace "$workspace" --to "$member" \
+  --subject '验收数据' --type question --body '使用哪个数据集？' --json
 ```
 
-`mail quick-send` 用于 `status` 或 `question`，不用控制头，不授写权。多行正文用 `--body-file`，原路回复用 `--reply-to "$msg_id"`。按岗位寻址时，`mail quick-send` 与 `mail send` 按生效包认别名，可用 `--pack <id>` 指定；直接用成员 ID 或地址不依赖路由。
-`dispatch` 有 `--path` 时登记并封存写单，多个路径重复传入；只读派工不传路径。分步执行用 `claim acquire`、`packet build`、`mail send`。两种方式都在实际投递前核对授权；执行者仍须[自行核权](write-claims-and-git.md)。
-`recipient_delivery_held` 表示宿主已收信但尚未唤醒成员。结果不明时保留原单和宿主给的重试号，不重签或重开窗口。
+- 派工用 `dispatch`，或分步用 `packet build` 和 `mail send`。`--path` 可重复，只提示相关文件。确需确认收件才加 `--require-ack`。
+- 普通提问用 `question`，按要求报进度用 `status`。多行用 `--body-file`，回复加 `--reply-to "$msg_id"`。
+- `recipient_delivery_held` 表示宿主已收信，成员尚未唤醒。结果不明时保留原单和重试号，勿重复派工或开窗。
 
-## 本单的技能
+## 技能
 
-| `--active-skills-mode` | 封存进本单的技能 |
+普通派工先用已确认的分工表，否则读 `routing.json` 的岗位默认技能。续派用 `--continues-packet`，未另指定技能或模式时沿用原单。动作技能见 `manifest.json` 的 `action_skills`，必需技能不可移除。
+
+| `--active-skills-mode` | 作用 |
 | --- | --- |
-| `inherit` | 沿用岗位默认列表。 |
-| `append` | 默认列表加上各个 `--skill`。 |
-| `replace` | 只用本单列出的技能。 |
-| `clear` | 本单不附加业务技能。 |
+| `inherit` | 沿用默认列表 |
+| `append` | 加入各个 `--skill` |
+| `replace` | 只用指定技能 |
+| `clear` | 清空可选技能 |
 
-接单人在自己的 CLI 核实技能。必需技能缺失、被禁用或依赖不可用，暂停相关工作，原路回 `phase: blocked` 并写明原因。`--kind skill_check` 为只读核对，回实际来源、相关规则及“已核对、未执行”。
+收件人按「本单激活技能」自行加载。必需技能不可用时暂停相关工作，回报阻塞原因。`--kind skill_check` 只核对来源和规则，注明“已核对、未执行”。
 
-## 从原信回执
+## 回执
 
-在自己的会话查收 Orca 邮件；未读为空可用 `orchestration check --all --full --json` 找已读原信。`--require-ack` 要先回 `phase: accepted`，完工后再回同一封信。回执编号须新建；`in_reply_to_packet` 填原派工单号，`--msg-id` 填原生消息 ID。
+从本人邮箱找原信，必要时用 `orca orchestration check --all --full --json` 查已读邮件。仅 `require_ack: true` 时先回 `accepted`。阻塞回 `blocked`，完工停写后回一次 `completed`。
+
+每封回执用新 `packet_id`，`in_reply_to_packet` 填原派工单号。空行后写结果和证据。
 
 ```text
 schema: orca-team/packet/v1
@@ -38,7 +40,11 @@ in_reply_to_packet: pkt_export
 phase: completed
 writes_stopped: true
 
-已停止写入。npm test 已通过。
+已停写，npm test 通过。
 ```
 
-运行 `node "$team_cli" mail reply --workspace "$workspace" --msg-id "$msg_id" --packet-file "$receipt_file" --json`。检查结果、测试输出或产物放在回执正文中。
+`msg_id` 填原信的消息 ID，`receipt_file` 指向回执文件。
+
+```bash
+node "$team_cli" mail reply --workspace "$workspace" --msg-id "$msg_id" --packet-file "$receipt_file" --json
+```

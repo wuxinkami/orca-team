@@ -209,19 +209,10 @@ export function buildStrategySpecFromDraftPack(packId, draftPack, { homeDir = os
   const routingRoles = {};
   const defaultActiveRoles = [];
   const userEntryRoles = [];
-  let designIssuer = null;
-  let devIssuer = null;
-
   for (const r of draftRoles) {
     const roleName = String(r.role || "").trim();
     if (!roleName) continue;
     const baseRole = basePack?.manifest?.roles?.[roleName] || null;
-    const writeMode = r.write_claim_mode ||
-      (basePack?.manifest?.claim_policy?.dev_phase_issuer_role === roleName ? "all" :
-        (basePack?.manifest?.claim_policy?.design_phase_issuer_role === roleName ? "design_artifacts" : "none"));
-    if (writeMode === "all" && !devIssuer) devIssuer = roleName;
-    if (writeMode === "design_artifacts" && !designIssuer) designIssuer = roleName;
-
     const primaryDeputy = Boolean(r.primary_deputy_mode ?? baseRole?.primary_deputy_mode);
     const userFacing = r.user_facing !== undefined ? Boolean(r.user_facing) : Boolean(baseRole?.user_facing ?? (roleName === "secretary" || primaryDeputy));
     manifestRoles[roleName] = {
@@ -230,7 +221,7 @@ export function buildStrategySpecFromDraftPack(packId, draftPack, { homeDir = os
       summary: String(r.summary || baseRole?.summary || r.title || roleName).trim(),
       headed_only: true,
       primary_deputy_mode: primaryDeputy,
-      multi_candidate_lead_mode: Boolean(r.multi_candidate_lead_mode ?? baseRole?.multi_candidate_lead_mode ?? (writeMode === "design_artifacts" && primaryDeputy)),
+      multi_candidate_lead_mode: Boolean(r.multi_candidate_lead_mode ?? baseRole?.multi_candidate_lead_mode ?? (roleName === "grill" && primaryDeputy)),
       user_facing: userFacing
     };
     if (r.default_active) defaultActiveRoles.push(roleName);
@@ -268,13 +259,8 @@ export function buildStrategySpecFromDraftPack(packId, draftPack, { homeDir = os
     };
   }
 
-  const basePolicy = basePack?.manifest?.claim_policy || {};
-  const designAllowlist = designIssuer
-    ? (Array.isArray(draftPack.design_artifact_allowlist) && draftPack.design_artifact_allowlist.length > 0
-        ? draftPack.design_artifact_allowlist
-        : (basePolicy.design_artifact_allowlist?.length ? basePolicy.design_artifact_allowlist : ["GLOSSARY.md", "docs/", "specs/", "tickets/", ".scratch/"]))
-    : [];
-
+  const pmRole = [basePack?.manifest?.pm_role, "pm"].find(role => role && Object.hasOwn(manifestRoles, role)) ?? null;
+  const designLead = [basePack?.manifest?.design_lead_role, "grill"].find(role => role && Object.hasOwn(manifestRoles, role)) ?? null;
   const allowMultiPm = draftPack.allow_multi_pm !== undefined
     ? Boolean(draftPack.allow_multi_pm)
     : Boolean(basePack?.manifest?.allow_multi_pm ?? false);
@@ -288,20 +274,15 @@ export function buildStrategySpecFromDraftPack(packId, draftPack, { homeDir = os
     require_kickoff_confirmation: draftPack.require_kickoff_confirmation !== undefined
       ? Boolean(draftPack.require_kickoff_confirmation)
       : (basePack?.manifest?.require_kickoff_confirmation !== undefined ? Boolean(basePack.manifest.require_kickoff_confirmation) : true),
-    allow_multi_pm: devIssuer ? allowMultiPm : false,
-    single_pm_scope: devIssuer && !allowMultiPm ? "workspace" : null,
+    allow_multi_pm: pmRole ? allowMultiPm : false,
+    single_pm_scope: pmRole && !allowMultiPm ? "workspace" : null,
     user_entry_roles: userEntryRoles.length > 0 ? userEntryRoles : [Object.keys(manifestRoles)[0]].filter(Boolean),
     default_active_roles: defaultActiveRoles,
     role_aliases: basePack?.manifest?.role_aliases ? Object.fromEntries(
       Object.entries(basePack.manifest.role_aliases).filter(([, target]) => Object.hasOwn(manifestRoles, target))
     ) : {},
-    claim_policy: {
-      design_phase_issuer_role: designIssuer,
-      design_phase_requires_lead: true,
-      design_artifact_allowlist: designAllowlist,
-      dev_phase_issuer_role: devIssuer,
-      allow_pm_delegation: Boolean(devIssuer && allowMultiPm)
-    },
+    pm_role: pmRole,
+    design_lead_role: designLead,
     ...(basePack?.manifest?.action_skills ? { action_skills: structuredClone(basePack.manifest.action_skills) } : {}),
     roles: manifestRoles
   };

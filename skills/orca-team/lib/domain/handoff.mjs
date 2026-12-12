@@ -22,13 +22,14 @@ import {
   assertOnDutySecretary,
   composeLaunchPrompt,
   getRosterPath,
+  findUnfinishedDispatchesForMember,
+  hasCompletedDispatch,
   hasInFlightMailForTarget,
   inspectTerminalInstance,
   readRoster,
   rowBelongsToWorkspace,
   verifyAndPinMemberLiveInstance
 } from "../roster.mjs";
-import { atomicTransferHandoffClaims, readWriteClaims } from "../write-claims.mjs";
 import {
   formatPacket,
   parsePacket
@@ -207,28 +208,14 @@ export function prepareHandoff({
 
     // Complete ALL pure read-only input validation (including --source-packet-id!) BEFORE calling beginPendingOp!
     // That way invalid arguments NEVER leave an orphaned pending op or freeze the workspace.
-    const claimsDoc = readWriteClaims(runtimeDir);
-    const activeClaimsForSeat = [];
     const activeSourcePacketIds = new Set();
     const requiredSkills = new Set();
     let inheritedOrchestration = null;
 
-    for (const claim of Object.values(claimsDoc.claims || {})) {
-      if (claim.seat_id === seatId && claim.status === "active" && claim.recipient_member_id === oldMember.member_id) {
-        activeClaimsForSeat.push(claim);
-        activeSourcePacketIds.add(claim.packet_id);
-        const snap = readImmutablePacketSnapshot(runtimeDir, claim.packet_id);
-        if (Array.isArray(snap?.effective_skills)) {
-          for (const sk of snap.effective_skills) requiredSkills.add(sk);
-        }
-        if (!inheritedOrchestration && snap?.orchestration) {
-          inheritedOrchestration = snap.orchestration;
-        }
-      }
-    }
-
     const excludedKinds = new Set(["skill_check", "handoff", "handoff_verify", "receipt"]);
-    for (const rawPid of sourcePacketIds || []) {
+    // Inherit delivered, unfinished work even when the caller omits --source-packet-id.
+    const unfinished = findUnfinishedDispatchesForMember(runtimeDir, oldMember);
+    for (const rawPid of [...(sourcePacketIds || []), ...unfinished]) {
       const pid = validateSafeId(rawPid, "source_packet_id");
       if (activeSourcePacketIds.has(pid)) continue;
       const snap = readImmutablePacketSnapshot(runtimeDir, pid);
@@ -270,13 +257,7 @@ export function prepareHandoff({
           `Source packet "${pid}" is an unsent draft and cannot be inherited into handoff.`
         );
       }
-      const alreadyCompleted = Boolean(
-        deliv.stages?.[`completed:member:${oldMember.member_id}:g${oldMember.gen}`]?.msg_id ||
-        deliv.stages?.[`completed:${oldMember.address}`]?.msg_id ||
-        (oldMember.mail_sender_address && deliv.stages?.[`completed:${oldMember.mail_sender_address}`]?.msg_id) ||
-        deliv.accepted_receipts?.completed
-      );
-      if (alreadyCompleted) {
+      if (hasCompletedDispatch(deliv, snap, oldMember)) {
         throw new OrcaTeamError(
           "ERR_SOURCE_PACKET_ALREADY_COMPLETED",
           `Source packet "${pid}" is already completed by "${oldMember.address}" and must not pollute handoff.`
@@ -300,7 +281,7 @@ export function prepareHandoff({
       };
     }
 
-    // All validation passed! Now enter the 3-table atomic commit window guarded by beginPendingOp.
+    // Record the pending operation before updating the roster and handoff state.
     const handoffId = `ho_${Date.now().toString(36)}_${crypto.randomBytes(3).toString("hex")}`;
     const opId = `op_ho_prep_${crypto.randomBytes(4).toString("hex")}`;
     const now = new Date().toISOString();
@@ -312,13 +293,6 @@ export function prepareHandoff({
       seat_id: seatId,
       tenure_id: sec.tenure_id
     });
-
-    const lockedClaimIds = [];
-    for (const claim of activeClaimsForSeat) {
-      claim.status = "handoff_locked";
-      claim.handoff_id = handoffId;
-      lockedClaimIds.push(claim.packet_id);
-    }
 
     seat.handoff_id = handoffId;
     oldMember.status = "pending_handoff";
@@ -353,7 +327,6 @@ export function prepareHandoff({
       old_session_ref: oldMember.session_ref || null,
       reason,
       stage: "freezing",
-      locked_claim_ids: lockedClaimIds,
       source_packet_ids: Array.from(activeSourcePacketIds),
       required_skills: Array.from(requiredSkills),
       inherited_orchestration: inheritedOrchestration,
@@ -373,7 +346,6 @@ export function prepareHandoff({
       updated_at: now
     };
 
-    atomicWriteJson(path.join(runtimeDir, "write-claims.json"), claimsDoc);
     const logRes = saveRosterWithSessionLogs({ runtimeDir, roster, homeDir, sessionDir, roundIds: [oldMember.round_id] }, () => {
       atomicWriteJson(getHandoffStatePath(runtimeDir, handoffId), handoffState);
       finishPendingOp(runtimeDir, opId);
@@ -905,7 +877,7 @@ export async function closeOldMember({
     if (!evidence.confirmed) {
       throw new OrcaTeamError(
         "ERR_HANDOFF_EXIT_UNCONFIRMED",
-        `Old member "${liveHo.old_address}" exit could not be positively confirmed (${evidence.reason}); blocking write-claim handoff.`,
+        `Old member "${liveHo.old_address}" exit could not be positively confirmed (${evidence.reason}); blocking handoff.`,
         withSessionLogWarning({ handoffId, evidence }, pinLog, closeLog)
       );
     }
@@ -945,7 +917,7 @@ function buildVerificationMail({ ho, roster, seat, member, handler = null, pack 
   });
   const skills = skillRes.effective_skills;
   const body = [
-    `请只读核对交接快照 ${ho.snapshot_path}。收到新的业务写单前不得修改项目。`,
+    `请只读核对交接快照 ${ho.snapshot_path}。交接完成后继续处理未完成的任务。`,
     "请经原生邮件回复本信，控制头须从第一行开始，并据实填写待办事项与下一步：",
     `handoff_id: ${ho.handoff_id}`,
     `in_reply_to_packet: ${ho.verify_packet_id}`,
@@ -1498,7 +1470,7 @@ function verifySuccessorMessage({ ho, newMember, verifyMsgId, verifiedVerifyMess
   if (fields.phase === "blocked" || fields.handoff_verified === "false" || fields.skills_verified === "false") {
     throw new OrcaTeamError(
       "ERR_HANDOFF_SUCCESSOR_BLOCKED",
-      `Successor reply "${verifyMsgId}" reports blocked status or unverified skill/handoff; keeping write claims frozen.`
+      `Successor reply "${verifyMsgId}" reports blocked status or unverified skill/handoff.`
     );
   }
   if (fields.phase !== "completed" || fields.handoff_verified !== "true") {
@@ -1511,7 +1483,7 @@ function verifySuccessorMessage({ ho, newMember, verifyMsgId, verifiedVerifyMess
   const pendingItem = (fields.pending_item || "").trim();
   const nextStep = (fields.next_step || "").trim();
   const placeholder = /^(none|n\/a|null|无|暂无|-)$/i;
-  if (pendingItem.length < 3 || ((ho.locked_claim_ids?.length || 0) > 0 && placeholder.test(pendingItem))) {
+  if (pendingItem.length < 3 || ((ho.source_packet_ids?.length || 0) > 0 && placeholder.test(pendingItem))) {
     throw new OrcaTeamError(
       "ERR_HANDOFF_VERIFY_INCOMPLETE",
       `Successor reply "${verifyMsgId}" must declare a concrete non-empty structured "pending_item" field.`
@@ -1563,7 +1535,6 @@ export function completeHandoff({
   verifiedVerifyMessage,
   liveSuccessorInstance = null,
   verifiedSummary = null,
-  newPacketIds = [],
   homeDir = null, sessionDir = null,
   lockOptions = {}
 } = {}) {
@@ -1605,7 +1576,7 @@ export function completeHandoff({
     }
 
     // UNCONDITIONALLY require verified live host confirmation that this exact successor (terminal OR chat) is still live!
-    // Never grant write claims based solely on an earlier verification email if the successor died, disappeared, or swapped sessions.
+    // Never activate a successor based solely on an earlier verification email if the successor died, disappeared, or swapped sessions.
     if (newMember.surface === "chat") {
       const bareSuccId = (newMember.orca_session_id || newMember.address || "").replace(/^orca_session_id:/, "");
       const instBareId = (liveSuccessorInstance?.orcaSessionId || "").replace(/^orca_session_id:/, "");
@@ -1626,7 +1597,7 @@ export function completeHandoff({
       if (!chatLive) {
         throw new OrcaTeamError(
           "ERR_HANDOFF_SUCCESSOR_NOT_LIVE",
-          `Cannot complete handoff "${handoffId}": successor chat session "${newMember.address}" is not confirmed live on the expected workspace/host; keeping write claims frozen.`,
+          `Cannot complete handoff "${handoffId}": successor chat session "${newMember.address}" is not confirmed live on the expected workspace/host.`,
           {
             handoffId,
             newMemberId: newMember.member_id,
@@ -1640,7 +1611,7 @@ export function completeHandoff({
       if (!liveSuccessorInstance || !isTerminalLive(liveSuccessorInstance)) {
         throw new OrcaTeamError(
           "ERR_HANDOFF_SUCCESSOR_NOT_LIVE",
-          `Cannot complete handoff "${handoffId}": successor terminal "${newMember.address}" is not confirmed live and connected on host; keeping write claims frozen.`,
+          `Cannot complete handoff "${handoffId}": successor terminal "${newMember.address}" is not confirmed live and connected on host.`,
           { handoffId, newMemberId: newMember.member_id, address: newMember.address }
         );
       }
@@ -1669,14 +1640,6 @@ export function completeHandoff({
       tenure_id: sec.tenure_id
     });
 
-    const transferred = atomicTransferHandoffClaims({
-      runtimeDir,
-      handoffId,
-      seatId: ho.seat_id,
-      newMember,
-      newPacketIds
-    });
-
     const now = new Date().toISOString();
     newMember.status = "active";
     roster.seats[ho.seat_id].current_member_id = newMember.member_id;
@@ -1691,11 +1654,6 @@ export function completeHandoff({
       };
     }
     ho.verified_summary = (verifiedSummary || verifiedVerifyMessage.body || "").trim();
-    ho.transferred_claims = transferred.map((t) => ({
-      old_packet_id: t.old_packet_id,
-      new_packet_id: t.new_claim.packet_id,
-      paths: t.new_claim.paths
-    }));
     ho.completed_at = now;
     ho.updated_at = now;
 
@@ -1706,9 +1664,7 @@ export function completeHandoff({
 
     return withSessionLogWarning({
       handoff: ho,
-      new_member: newMember,
-      transferred_claims: transferred,
-      requires_successor_write_dispatch: transferred.length > 0
+      new_member: newMember
     }, logRes);
   } finally {
     lock.release();

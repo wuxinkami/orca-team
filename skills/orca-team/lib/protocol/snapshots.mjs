@@ -43,7 +43,6 @@ export function saveImmutablePacketSnapshot(runtimeDir, record) {
     raw_packet: record.raw_packet,
     effective_skills: Array.isArray(record.effective_skills) ? [...record.effective_skills] : [],
     orchestration: orchestrationRef,
-    write_claim_id: record.write_claim_id || null,
     metadata: record.metadata || {},
     created_at: new Date().toISOString()
   };

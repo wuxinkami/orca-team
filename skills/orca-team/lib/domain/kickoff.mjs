@@ -11,6 +11,7 @@ import { getRolePhase, listOtherPackExclusiveRoles } from "../packs/registry.mjs
 import { isValidBranchName } from "../packs/manifest.mjs";
 import { assertControlCaller, readRoster } from "../runtime/roster-store.mjs";
 import { buildColdStartRoster, ensureActiveRoundInRoster, saveRosterWithSessionLogs, withSessionLogWarning } from "./rounds.mjs";
+import { resolveHomeCurrentBranch } from "./worktrees.mjs";
 
 function sha256Json(value) {
   return crypto.createHash("sha256").update(JSON.stringify(value), "utf8").digest("hex");
@@ -390,9 +391,11 @@ export function confirmKickoffSchedule({
           { packId: pack.pack_id, taskWorktreeMode: twPolicy.mode, defaultBaseBranch: twPolicy.base_branch || null }
         );
       }
+      const homeCurrentBranch = isGitWorktree ? resolveHomeCurrentBranch(workspace) : null;
       resolvedBaseBranch = explicitBase
         ?? (sameRoundAndPack ? (prev.base_branch || null) : null)
         ?? twPolicy.base_branch
+        ?? homeCurrentBranch
         ?? null;
       if (resolvedWorktreeChoice === "new" && !resolvedBaseBranch) {
         throw new OrcaTeamError(

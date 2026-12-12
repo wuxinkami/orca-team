@@ -16,7 +16,6 @@ import {
   listRounds,
   resolveWorkspacePackId,
   syncRosterSessionLog,
-  delegatePmTask,
   labelUnmanaged,
   reconcileRoster,
   syncMemberSessionFromHost
@@ -29,7 +28,8 @@ import {
   spawnSuccessor,
   completeHandoff
 } from "../skills/orca-team/lib/handoff.mjs";
-import { acquireWriteClaim, checkWritePermission, readWriteClaims, releaseWriteClaim } from "../skills/orca-team/lib/write-claims.mjs";
+import { assertSessionIdentity } from "../skills/orca-team/lib/domain/policy.mjs";
+import { recordPacketDelivery } from "../skills/orca-team/lib/protocol/delivery.mjs";
 import { allocateSessionLogPath, getSessionLogDir } from "../skills/orca-team/lib/runtime/session-log.mjs";
 import { teamStatus } from "../skills/orca-team/lib/domain/status.mjs";
 import {
@@ -387,21 +387,6 @@ test("reconcile restores a previously active terminal or chat, not a window miss
   }
 });
 
-test("grill design scopes use the resolved workspace path before the host opens a window", async t => {
-  const team = boundTeam(t, "mattpocock");
-  fs.mkdirSync(path.join(team.wsRoot, "docs"));
-  fs.symlinkSync("docs", path.join(team.wsRoot, "notes"));
-  fs.symlinkSync(team.root, path.join(team.wsRoot, "outside"));
-  for (const [input, code] of [["outside/file.md", "ERR_PATH_OUTSIDE_WORKSPACE"], [" ", "ERR_INVALID_PATH"]]) {
-    await assert.rejects(team.spawn("grill", { autoTier: true, designArtifactPaths: [input] }), { code });
-  }
-  assert.equal(team.state.launchCalls.length, 0);
-  assert.deepEqual(readPendingOps(team.runtimeDir).ops, {});
-  const opened = await team.spawn("grill", { autoTier: true, designArtifactPaths: ["notes/new", "./docs/new/"] });
-  assert.deepEqual(opened.seat.design_artifact_paths, ["docs/new"]);
-  assert.deepEqual((await listRoster(team)).seats[0].design_artifact_paths, ["docs/new"]);
-});
-
 test("role filters in either pack find historical merge and merger seats and manual labels", async t => {
   const team = boundTeam(t);
   const otherPack = loadBuiltinPack("mattpocock");
@@ -418,41 +403,19 @@ test("role filters in either pack find historical merge and merger seats and man
   }
 });
 
-test("reconcile pins the writer and its claims; either sync command repairs a previously pinned writer", async t => {
+test("reconcile and session sync preserve a member identity through handoff", async t => {
   const team = boundTeam(t);
-  const { member: pm } = await team.spawn("pm", { taskId: "task" });
   const { member, seat } = await team.spawn("backend", { taskId: "task" });
-  const claim = acquireWriteClaim({ runtimeDir: team.runtimeDir, workspaceRoot: team.wsRoot,
-    caller: { address: pm.address, sessionRef: pm.session_ref }, packetId: "pkt_before_session", to: member.member_id,
-    taskId: "task", paths: ["src/change"] });
   team.state.agents.push({ kind: "terminal", agent: member.agent, worktreeId: team.workspace.worktreeId,
     paneKey: member.pane_key, orcaSessionId: "first_report" });
   const writer = { address: member.address, terminalHandle: member.address, orcaSessionId: "first_report",
     sessionRef: member.session_ref + "|sess:first_report" };
-  const check = () => checkWritePermission({ runtimeDir: team.runtimeDir, workspaceRoot: team.wsRoot,
-    caller: writer, packetId: claim.packet_id, paths: claim.paths });
-  const liveClaim = () => readWriteClaims(team.runtimeDir).claims[claim.packet_id];
-  function restoreOldClaimIdentity() {
-    const doc = readWriteClaims(team.runtimeDir);
-    Object.assign(doc.claims[claim.packet_id], { recipient_orca_session_id: null,
-      recipient_session_ref: claim.recipient_session_ref, recipient_mail_sender: claim.recipient_mail_sender });
-    atomicWriteJson(path.join(team.runtimeDir, "write-claims.json"), doc);
-  }
-  assert.throws(check, { code: "ERR_SESSION_SYNC_REQUIRED" });
   await reconcileRoster(team);
-  assert.equal(check().allowed, true);
-  assert.equal(liveClaim().recipient_mail_sender, "orca_session_id:first_report");
-  restoreOldClaimIdentity();
-  assert.throws(check, { code: "ERR_SESSION_SYNC_REQUIRED" });
   const synced = await syncMemberSessionFromHost({ ...team, memberId: member.member_id });
   assert.equal(synced.pinned, false);
-  assert.equal(check().allowed, true);
   prepareHandoff({ ...team, seatId: seat.seat_id });
-  restoreOldClaimIdentity();
   await reconcileRoster(team);
-  assert.equal(liveClaim().status, "handoff_locked");
-  assert.equal(liveClaim().recipient_orca_session_id, "first_report");
-  assert.equal(liveClaim().recipient_session_ref, writer.sessionRef);
+  assert.equal(readRoster(team.runtimeDir).members[member.member_id].session_ref, writer.sessionRef);
 });
 
 function sendHandoffStop(team, { seat, member }, handoffId) {
@@ -571,8 +534,6 @@ test("an authenticated successor reply can recover the first verification send w
   const taskId = "login";
   const { member: pm } = await team.spawn("pm", { taskId });
   const backend = await team.spawn("backend", { taskId });
-  const oldClaim = acquireWriteClaim({ runtimeDir, workspaceRoot: wsRoot, taskId, to: backend.member.member_id,
-    caller: { address: pm.address, sessionRef: pm.session_ref }, packetId: "pkt_before_crash", paths: ["src/login"] });
   const handoffId = await closeHandoffSeat(team, backend);
   const stateFile = path.join(runtimeDir, "handoffs", handoffId + ".state.json");
   let atCrash;
@@ -618,13 +579,10 @@ test("an authenticated successor reply can recover the first verification send w
   }
   assert.throws(() => complete(reply, { ...live, connected: false }), { code: "ERR_HANDOFF_SUCCESSOR_NOT_LIVE" });
   assert.throws(() => complete(reply, { ...live, ptyId: "another_pty" }), { code: "ERR_TARGET_INSTANCE_MISMATCH" });
-  assert.equal(readWriteClaims(runtimeDir).claims[oldClaim.packet_id].status, "handoff_locked");
   assert.equal(readHandoffState(runtimeDir, handoffId).stage, "verify_mail_unknown");
 
   const result = complete();
   assert.equal(result.new_member.status, "active");
-  assert.equal(result.transferred_claims[0].new_claim.recipient_member_id, result.new_member.member_id);
-  assert.equal(readWriteClaims(runtimeDir).claims[oldClaim.packet_id].status, "superseded");
   const finished = readHandoffState(runtimeDir, handoffId);
   assert.equal(finished.stage, "completed");
   assert.equal(finished.verify_msg_id, reply.id);
@@ -763,7 +721,7 @@ test("full handoff lifecycle verifies real inbound messages, enforces exclusive 
     effective_skills: ["noise-skill-should-not-leak"]
   });
 
-  // Save real active write packet snapshot for pkt_fe_w1 with TWO required skills & sealed orchestration!
+  // Save delivered task packet snapshot for pkt_fe_w1 with TWO required skills & sealed orchestration!
   saveImmutablePacketSnapshot(runtimeDir, {
     packet_id: "pkt_fe_w1",
     kind: "dispatch",
@@ -776,8 +734,6 @@ test("full handoff lifecycle verifies real inbound messages, enforces exclusive 
       seat_id: fe.seat.seat_id,
       active_skills_mode: "replace",
       active_skills: ["tdd", "oil-tone"],
-      write_claim_id: "pkt_fe_w1",
-      write_scope: ["src/login.tsx"],
       body: "Implement login"
     }),
     effective_skills: ["tdd", "oil-tone"],
@@ -785,18 +741,10 @@ test("full handoff lifecycle verifies real inbound messages, enforces exclusive 
   });
 
   const pmCaller = await spawnTaskPm({ runtimeDir, orcaClient, workspace, caller: secCaller, taskId: "task_login" });
-  acquireWriteClaim({
-    runtimeDir,
-    workspaceRoot: wsRoot,
-    caller: pmCaller,
-    packetId: "pkt_fe_w1",
-    to: fe.member.member_id,
-    taskId: "task_login",
-    paths: ["src/login.tsx"]
-  });
+  recordPacketDelivery(runtimeDir, { packetId: "pkt_fe_w1", stage: "dispatch", caller: pmCaller.address, msgId: "msg_fe_w1" });
 
   const ho = prepareHandoff({ runtimeDir, caller: secCaller, seatId: fe.seat.seat_id, reason: "context_near_limit" });
-  assert.equal(ho.locked_claim_ids.length, 1);
+  assert.deepEqual(ho.source_packet_ids, ["pkt_fe_w1"]);
   // ONLY unfinished pkt_fe_w1's skills inherited — historical skill_check noise is NOT leaked!
   assert.deepEqual(ho.required_skills, ["tdd", "oil-tone"]);
   assert.equal(ho.inherited_orchestration?.id, "custom-orch");
@@ -1042,7 +990,7 @@ test("full handoff lifecycle verifies real inbound messages, enforces exclusive 
     (err) => err.code === "ERR_HANDOFF_SUCCESSOR_ALREADY_SPAWNING"
   );
 
-  // Successor reporting blocked/missing skill MUST keep write claims frozen!
+  // Successor reporting blocked/missing skill MUST keep the successor inactive!
   const succLivePre = {
     handle: succ.member.address,
     worktreeId: workspace.worktreeId,
@@ -1069,7 +1017,6 @@ test("full handoff lifecycle verifies real inbound messages, enforces exclusive 
         body: `handoff_id: ${ho.handoff_id}\nin_reply_to_packet: ${succ.verify_packet_id}\nphase: blocked\nhandoff_verified: false\nskills_verified: false\n\n缺技能，无法继续。`
       },
       liveSuccessorInstance: succLivePre,
-      newPacketIds: ["pkt_fe_w2"]
     }),
     (err) => err.code === "ERR_HANDOFF_SUCCESSOR_BLOCKED"
   );
@@ -1089,7 +1036,6 @@ test("full handoff lifecycle verifies real inbound messages, enforces exclusive 
         body: `handoff_id: ${ho.handoff_id}\nin_reply_to_packet: ${succ.verify_packet_id}\nphase: completed\nhandoff_verified: true\npending_item: 待补充错误提示单测\nnext_step: 运行 npm test 验证\nskills_verified: true\nskill_evidence: [{"skill":"tdd","source":"tdd/SKILL.md","rule":"write failing test first"}]\n\n只核对了一个技能。`
       },
       liveSuccessorInstance: succLivePre,
-      newPacketIds: ["pkt_fe_w2"]
     }),
     (err) => err.code === "ERR_HANDOFF_SKILL_UNVERIFIED"
   );
@@ -1099,7 +1045,7 @@ test("full handoff lifecycle verifies real inbound messages, enforces exclusive 
     { skill: "tdd", source: "/skills/tdd/SKILL.md", rule: "write failing test before production code" },
     { skill: "oil-tone", source: "/skills/oil-tone/SKILL.md", rule: "use clear direct plain phrasing" }
   ]);
-  // Missing/offline liveSuccessorInstance MUST block completeHandoff and keep write claims handoff_locked!
+  // Missing/offline liveSuccessorInstance MUST block completeHandoff!
   assert.throws(
     () => completeHandoff({
       runtimeDir,
@@ -1111,14 +1057,12 @@ test("full handoff lifecycle verifies real inbound messages, enforces exclusive 
         id: "msg_verify_gen2",
         from: succ.member.address,
         to: secCaller.address,
-        body: `handoff_id: ${ho.handoff_id}\nin_reply_to_packet: ${succ.verify_packet_id}\nphase: completed\nhandoff_verified: true\npending_item: 待补充错误提示单测\nnext_step: 收到新写单后补充单测并运行 npm test\nskills_verified: true\nskill_evidence: ${fullSkillEv}\n\n全部核对完成，等待新写单。`
+        body: `handoff_id: ${ho.handoff_id}\nin_reply_to_packet: ${succ.verify_packet_id}\nphase: completed\nhandoff_verified: true\npending_item: 待补充错误提示单测\nnext_step: 交接完成后补充单测并运行 npm test\nskills_verified: true\nskill_evidence: ${fullSkillEv}\n\n全部核对完成，等待交接完成。`
       },
       liveSuccessorInstance: null,
-      newPacketIds: ["pkt_fe_w2"]
     }),
     (err) => err.code === "ERR_HANDOFF_SUCCESSOR_NOT_LIVE"
   );
-  assert.equal(readWriteClaims(runtimeDir).claims.pkt_fe_w1.status, "handoff_locked");
 
   const succLiveInst = {
     handle: succ.member.address,
@@ -1142,22 +1086,12 @@ test("full handoff lifecycle verifies real inbound messages, enforces exclusive 
       id: "msg_verify_gen2",
       from: succ.member.address,
       to: secCaller.address,
-      body: `handoff_id: ${ho.handoff_id}\nin_reply_to_packet: ${succ.verify_packet_id}\nphase: completed\nhandoff_verified: true\npending_item: 待补充错误提示单测\nnext_step: 收到新写单后补充单测并运行 npm test\nskills_verified: true\nskill_evidence: ${fullSkillEv}\n\n全部核对完成，等待新写单。`
+      body: `handoff_id: ${ho.handoff_id}\nin_reply_to_packet: ${succ.verify_packet_id}\nphase: completed\nhandoff_verified: true\npending_item: 待补充错误提示单测\nnext_step: 交接完成后补充单测并运行 npm test\nskills_verified: true\nskill_evidence: ${fullSkillEv}\n\n全部核对完成，等待交接完成。`
     },
     liveSuccessorInstance: succLiveInst,
-    newPacketIds: ["pkt_fe_w2"]
   });
   assert.equal(done.new_member.status, "active");
-  assert.equal(done.transferred_claims.length, 1);
-  assert.equal(done.transferred_claims[0].new_claim.packet_id, "pkt_fe_w2");
-
-  // Normal closeMember on a member with active write claims MUST block!
-  await assert.rejects(
-    () => closeMember({ runtimeDir, orcaClient, workspace, caller: secCaller, memberId: done.new_member.member_id }),
-    (err) => err.code === "ERR_MEMBER_HAS_ACTIVE_CLAIMS"
-  );
-
-  // Read-only seat (0 claims) handoff:
+  assert.equal(done.transferred_claims, undefined);
   // First verify bad --source-packet-id input fails cleanly WITHOUT polluting pending-ops.json or freezing workspace!
   assert.throws(
     () => prepareHandoff({ runtimeDir, caller: secCaller, seatId: rev.seat.seat_id, reason: "rotate", sourcePacketIds: ["pkt_typo_nonexistent"] }),
@@ -1167,7 +1101,7 @@ test("full handoff lifecycle verifies real inbound messages, enforces exclusive 
 
   // Same seat immediately retries with valid args -> SUCCEEDS!
   const hoRev = prepareHandoff({ runtimeDir, caller: secCaller, seatId: rev.seat.seat_id, reason: "rotate" });
-  // Normal closeMember on a read-only seat IN HANDOFF (even with 0 claims!) MUST be rejected!
+  // Normal closeMember on a read-only seat IN HANDOFF MUST be rejected!
   await assert.rejects(
     () => closeMember({ runtimeDir, orcaClient, workspace, caller: secCaller, memberId: rev.member.member_id }),
     (err) => err.code === "ERR_HANDOFF_IN_PROGRESS"
@@ -1255,11 +1189,8 @@ test("full handoff lifecycle verifies real inbound messages, enforces exclusive 
     }
   });
   assert.equal(doneRev.new_member.status, "active");
-  assert.equal(doneRev.transferred_claims.length, 0);
-  const allClaims = readWriteClaims(runtimeDir).claims;
-  assert.ok(!Object.values(allClaims).some((c) => c.seat_id === rev.seat.seat_id));
 
-  // Concurrent closeMember reserves "closing" inside lock -> concurrent claim acquire & second closeMember MUST both be blocked!
+  // Concurrent closeMember reserves "closing" inside lock -> concurrent second closeMember MUST both be blocked!
   let releaseNormClose;
   const normBarrier = new Promise((res) => { releaseNormClose = res; });
   const slowNormCloseOrca = {
@@ -1271,10 +1202,6 @@ test("full handoff lifecycle verifies real inbound messages, enforces exclusive 
   };
   const closingRev = closeMember({ runtimeDir, orcaClient: slowNormCloseOrca, workspace, caller: secCaller, memberId: doneRev.new_member.member_id });
   await new Promise((r) => setTimeout(r, 20));
-  assert.throws(
-    () => acquireWriteClaim({ runtimeDir, workspaceRoot: wsRoot, caller: pmCaller, packetId: "pkt_race_close", to: doneRev.new_member.member_id, paths: ["src/race.ts"] }),
-    (err) => err.code === "ERR_RECIPIENT_NOT_ACTIVE"
-  );
   await assert.rejects(
     () => closeMember({ runtimeDir, orcaClient, workspace, caller: secCaller, memberId: doneRev.new_member.member_id }),
     (err) => err.code === "ERR_MEMBER_CLOSING_IN_PROGRESS"
@@ -1427,17 +1354,8 @@ test("in-flight normal mail blocks prepareHandoff and closeMember; injected sess
   assert.equal(be.member.orca_session_id, null);
   assert.ok(be.member.address.startsWith("term_"));
 
-  // 1. Register write claim (deliverable handle) & simulate paused in-flight normal mail delivery to be!
+  // 1. Simulate paused in-flight normal mail delivery to be!
   const pmCaller = await spawnTaskPm({ runtimeDir, orcaClient, workspace, caller: secCaller, taskId: "task_inj" });
-  acquireWriteClaim({
-    runtimeDir,
-    workspaceRoot: wsRoot,
-    caller: pmCaller,
-    packetId: "pkt_inj_1",
-    to: be.member.member_id,
-    taskId: "task_inj",
-    paths: ["src/api.ts"]
-  });
   const dispRaw = formatPacket({
     kind: "dispatch",
     packet_id: "pkt_inj_1",
@@ -1450,8 +1368,6 @@ test("in-flight normal mail blocks prepareHandoff and closeMember; injected sess
     to_member: be.member.member_id,
     to_gen: 1,
     to_address: be.member.address,
-    write_claim_id: "pkt_inj_1",
-    write_scope: ["src/api.ts"],
     body: "Work on src/api.ts"
   });
   saveImmutablePacketSnapshot(runtimeDir, { packet_id: "pkt_inj_1", kind: "dispatch", raw_packet: dispRaw });
@@ -1506,11 +1422,9 @@ test("in-flight normal mail blocks prepareHandoff and closeMember; injected sess
   finishLockedMailDelivery({ runtimeDir, packetId: "pkt_inj_1", stage: "dispatch", caller: pmCaller.address, opId: inFlightGate.opId, msgId: "msg_inj_1", status: "sent" });
 
   // 2. Managed terminal caller WITH newly-appeared ORCA_AGENT_SESSION_ID BEFORE secretary sync:
-  //    checkWritePermission MUST refuse silent unpinned inheritance (ERR_SESSION_SYNC_REQUIRED) AND stay 100% READ-ONLY!
+  //    assertSessionIdentity MUST refuse silent unpinned inheritance (ERR_SESSION_SYNC_REQUIRED) AND stay 100% READ-ONLY!
   const rosterPath = path.join(runtimeDir, "roster.json");
-  const claimsPath = path.join(runtimeDir, "write-claims.json");
   const rosterBeforeCheck = fs.readFileSync(rosterPath, "utf8");
-  const claimsBeforeCheck = fs.readFileSync(claimsPath, "utf8");
 
   const beCallerSessA = {
     verified: true,
@@ -1525,17 +1439,10 @@ test("in-flight normal mail blocks prepareHandoff and closeMember; injected sess
     sessionRef: `${be.member.session_ref}|sess:sess_a`
   };
   assert.throws(
-    () => checkWritePermission({
-      runtimeDir,
-      workspaceRoot: wsRoot,
-      caller: beCallerSessA,
-      packetId: "pkt_inj_1",
-      paths: ["src/api.ts"]
-    }),
+    () => assertSessionIdentity(beCallerSessA, be.member),
     (err) => err.code === "ERR_SESSION_SYNC_REQUIRED"
   );
-  assert.equal(fs.readFileSync(rosterPath, "utf8"), rosterBeforeCheck, "member claim check MUST NOT write roster.json");
-  assert.equal(fs.readFileSync(claimsPath, "utf8"), claimsBeforeCheck, "member claim check MUST NOT write write-claims.json");
+  assert.equal(fs.readFileSync(rosterPath, "utf8"), rosterBeforeCheck, "session check MUST NOT write roster.json");
 
   // 3. ONLY on-duty secretary pins first observed host orcaSessionId onto the generation via syncMemberSessionFromHost!
   const termRow = state.terminals.find((t) => t.handle === be.member.address);
@@ -1558,20 +1465,8 @@ test("in-flight normal mail blocks prepareHandoff and closeMember; injected sess
   assert.equal(synced.pinned, true);
   assert.equal(synced.member.orca_session_id, "sess_a");
 
-  // Now that secretary pinned sess_a, read-only checkWritePermission SUCCEEDS without modifying roster.json!
-  const rosterAfterPin = fs.readFileSync(rosterPath, "utf8");
-  const okCheck = checkWritePermission({
-    runtimeDir,
-    workspaceRoot: wsRoot,
-    caller: beCallerSessA,
-    packetId: "pkt_inj_1",
-    paths: ["src/api.ts"]
-  });
-  assert.equal(okCheck.allowed, true);
-  assert.equal(fs.readFileSync(rosterPath, "utf8"), rosterAfterPin, "read-only claim check after pin must not touch roster.json");
-
   // 4. Same PTY after `/clear`: orcaSessionId changes from sess_a -> sess_b (SAME ptyId & incarnationId!)
-  //    MUST BE REJECTED by checkWritePermission, syncMemberSessionFromHost, AND marked unverified by reconcileRoster!
+  //    MUST BE REJECTED by assertSessionIdentity, syncMemberSessionFromHost, AND marked unverified by reconcileRoster!
   const beCallerSessB = {
     ...beCallerSessA,
     address: "orca_session_id:sess_b",
@@ -1580,13 +1475,7 @@ test("in-flight normal mail blocks prepareHandoff and closeMember; injected sess
     sessionRef: `${be.member.session_ref}|sess:sess_b`
   };
   assert.throws(
-    () => checkWritePermission({
-      runtimeDir,
-      workspaceRoot: wsRoot,
-      caller: beCallerSessB,
-      packetId: "pkt_inj_1",
-      paths: ["src/api.ts"]
-    }),
+    () => assertSessionIdentity(beCallerSessB, synced.member),
     (err) => err.code === "ERR_SESSION_IDENTITY_DRIFT"
   );
 
@@ -1619,16 +1508,6 @@ test("handoff complete pins successor's first host orcaSessionId without manual 
     role: "backend",
     taskId: "task_h4",
     candidate: { candidate_id: "c_codex", agent: "codex", surface: "terminal" }
-  });
-  const pmCaller = await spawnTaskPm({ runtimeDir, orcaClient, workspace, caller: secCaller, taskId: "task_h4" });
-  acquireWriteClaim({
-    runtimeDir,
-    workspaceRoot: wsRoot,
-    caller: pmCaller,
-    packetId: "pkt_h4_1",
-    to: dev.member.member_id,
-    taskId: "task_h4",
-    paths: ["demo.txt"]
   });
   const ho = prepareHandoff({ runtimeDir, caller: secCaller, seatId: dev.seat.seat_id, reason: "full" });
   const stopCtrl = formatPacket({
@@ -1698,12 +1577,9 @@ test("handoff complete pins successor's first host orcaSessionId without manual 
         orcaSessionId: "sess_swapped_2",
         sessionRef: `${succ.member.session_ref}|sess:sess_swapped_2`
       },
-      newPacketIds: ["pkt_h4_2"]
     }),
     (err) => err.code === "ERR_SESSION_IDENTITY_DRIFT"
   );
-  // Write claim MUST still be handoff_locked!
-  assert.equal(readWriteClaims(runtimeDir).claims.pkt_h4_1.status, "handoff_locked");
 
   // Case B: Unpinned successor (`orca_session_id: null`) reports first session `sess_first_ok` on same PTY -> pins & completes cleanly!
   rTmp.members[succ.member.member_id].orca_session_id = null;
@@ -1732,11 +1608,9 @@ test("handoff complete pins successor's first host orcaSessionId without manual 
       orcaSessionId: "sess_first_ok",
       sessionRef: `${succ.member.session_ref}|sess:sess_first_ok`
     },
-    newPacketIds: ["pkt_h4_2"]
   });
   assert.equal(done.new_member.status, "active");
   assert.equal(done.new_member.orca_session_id, "sess_first_ok");
-  assert.equal(done.transferred_claims[0].new_claim.recipient_orca_session_id, "sess_first_ok");
 });
 
 test("secretary takeover and transfer retire the previous tenure in every round it served", async t => {
@@ -1963,59 +1837,31 @@ test("spawn registers the actual chat or terminal selected by Orca, including an
   });
 });
 
-test("a third manifest names its design and development issuers, scopes, leadership and delegation rules", async t => {
+test("custom role names preserve design leadership and single or parallel PM grouping", async t => {
   const team = boundTeam(t);
   const base = loadBuiltinPack("mattpocock").manifest;
   function studio(id, multiple) {
     return { pack_id: id, manifest: { ...base, pack_id: id, allow_multi_pm: multiple,
       roles: { ...base.roles, architect: base.roles.grill, coordinator: base.roles.pm },
-      claim_policy: { ...base.claim_policy, dev_phase_issuer_role: "coordinator", design_phase_issuer_role: "architect",
-        design_phase_requires_lead: !multiple, design_artifact_allowlist: ["drafts/"], allow_pm_delegation: false } } };
+      pm_role: "coordinator", design_lead_role: "architect" } };
   }
   const single = studio("studio", false);
   const multi = studio("studio_multi", true);
   const taskId = "project";
-  const worker = await team.spawn("backend", { taskId });
   const open = (pack, role, opts = {}) => team.spawn(role, { pack, taskId, autoTier: true, ...opts });
-  const callerFor = ({ member }) => ({ address: member.address, sessionRef: member.session_ref });
-  function issue(pack, issuer, id, file) {
-    return acquireWriteClaim({ runtimeDir: team.runtimeDir, workspaceRoot: team.wsRoot, taskId, pack,
-      caller: callerFor(issuer), to: worker.member.member_id, packetId: id, paths: [file] });
-  }
   const first = await open(single, "architect");
   const other = await open(single, "architect");
   assert.equal(first.seat.seat_role_tier, "lead");
   assert.equal(other.seat.seat_role_tier, "member");
-  assert.throws(() => issue(single, other, "pkt_other", "drafts/proposal"), { code: "ERR_DESIGN_SCOPE_VIOLATION" });
-  assert.throws(() => issue(single, first, "pkt_wrong", "docs/notes"), { code: "ERR_DESIGN_SCOPE_VIOLATION" });
-  const design = issue(single, first, "pkt_studio", "drafts/proposal");
-  assert.equal(design.claim_scope_kind, "design_artifacts");
-  assert.equal(design.pack_id, "studio");
   const dev = await open(single, "coordinator");
   await assert.rejects(open(single, "coordinator"), { code: "ERR_SINGLE_PM_ONLY" });
-  // ADR 0007: Lead architect/grill can still issue design_artifacts claims even after coordinator/PM enters!
-  const afterDesign = issue(single, first, "pkt_after", "drafts/update");
-  assert.equal(afterDesign.claim_scope_kind, "design_artifacts");
-  assert.equal(issue(single, dev, "pkt_dev", "src/module").claim_scope_kind, "implementation");
-  assert.equal(releaseWriteClaim({ runtimeDir: team.runtimeDir, pack: single, caller: callerFor(dev),
-    packetId: design.packet_id, reason: "completed", evidenceMsgId: "msg_done", verifiedMessage: {
-      id: "msg_done", from: worker.member.address, to: dev.member.address,
-      body: "in_reply_to_packet: pkt_studio\nphase: completed\nwrites_stopped: true\n\nFinished."
-    } }).status, "released");
-
-  const peer = await open(multi, "architect", { seatTier: "member" });
-  assert.equal(issue(multi, peer, "pkt_peer", "drafts/other").issuer_role, "architect");
   const primary = await open(multi, "coordinator");
   const co = await open(multi, "coordinator");
   assert.equal(primary.seat.seat_role_tier, "primary");
   assert.equal(co.seat.seat_role_tier, "co");
-  assert.throws(() => issue(multi, co, "pkt_co", "src/co"), { code: "ERR_CO_PM_READONLY" });
-  assert.throws(() => delegatePmTask({ ...team, caller: callerFor(primary), pack: multi, taskId, seatId: co.seat.seat_id }),
-    { code: "ERR_CO_PM_READONLY" });
   const resident = await open(multi, "coordinator", { taskId: null });
-  assert.throws(() => issue(multi, resident, "pkt_resident", "src/resident"), { code: "ERR_PM_NOT_ASSIGNED_TO_TASK" });
   assignPmTask({ ...team, pack: multi, taskId, memberId: resident.member.member_id });
-  assert.equal(issue(multi, resident, "pkt_resident", "src/resident").issuer_role, "coordinator");
+  assert.equal(readRoster(team.runtimeDir).pm_assignments[taskId], resident.seat.seat_id);
 });
 
 test("the ledger follows a seat through sync, close and handoff in its original round after a pack switch", async t => {

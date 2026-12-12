@@ -14,22 +14,8 @@
   "role_aliases": {
     "merger": "merge"
   },
-  "claim_policy": {
-    "design_phase_issuer_role": null,
-    "design_phase_requires_lead": true,
-    "design_artifact_allowlist": [
-      "GLOSSARY.md",
-      "GLOSSARY-MAP.md",
-      "docs/",
-      "specs/",
-      "tickets/",
-      "prototypes/",
-      "prototype/",
-      ".scratch/"
-    ],
-    "dev_phase_issuer_role": "pm",
-    "allow_pm_delegation": true
-  },
+  "pm_role": "pm",
+  "design_lead_role": null,
   "worker_roles": [
     "frontend",
     "backend",
@@ -51,7 +37,7 @@
     "secretary": {
       "file": "secretary.md",
       "title": "当值秘书",
-      "summary": "当值秘书：只负责开/关/换代成员窗口与原样转发任务，不读业务源码、不派业务写单",
+      "summary": "当值秘书：只负责开/关/换代成员窗口与原样转发任务，不读业务源码",
       "headed_only": true,
       "multi_candidate_lead_mode": false,
       "user_facing": true
@@ -59,7 +45,7 @@
     "pm": {
       "file": "pm.md",
       "title": "项目经理",
-      "summary": "项目经理：对齐需求、拆解方案、签发写单并统筹联调与验收",
+      "summary": "项目经理：对齐需求、拆解方案、分配任务并统筹联调与验收",
       "primary_deputy_mode": true,
       "headed_only": true,
       "multi_candidate_lead_mode": false,
@@ -68,7 +54,7 @@
     "frontend": {
       "file": "frontend.md",
       "title": "前端开发",
-      "summary": "前端开发：在授权路径内实现界面与交互并完成真实入口验证",
+      "summary": "前端开发：实现界面与交互并完成真实入口验证",
       "headed_only": true,
       "multi_candidate_lead_mode": false,
       "user_facing": false
@@ -76,7 +62,7 @@
     "backend": {
       "file": "backend.md",
       "title": "后端开发",
-      "summary": "后端开发：在授权路径内实现服务逻辑、接口与数据处理并验证",
+      "summary": "后端开发：实现服务逻辑、接口与数据处理并验证",
       "headed_only": true,
       "multi_candidate_lead_mode": false,
       "user_facing": false
@@ -100,8 +86,8 @@
     },
     "searcher": {
       "file": "searcher.md",
-      "title": "只读调研",
-      "summary": "只读调研：查阅源码、文档或一手资料，返回可核查事实与出处",
+      "title": "调研",
+      "summary": "调研：查阅源码、文档或一手资料，返回可核查事实与出处",
       "headed_only": true,
       "multi_candidate_lead_mode": false,
       "user_facing": false

@@ -9,15 +9,14 @@ import { assertRuntimeConsistent, beginPendingOp, finishPendingOp } from "../run
 import { assertControlCaller, readRoster } from "../runtime/roster-store.mjs";
 import { memberRoundIds, saveRosterWithSessionLogs, withSessionLogWarning } from "./rounds.mjs";
 import { resolveMemberWorkspace } from "./worktrees.mjs";
-import { readWriteClaims } from "../runtime/claim-store.mjs";
 
 /**
  * Secretary-only in-lock helper: corroborates a live host terminal instance against a managed
  * member's locked PTY/pane identity, pins the member's FIRST observed `orcaSessionId` (when null),
  * and hard-rejects if an already-pinned `orcaSessionId` was replaced on the same PTY (e.g. `/clear`).
- * Mutates `roster` (and optional `claimsDoc`) in memory — caller commits atomically under the same lock.
+ * Mutates the roster in memory. The caller commits under the same lock.
  */
-export function verifyAndPinMemberLiveInstance({ member, liveInst, workspace = null, claimsDoc = null } = {}) {
+export function verifyAndPinMemberLiveInstance({ member, liveInst, workspace = null } = {}) {
   if (!member || !liveInst) return { pinned: false };
   if (workspace && !rowBelongsToWorkspace(liveInst, workspace)) {
     throw new OrcaTeamError(
@@ -93,19 +92,7 @@ export function verifyAndPinMemberLiveInstance({ member, liveInst, workspace = n
     });
   }
 
-  let claimsUpdated = false;
-  if (claimsDoc && claimsDoc.claims) {
-    for (const c of Object.values(claimsDoc.claims)) {
-      if (!c.recipient_orca_session_id && c.recipient_member_id === member.member_id &&
-          (c.recipient_gen == null || c.recipient_gen === member.gen) && (c.status === "active" || c.status === "handoff_locked")) {
-        c.recipient_orca_session_id = liveSess;
-        c.recipient_mail_sender = `orca_session_id:${liveSess}`;
-        c.recipient_session_ref = member.session_ref;
-        claimsUpdated = true;
-      }
-    }
-  }
-  return { pinned, orcaSessionId: liveSess, claimsUpdated };
+  return { pinned, orcaSessionId: liveSess };
 }
 
 /**
@@ -141,8 +128,7 @@ export async function syncMemberSessionFromHost({
     assertControlCaller(roster, caller, { action: "roster_manage" });
     const mem = roster.members?.[memberId];
     if (!mem) throw new OrcaTeamError("ERR_MEMBER_NOT_FOUND", `Member "${memberId}" not found.`);
-    const claimsDoc = readWriteClaims(runtimeDir);
-    const res = verifyAndPinMemberLiveInstance({ member: mem, liveInst, workspace: memWs, claimsDoc });
+    const res = verifyAndPinMemberLiveInstance({ member: mem, liveInst, workspace: memWs });
     // The current tenure has its own identity record. A secretary bound
     // before its first session report must be able to sync that record too.
     const tenurePinned = Boolean(roster.secretary && roster.secretary.member_id === memberId) &&
@@ -167,11 +153,10 @@ export async function syncMemberSessionFromHost({
       }
     }
     let logRes;
-    if (res.pinned || tenurePinned || res.claimsUpdated || reviewUpdates.length) {
+    if (res.pinned || tenurePinned || reviewUpdates.length) {
       const opId = `op_pin_sess_${crypto.randomUUID()}`;
       beginPendingOp(runtimeDir, { op_id: opId, kind: "pin_member_session", member_id: memberId });
       logRes = saveRosterWithSessionLogs({ runtimeDir, roster, homeDir, sessionDir, roundIds: memberRoundIds(roster, mem) }, () => {
-        if (res.claimsUpdated) atomicWriteJson(path.join(runtimeDir, "write-claims.json"), claimsDoc);
         for (const { reviewPath, review } of reviewUpdates) atomicWriteJson(reviewPath, review);
         finishPendingOp(runtimeDir, opId);
       });

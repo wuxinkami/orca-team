@@ -6,10 +6,8 @@ import { callerSeatPackId, workspaceConfig } from "./round.mjs";
 import { callerMatchesRecord, mailAddressMatchesRecord } from "../workspace.mjs";
 import { acquireWorkspaceLock, safeJoinUnder, writeExclusiveFile } from "../lock.mjs";
 import { assertRuntimeConsistent } from "../runtime/intents.mjs";
-import { verifyPacketBeforeSend } from "../domain/mail.mjs";
 import { readRoster } from "../roster.mjs";
 import { getPackKickoffConfirmation } from "../domain/kickoff.mjs";
-import { readWriteClaims } from "../write-claims.mjs";
 import { getPackActionSkillSpec } from "../packs/registry.mjs";
 import { formatPacket, mintPacketId, parsePacket, readImmutablePacketSnapshot, saveImmutablePacketSnapshot } from "../packet.mjs";
 import { resolveRecipientSkills } from "../protocol/skills.mjs";
@@ -79,8 +77,8 @@ function resolvePacketAction(kind, explicitAction, pack) {
   return { actionId: null, actionSpec: null };
 }
 
-function resolveVerifiedTarget(roster, flags, claimRef) {
-  const explicitMemberId = flags["to-member"] || claimRef?.recipient_member_id || null;
+function resolveVerifiedTarget(roster, flags) {
+  const explicitMemberId = flags["to-member"] || null;
   if (explicitMemberId) {
     if (roster?.secretary?.member_id === explicitMemberId) {
       return { isSecretary: true, record: roster.secretary, seat: null };
@@ -90,7 +88,7 @@ function resolveVerifiedTarget(roster, flags, claimRef) {
       return { isSecretary: false, record: mem, seat: mem.seat_id ? roster?.seats?.[mem.seat_id] || null : null };
     }
   }
-  const toAddr = flags["to-address"] || claimRef?.recipient_address || null;
+  const toAddr = flags["to-address"] || null;
   if (toAddr && roster) {
     if (roster.secretary && mailAddressMatchesRecord(toAddr, roster.secretary)) {
       return { isSecretary: true, record: roster.secretary, seat: null };
@@ -105,7 +103,7 @@ function resolveVerifiedTarget(roster, flags, claimRef) {
   return { isSecretary: false, record: null, seat: null };
 }
 
-export function preparePacket({ ctx, homeDir, flags, multi, eff, claimRef = null, env = process.env }) {
+export function preparePacket({ ctx, homeDir, flags, multi, eff, env = process.env }) {
   const roster = readRoster(ctx.runtimeDir);
   const senderActor = resolveSenderActor(roster, ctx.caller);
   const fromMember = Object.values(roster?.members || {}).find((m) => m.status === "active" && callerMatchesRecord(ctx.caller, m));
@@ -133,7 +131,7 @@ export function preparePacket({ ctx, homeDir, flags, multi, eff, claimRef = null
     }
   }
 
-  const resolvedTarget = resolveVerifiedTarget(roster, flags, claimRef);
+  const resolvedTarget = resolveVerifiedTarget(roster, flags);
   const targetMemberRec = resolvedTarget.record;
   const verifiedTargetRole = resolvedTarget.isSecretary
     ? "secretary"
@@ -163,8 +161,8 @@ export function preparePacket({ ctx, homeDir, flags, multi, eff, claimRef = null
     ? []
     : (Array.isArray(approvedRoleSkills) ? approvedRoleSkills : (eff.roles?.[roleKey]?.default_skills || []));
 
-  // If continuing an unfinished handoff/superseded packet, preserve its sealed orchestration + skills!
-  const continuesPacketId = flags["continues-packet"] || claimRef?.supersedes_packet_id || null;
+  // Preserve the original orchestration and skills when continuing a task.
+  const continuesPacketId = flags["continues-packet"] || null;
   const continuedSnap = continuesPacketId ? readImmutablePacketSnapshot(ctx.runtimeDir, continuesPacketId) : null;
   if (flags["continues-packet"] && !continuedSnap) {
     throw new OrcaTeamError("ERR_SOURCE_PACKET_NOT_FOUND", `Cannot continue missing packet "${flags["continues-packet"]}".`);
@@ -224,21 +222,17 @@ export function preparePacket({ ctx, homeDir, flags, multi, eff, claimRef = null
     });
   }
 
-  const packetId = flags["packet-id"] ?? flags["write-claim-id"] ?? mintPacketId("pkt");
+  const packetId = flags["packet-id"] ?? mintPacketId("pkt");
   const rawBody = readBody(flags, { required: false });
   const inferredTaskId =
     flags.task ||
-    claimRef?.task_id ||
     (targetMemberRec?.seat_id ? roster?.seats?.[targetMemberRec.seat_id]?.task_id : null) ||
     undefined;
-  const inferredSeatId = flags.seat || claimRef?.seat_id || targetMemberRec?.seat_id || undefined;
+  const inferredSeatId = flags.seat || targetMemberRec?.seat_id || undefined;
   const inferredToRole = verifiedTargetRole || roleKey || undefined;
-  const inferredToMember = targetMemberRec?.member_id || flags["to-member"] || claimRef?.recipient_member_id || undefined;
-  const inferredToGen = flags["to-gen"] ? Number(flags["to-gen"]) : (claimRef?.recipient_gen ?? targetMemberRec?.gen ?? undefined);
-  const inferredToAddress = flags["to-address"] || claimRef?.recipient_address || targetMemberRec?.address || undefined;
-  const inferredWriteScope = multi["write-scope"]?.length
-    ? multi["write-scope"]
-    : (claimRef?.paths?.length ? claimRef.paths : undefined);
+  const inferredToMember = targetMemberRec?.member_id || flags["to-member"] || undefined;
+  const inferredToGen = flags["to-gen"] ? Number(flags["to-gen"]) : (targetMemberRec?.gen ?? undefined);
+  const inferredToAddress = flags["to-address"] || targetMemberRec?.address || undefined;
   // Both K:V from_role and scheduling envelope ALWAYS use the exact same verified roster identity.
   const envelopeSenderRole = verifiedSenderRole || "unmanaged";
   const inferredFromRole = envelopeSenderRole;
@@ -268,10 +262,9 @@ export function preparePacket({ ctx, homeDir, flags, multi, eff, claimRef = null
         taskId: inferredTaskId || null,
         kind,
         skillEntries: skillResolution.entries,
-        writeClaimId: flags["write-claim-id"] || null,
-        writeScope: inferredWriteScope || [],
         freshWorkerPerTask: freshPolicy,
         taskWorktree: targetTaskWorktree,
+        taskPaths: multi.path,
         replyToAddress: ctx.caller.address,
         body: rawBody
       });
@@ -295,8 +288,6 @@ export function preparePacket({ ctx, homeDir, flags, multi, eff, claimRef = null
     orchestration_sha256: orch.sha256,
     active_skills_mode: mode,
     active_skills: effectiveSkills,
-    write_claim_id: flags["write-claim-id"] || undefined,
-    write_scope: inferredWriteScope,
     require_ack: Boolean(flags["require-ack"]),
     in_reply_to_packet: flags["in-reply-to-packet"] || undefined,
     handoff_id: flags["handoff-id"] || undefined,
@@ -310,7 +301,6 @@ export function preparePacket({ ctx, homeDir, flags, multi, eff, claimRef = null
     effective_skills: effectiveSkills,
     skill_entries: skillResolution.entries,
     orchestration: orch,
-    write_claim_id: flags["write-claim-id"] || null,
     metadata: {
       ...(continuesPacketId ? { continues_packet_id: continuesPacketId } : {}),
       ...(actionId ? { action_id: actionId } : {}),
@@ -319,21 +309,10 @@ export function preparePacket({ ctx, homeDir, flags, multi, eff, claimRef = null
   };
 }
 
-export function sealPacket(ctx, pack, record) {
+export function sealPacket(ctx, record) {
   const lock = acquireWorkspaceLock(ctx.runtimeDir);
   try {
     assertRuntimeConsistent(ctx.runtimeDir);
-    const claimsDoc = readWriteClaims(ctx.runtimeDir);
-    const reserved = claimsDoc.claims[record.packet_id];
-    if (reserved && !record.write_claim_id) {
-      throw new OrcaTeamError("ERR_CLAIM_PACKET_MISMATCH", "This packet ID is reserved for a write claim.");
-    }
-    if (record.write_claim_id) {
-      if (record.kind !== "dispatch") throw new OrcaTeamError("ERR_INVALID_PACKET_KIND", "Only a dispatch may carry a write claim.");
-      // Authorize the sender and the claim under the same lock as the immutable first write.
-      verifyPacketBeforeSend({ runtimeDir: ctx.runtimeDir, workspaceRoot: ctx.workspace.workspaceRoot,
-        roster: readRoster(ctx.runtimeDir), claimsDoc, pack, caller: ctx.caller, rawText: record.raw_packet, requireSnapshot: false });
-    }
     return saveImmutablePacketSnapshot(ctx.runtimeDir, record);
   } finally {
     lock.release();
@@ -347,9 +326,8 @@ export async function packetCommand({ sub, flags, multi, homeDir, context }) {
   }
   const ctx = context ?? await resolveContext(flags, { homeDir });
   const eff = packetConfig(ctx, homeDir, flags);
-  const claimRef = flags["write-claim-id"] ? readWriteClaims(ctx.runtimeDir).claims[flags["write-claim-id"]] : null;
-  const record = preparePacket({ ctx, homeDir, flags, multi, eff, claimRef });
-  const saved = sealPacket(ctx, eff.pack, record);
+  const record = preparePacket({ ctx, homeDir, flags, multi, eff });
+  const saved = sealPacket(ctx, record);
   if (flags.out) writeSafePacketOut({ outPath: flags.out, homeDir, workspaceRoot: ctx.workspace.workspaceRoot, content: record.raw_packet });
   return { packet_id: record.packet_id, out: flags.out || null, snapshot_path: saved.packetPath,
     effective_skills: record.effective_skills, orchestration: saved.snapshot.orchestration, raw_packet: record.raw_packet };

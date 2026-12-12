@@ -1,8 +1,8 @@
-# 审查与翻译命令
+# 审查与翻译
 
-下列命令中的 `team_cli` 是[命令脚本](../scripts/orca-team.mjs)的绝对路径，`workspace` 是当前工作区。
+## 审查
 
-## 登记审查
+先开窗，每位参与者绑定独立在线会话。`review start` 只登记轮次。单人只传主审，多人逐个加 `--participant`。同一候选有多个窗口时加 `--bind "$candidate=$address"`。
 
 ```bash
 node "$team_cli" review start --workspace "$workspace" --role reviewer --task "$task" \
@@ -14,10 +14,11 @@ node "$team_cli" review record --workspace "$workspace" --round "$round" \
 node "$team_cli" review summarize --workspace "$workspace" --round "$round" --json
 ```
 
-`review start` 只登记审查轮次，不开窗。传一个 `--participant` 为单人，多人逐个传入；每人绑定一个独立的在线会话。若同一候选有多个窗口，用 `--bind "$candidate=$address"` 指定。
-参与者在各自的会话用发给自己的审查单号登记意见。全部登记后，本轮主审才能汇总。`summarize` 只标记汇总，不代发原生回信。
+用 `review start` 返回的轮次 ID 逐人派单。各自在本人会话用收到的审查单号登记。要求技能证据时，给 `review record` 加 `--skill-evidence`，传入含 `skill`、`source`、`rule` 的 JSON 数组。全部登记后由主审汇总并另回原信，`summarize` 不发信。
 
-## 绑定与核对翻译回程
+## 翻译
+
+发言人和翻译者须为两个可核实的会话。
 
 ```bash
 node "$team_cli" translator bind --workspace "$workspace" --speaker "$speaker_address" \
@@ -26,4 +27,4 @@ node "$team_cli" translator resolve --workspace "$workspace" --round "$round" \
   --question-id Q1 --reply "$user_reply" --json
 ```
 
-发言方和翻译者须是两个可核实的会话。翻译者按轮次、题号和绑定身份解析回程地址，用原生邮件向发言方传回用户原话。`resolve` 不发送邮件；返回 `grants_approval: false`，不代表用户批准执行。
+翻译者按轮次和题号查回信地址，再把用户原话发给原发言人。`resolve` 只查地址，`grants_approval: false` 表示未授权。

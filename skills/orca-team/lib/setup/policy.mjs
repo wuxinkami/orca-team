@@ -97,12 +97,9 @@ function updatePolicy({
   if (parsedMultiPm.provided && parsedMultiPm.value !== null) {
     afterAllowMultiPm = parsedMultiPm.value;
     const baseManifest = structuredClone(target.pack.manifest);
-    const devIssuer = baseManifest.claim_policy?.dev_phase_issuer_role || null;
+    const pmRole = baseManifest.pm_role || null;
     baseManifest.allow_multi_pm = afterAllowMultiPm;
-    baseManifest.single_pm_scope = devIssuer && !afterAllowMultiPm ? "workspace" : null;
-    if (baseManifest.claim_policy) {
-      baseManifest.claim_policy.allow_pm_delegation = Boolean(devIssuer && afterAllowMultiPm);
-    }
+    baseManifest.single_pm_scope = pmRole && !afterAllowMultiPm ? "workspace" : null;
     nextManifest = validatePackManifest(baseManifest, resolvedPackId);
   }
 
@@ -112,12 +109,9 @@ function updatePolicy({
       const manifestPath = path.join(path.dirname(targetFile), "manifest.json");
       if (fs.existsSync(manifestPath)) {
         const diskManifest = JSON.parse(fs.readFileSync(manifestPath, "utf8"));
-        const devIssuer = diskManifest.claim_policy?.dev_phase_issuer_role || null;
+        const pmRole = nextManifest.pm_role || null;
         diskManifest.allow_multi_pm = afterAllowMultiPm;
-        diskManifest.single_pm_scope = devIssuer && !afterAllowMultiPm ? "workspace" : null;
-        if (diskManifest.claim_policy) {
-          diskManifest.claim_policy.allow_pm_delegation = Boolean(devIssuer && afterAllowMultiPm);
-        }
+        diskManifest.single_pm_scope = pmRole && !afterAllowMultiPm ? "workspace" : null;
         const validated = validatePackManifest(diskManifest, resolvedPackId);
         atomicWriteJson(manifestPath, validated);
       } else {

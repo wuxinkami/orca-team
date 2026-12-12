@@ -217,10 +217,6 @@ export function validateSetupDraft(payload, {
         });
       }
 
-      if (r.write_claim_mode !== undefined && !["none", "design_artifacts", "all"].includes(r.write_claim_mode)) {
-        errors.push({ severity: "error", code: "ERR_INVALID_WRITE_MODE", pack_id: packId, role: roleName, value: r.write_claim_mode, message: `[${packId}/${roleName}] 写单权限 "${r.write_claim_mode}" 无效。` });
-      }
-
       const skills = Array.isArray(r.default_skills) ? r.default_skills : [];
       for (const rawSkill of skills) {
         const sk = String(rawSkill || "").trim();
@@ -358,13 +354,6 @@ export function validateSetupDraft(payload, {
   };
 }
 
-function writeClaimModeForRole(pack, roleName) {
-  const pol = pack?.manifest?.claim_policy || {};
-  if (pol.dev_phase_issuer_role === roleName) return "all";
-  if (pol.design_phase_issuer_role === roleName) return "design_artifacts";
-  return "none";
-}
-
 async function buildInitialUiState({
   homeDir,
   workspaceRoot,
@@ -420,7 +409,6 @@ async function buildInitialUiState({
       orchestration_md: orchMd,
       roles: form.roles.map((r) => ({
         ...r,
-        write_claim_mode: writeClaimModeForRole(pack, r.role),
         user_facing: Boolean(pack.manifest.roles?.[r.role]?.user_facing),
         role_md: pack.roles?.[r.role]?.path && fs.existsSync(pack.roles[r.role].path)
           ? fs.readFileSync(pack.roles[r.role].path, "utf8")
@@ -465,7 +453,6 @@ async function buildInitialUiState({
                 title: dr.title || prev.title || dr.role,
                 summary: dr.summary || prev.summary || dr.title || dr.role,
                 primary_deputy_mode: dr.primary_deputy_mode !== undefined ? Boolean(dr.primary_deputy_mode) : Boolean(prev.primary_deputy_mode),
-                write_claim_mode: dr.write_claim_mode || prev.write_claim_mode || "none",
                 user_facing: dr.user_facing !== undefined ? Boolean(dr.user_facing) : Boolean(prev.user_facing),
                 enabled: dr.enabled !== false,
                 default_active: Boolean(dr.default_active),
@@ -499,7 +486,6 @@ async function buildInitialUiState({
               title: dr.title || dr.role,
               summary: dr.summary || dr.title || dr.role,
               primary_deputy_mode: Boolean(dr.primary_deputy_mode),
-              write_claim_mode: dr.write_claim_mode || "none",
               user_facing: Boolean(dr.user_facing),
               enabled: dr.enabled !== false,
               default_active: Boolean(dr.default_active),
@@ -1120,12 +1106,6 @@ export async function setupUiInspectDraft({
         default_skills: Array.isArray(r.default_skills) ? Array.from(new Set(r.default_skills.map((s) => String(s).trim()).filter(Boolean))) : [],
         candidates: candMap
       };
-      if ((r.role === "reviewer" || r.primary_deputy_mode) && orderedIds.length > 0) {
-        roleObj.default_review = {
-          lead: orderedIds[0],
-          participants: orderedIds
-        };
-      }
       rolesOut[r.role] = roleObj;
     }
     normalizedPacks[packId] = {
@@ -1140,6 +1120,10 @@ export async function setupUiInspectDraft({
         workspaceRoot: effWs,
         skillRoot
       });
+      // Preview the same reviewer groups that publishing would persist, including inherited role modes.
+      for (const [role, config] of Object.entries(strategySpecs[packId].routing.roles)) {
+        if (config.default_review && rolesOut[role]) rolesOut[role].default_review = config.default_review;
+      }
     } catch {
       // Leave strategySpecs entry omitted if draft is still incomplete/invalid
     }

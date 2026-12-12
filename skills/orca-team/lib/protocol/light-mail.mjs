@@ -2,10 +2,10 @@ import { OrcaTeamError } from "../core/errors.mjs";
 
 import { parseStructuredReply } from "./receipt.mjs";
 
-export function assertNonWriteMail(body) {
+export function assertNoReceiptHeaders(body) {
   const { fields } = parseStructuredReply(body, { strictDuplicates: false });
-  if (fields.write_claim_id || (fields.write_scope && fields.write_scope !== "[]") || (fields.in_reply_to_packet && fields.phase)) {
-    throw new OrcaTeamError("ERR_LIGHT_MAIL_CONTROL", "Use a verified packet or receipt for write coordination.");
+  if (fields.in_reply_to_packet && fields.phase) {
+    throw new OrcaTeamError("ERR_LIGHT_MAIL_CONTROL", "Send structured receipts via mail reply.");
   }
 }
 

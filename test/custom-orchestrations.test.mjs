@@ -337,7 +337,7 @@ test("ADR 0006: cold-start -> late secretary bind preserves seats/rounds/Session
   assert.ok(homeDir);
 });
 
-test("ADR 0006: non-secretary primary seat can close worker after opener leaves; unauthorized hard floor holds; mid-round pack deletion still allows safe claim release", (t) => {
+test("ADR 0006: non-secretary primary seat can close worker after opener leaves; unauthorized hard floor holds; mid-round pack deletion still allows retirement", (t) => {
   const { root, homeDir, wsDir, statePath, baseEnv } = makeEnvFixture(t, { initDefault: true });
   addTerminal(statePath, wsDir, "term_random", "tab_rnd:leaf_rnd", "codex");
   const randomEnv = { ...baseEnv, ORCA_TERMINAL_HANDLE: "term_random", ORCA_PANE_KEY: "tab_rnd:leaf_rnd" };
@@ -353,11 +353,7 @@ test("ADR 0006: non-secretary primary seat can close worker after opener leaves;
   const pmEnv = memberEnv(baseEnv, pm);
   const beEnv = memberEnv(baseEnv, be);
 
-  // 1. Unauthorized worker self-issuing write claim MUST still be rejected
-  assert.equal(
-    runCli(["claim", "acquire", "--workspace", wsDir, "--packet-id", "pkt_unauth", "--to", be.member_id, "--task", "task_def", "--path", "src/app.js"], beEnv, { expectOk: false }).error.code,
-    "ERR_UNAUTHORIZED"
-  );
+  assert.equal(runCli(["claim", "acquire", "--workspace", wsDir], beEnv, { expectOk: false }).error.code, "ERR_UNKNOWN_COMMAND");
 
   // 2. Unauthorized random terminal trying to close backend MUST be rejected
   assert.equal(
@@ -392,20 +388,6 @@ test("ADR 0006: non-secretary primary seat can close worker after opener leaves;
   // 4. Mid-round: DELETE ~/.agents/orca-team/orchestrations/default/!
   fs.rmSync(path.join(homeDir, ".agents", "orca-team", "orchestrations", "default"), { recursive: true, force: true });
 
-  // Issuing a NEW claim MUST fail cleanly
-  const newClaimErr = runCli([
-    "claim", "acquire", "--workspace", wsDir, "--packet-id", "pkt_after_del",
-    "--to", be.member_id, "--task", "task_def", "--path", "src/other.js"
-  ], pmEnv, { expectOk: false });
-  assert.ok(["ERR_CONFIG_NOT_INITIALIZED", "ERR_PACK_NOT_CONFIGURED"].includes(newClaimErr.error.code));
-
-  // Releasing the EXISTING open claim by original issuing PM with valid stop receipt MUST STILL SUCCEED!
-  const released = runCli([
-    "claim", "release", "--workspace", wsDir, "--packet-id", dispatched.packet_id,
-    "--reason", "completed", "--evidence-msg-id", reply.messageId
-  ], pmEnv).result;
-  assert.equal(released.status, "released");
-
   // 5. Primary PM (NOT the original opener term_sec_1, and with NO secretary bound) closes backend safely (zero deadlock!)
   const closed = runCli(["member", "close", "--workspace", wsDir, "--member", be.member_id], pmEnv).result;
   assert.equal(closed.member.status, "retired");
@@ -430,6 +412,7 @@ test("ADR 0005: setup ui has NO auto-countdown by default, supports custom strat
   assert.match(html, /\+ 新增角色/);
   assert.match(html, /编辑总流程/);
   assert.match(html, /编辑职责 MD/);
+  assert.doesNotMatch(html, /写单|写权|write_claim_mode|pick-writemode|nrWrite/);
   assert.doesNotMatch(html, /<select[\s>]/i);
   assert.doesNotMatch(html, /<datalist[\s>]/i);
   assert.doesNotMatch(html, /\balert\s*\(/);
@@ -438,6 +421,7 @@ test("ADR 0005: setup ui has NO auto-countdown by default, supports custom strat
   assert.equal(stateRes.ok, true);
   assert.equal(stateRes.timeout_seconds, null);
   assert.equal(stateRes.expires_at, null);
+  assert.doesNotMatch(JSON.stringify(stateRes), /write_claim_mode|claim_policy/);
 
   // 2. Submit a brand-new custom strategy with brief intent (blank orchestration_md & role_md)
   const draftPayload = {

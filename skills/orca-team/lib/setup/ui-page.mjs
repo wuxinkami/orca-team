@@ -892,12 +892,6 @@ export function renderSetupUiHtml({ token }) {
       return "跟随 Orca";
     }
 
-    function writeModeLabel(mode) {
-      if (mode === "all") return "写权: 全部代码";
-      if (mode === "design_artifacts") return "写权: 设计产物";
-      return "写权: 只读";
-    }
-
     function closeFloatingMenu() {
       const menu = document.getElementById("floatingMenu");
       if (floatState.anchor) floatState.anchor.classList.remove("open");
@@ -1250,7 +1244,6 @@ export function renderSetupUiHtml({ token }) {
                 title: "主协作者",
                 summary: "主协作者：对齐目标、统筹协作并汇总输出",
                 primary_deputy_mode: true,
-                write_claim_mode: "none",
                 user_facing: true,
                 enabled: true,
                 default_active: false,
@@ -1275,7 +1268,6 @@ export function renderSetupUiHtml({ token }) {
     function openAddRoleModal(packObj) {
       closeFloatingMenu();
       const bd = document.getElementById("modalBackdrop");
-      let writeMode = "none";
       bd.innerHTML =
         '<div class="modal-box" role="dialog" aria-modal="true">' +
           '<div class="panel-head">' +
@@ -1293,13 +1285,6 @@ export function renderSetupUiHtml({ token }) {
               '<label class="check-label"><input type="checkbox" id="newRolePrimaryDeputy" /><span>支持主副模式（最少 1 主 0 副，可加多副）</span></label>' +
               '<label class="check-label"><input type="checkbox" id="newRoleDefaultActive" /><span>默认激活</span></label>' +
             '</div>' +
-            '<div class="field-stack"><label>写单签发权限</label>' +
-              '<div class="radio-row" id="newRoleWriteRow">' +
-                '<label class="radio-card selected" data-wm="none"><input type="radio" name="nrWrite" value="none" checked /><div><strong>只读 / 不签发写单</strong><span>普通执行或只读协作</span></div></label>' +
-                '<label class="radio-card" data-wm="design_artifacts"><input type="radio" name="nrWrite" value="design_artifacts" /><div><strong>仅设计产物</strong><span>docs/specs/tickets 等</span></div></label>' +
-                '<label class="radio-card" data-wm="all"><input type="radio" name="nrWrite" value="all" /><div><strong>全部代码</strong><span>项目实施写单签发者</span></div></label>' +
-              '</div>' +
-            '</div>' +
           '</div>' +
           '<div class="panel-foot">' +
             '<span class="hint" style="margin:0;">添加后可点「编辑职责 MD」细化 roles/&lt;角色&gt;.md</span>' +
@@ -1313,12 +1298,6 @@ export function renderSetupUiHtml({ token }) {
       bd.onclick = (e) => { if (e.target === bd) closeModal(); };
       document.getElementById("modalCloseX").onclick = closeModal;
       document.getElementById("modalCancelBtn").onclick = closeModal;
-      bd.querySelectorAll('input[name="nrWrite"]').forEach((r) => {
-        r.onchange = () => {
-          writeMode = r.value;
-          bd.querySelectorAll("#newRoleWriteRow .radio-card").forEach((c) => c.classList.toggle("selected", c.dataset.wm === writeMode));
-        };
-      });
       document.getElementById("modalAddRoleBtn").onclick = () => {
         const rawId = document.getElementById("newRoleId").value.trim().toLowerCase();
         if (!/^[a-z][a-z0-9_-]*$/.test(rawId)) {
@@ -1339,7 +1318,6 @@ export function renderSetupUiHtml({ token }) {
           title,
           summary,
           primary_deputy_mode: pd,
-          write_claim_mode: writeMode,
           user_facing: pd || rawId === "secretary",
           enabled: true,
           default_active: defAct,
@@ -1422,7 +1400,6 @@ export function renderSetupUiHtml({ token }) {
             title: String(r.title || r.role).trim(),
             summary: String(r.summary || r.title || r.role).trim(),
             primary_deputy_mode: Boolean(r.primary_deputy_mode),
-            write_claim_mode: r.write_claim_mode || "none",
             user_facing: Boolean(r.user_facing),
             enabled: Boolean(r.enabled),
             default_active: Boolean(r.default_active),
@@ -1724,14 +1701,14 @@ export function renderSetupUiHtml({ token }) {
               '<span class="picker-btn-text">' + escapeHtml(
                 (p.task_worktree?.mode || "ask") === "ask" ? "ask（默认：开工确认表必问，动态选择）"
                 : p.task_worktree?.mode === "off" ? "off（默认留在当前工作区，可单次指定新开）"
-                : "auto（默认从基线新开临时工作区，可单次关闭）"
+                : "auto（默认隔离模式：仅秘书与 PM 留主控区，其余全进子 Worktree）"
               ) + '</span>' +
               '<span class="picker-btn-arrow"><span class="caret-icon"></span></span>' +
             '</button>' +
           '</div>' +
           '<div class="field-stack">' +
             '<label>默认基线分支（<code>task_worktree.base_branch</code>，可选）</label>' +
-            '<input type="text" class="control-input" id="packBaseBranchInput" placeholder="如 dev（留空则开工时填写）" value="' + escapeHtml(p.task_worktree?.base_branch || "") + '" />' +
+            '<input type="text" class="control-input" id="packBaseBranchInput" placeholder="如 dev（留空则默认取主控工作区当前分支）" value="' + escapeHtml(p.task_worktree?.base_branch || "") + '" />' +
           '</div>' +
         '</div>' +
         '<div class="pack-meta-row">' +
@@ -1876,7 +1853,6 @@ export function renderSetupUiHtml({ token }) {
           if (isPrimary) {
             html += '<div class="role-desc-actions">';
             if (!isSecretary) {
-              html += '<button type="button" class="btn btn-sm" data-pick-writemode="' + rIdx + '">' + escapeHtml(writeModeLabel(r.write_claim_mode || "none")) + '</button>';
               html += '<button type="button" class="btn btn-sm" data-toggle-pd="' + rIdx + '">' + (r.primary_deputy_mode ? "主副: 开" : "主副: 关") + '</button>';
             }
             html += '<button type="button" class="btn btn-sm btn-soft" data-edit-role-md="' + rIdx + '">编辑职责 MD' + (hasRoleMd ? "" : "（待补全）") + '</button>';
@@ -1908,7 +1884,7 @@ export function renderSetupUiHtml({ token }) {
         const modeLabels = {
           ask: "ask（默认：开工确认表必问，动态选择）",
           off: "off（默认留在当前工作区，可单次指定新开）",
-          auto: "auto（默认从基线新开临时工作区，可单次关闭）"
+          auto: "auto（默认隔离模式：仅秘书与 PM 留主控区，其余全进子 Worktree）"
         };
         openSingleMenu({
           key: "twmode:" + p.pack_id,
@@ -1919,7 +1895,7 @@ export function renderSetupUiHtml({ token }) {
           options: [
             { value: "ask", label: "ask（开工必问，推荐）", sub: "开工确认表必带 Worktree 选择题，按轮次或按任务动态决定" },
             { value: "off", label: "off（默认当前工作区）", sub: "默认留在主控工作区，单任务可随时指定新开" },
-            { value: "auto", label: "auto（默认新开临时工作区）", sub: "默认从基线分支懒创建临时 Orca Worktree，单任务可关闭" }
+            { value: "auto", label: "auto（默认隔离模式）", sub: "主控区仅留秘书与 PM，其余岗位一律自动进子 Orca Worktree（支持 1 PM 开多棵子 wt）" }
           ],
           onSelect: (val) => {
             p.task_worktree = { ...(p.task_worktree || { mode: "ask", base_branch: null }), mode: val };
@@ -1937,7 +1913,7 @@ export function renderSetupUiHtml({ token }) {
       document.getElementById("editOrchMdBtn").onclick = () => {
         openMdDrawer({
           title: "编辑总流程文档：" + p.pack_id + "/orchestration.md",
-          subtitle: "定义角色入场顺序、是否设秘书、开窗软约定、阶段与交付规则",
+          subtitle: "写协作流程和交付要求。可变设置引用 manifest.json 或 routing.json 字段，本单技能由邮件头提供。",
           initialValue: p.orchestration_md || "",
           placeholder: "# " + (p.title || p.pack_id) + "\\n\\n写清本策略的协作流程（也可只写要点，交由 Agent 补全后审阅）...",
           onSave: (val) => {
@@ -1962,29 +1938,7 @@ export function renderSetupUiHtml({ token }) {
         };
       }
 
-      // Wire per-role actions (write mode, primary-deputy toggle, role MD drawer, delete role)
-      panel.querySelectorAll("[data-pick-writemode]").forEach((btn) => {
-        btn.onclick = () => {
-          const rIdx = Number(btn.dataset.pickWritemode);
-          const r = p.roles[rIdx];
-          openSingleMenu({
-            key: "wm:" + p.pack_id + ":" + rIdx,
-            anchorEl: btn,
-            title: "选择 " + r.role + " 的写单签发权限",
-            currentValue: r.write_claim_mode || "none",
-            minWidth: 220,
-            options: [
-              { value: "none", label: "只读 / 不签发写单", sub: "仅可接单或只读协作，不可自行签发写单" },
-              { value: "design_artifacts", label: "仅设计产物", sub: "可签发 docs/specs/tickets 等设计路径写单" },
-              { value: "all", label: "全部代码（实施签发者）", sub: "可签发和释放项目实施写单" }
-            ],
-            onSelect: (val) => {
-              r.write_claim_mode = val;
-              btn.textContent = writeModeLabel(val);
-            }
-          });
-        };
-      });
+      // Wire per-role actions (primary-deputy toggle, role MD drawer, delete role)
       panel.querySelectorAll("[data-toggle-pd]").forEach((btn) => {
         btn.onclick = () => {
           const r = p.roles[Number(btn.dataset.togglePd)];
@@ -2001,7 +1955,7 @@ export function renderSetupUiHtml({ token }) {
           const r = p.roles[rIdx];
           openMdDrawer({
             title: "编辑岗位职责：" + p.pack_id + "/roles/" + r.role + ".md",
-            subtitle: "定义该角色的具体职责、协作红线、输入输出与交接要求",
+            subtitle: "职责和简述写清分工、产出与交接要求。默认技能在岗位配置中选择，无需在这里列出。",
             initialValue: r.role_md || "",
             extraMetaHtml:
               '<div class="grid-2">' +
@@ -2352,7 +2306,6 @@ export function renderSetupUiHtml({ token }) {
             title: r.title,
             summary: r.summary,
             primary_deputy_mode: Boolean(r.primary_deputy_mode),
-            write_claim_mode: r.write_claim_mode || "none",
             user_facing: Boolean(r.user_facing),
             enabled: r.enabled !== false,
             default_active: Boolean(r.default_active),

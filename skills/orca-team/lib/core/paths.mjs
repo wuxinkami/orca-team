@@ -71,21 +71,3 @@ export function safeJoinUnder(baseDir, ...segments) {
   }
   return target;
 }
-
-export function pathCovers(parentPath, childPath) {
-  return parentPath === "." || parentPath === childPath || childPath.startsWith(`${parentPath}/`);
-}
-
-export function pathsOverlap(pathA, pathB) {
-  return pathCovers(pathA, pathB) || pathCovers(pathB, pathA);
-}
-
-const defaultDesignPaths = ["GLOSSARY.md", "GLOSSARY-MAP.md", "docs/", "specs/", "tickets/", "prototypes/", "prototype/", ".scratch/"];
-
-export function isDesignArtifactPath(relative, allowlist = defaultDesignPaths) {
-  if (typeof relative !== "string" || !relative || relative === "." || relative.includes("\\") ||
-      relative.split("/").some(part => part === ".." || part === "." || !part)) return false;
-  return allowlist.some(entry => typeof entry === "string" && (
-    entry.endsWith("/") ? pathCovers(entry.slice(0, -1), relative) : entry === relative
-  ));
-}

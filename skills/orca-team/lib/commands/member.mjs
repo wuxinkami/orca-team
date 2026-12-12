@@ -29,6 +29,7 @@ export async function memberCommand({ sub, flags, multi, homeDir, context }) {
       baseBranch: flags["base-branch"] || null,
       branch: flags.branch || null,
       worktreeName: flags["worktree-name"] || null,
+      targetWorktree: flags["target-worktree"] || null,
       newWorktree: Boolean(flags["new-worktree"]),
       forward: hasTask ? readBody(flags, { textKey: "forward-text", fileKey: "forward-file" }) : undefined
     });
@@ -55,7 +56,6 @@ export async function memberCommand({ sub, flags, multi, homeDir, context }) {
       packSource: flags.pack !== undefined ? "round" : (effective.active_pack_source === "round" ? "round" : "config"),
       effective,
       seatTier: flags["seat-tier"] || null,
-      designArtifactPaths: multi["design-artifact-path"]?.length ? multi["design-artifact-path"] : null,
       worktreeMode: flags["worktree-mode"] || null,
       baseBranch: flags["base-branch"] || null
     });
@@ -76,7 +76,10 @@ export async function memberCommand({ sub, flags, multi, homeDir, context }) {
     const opened = await openConfiguredMembers({ ctx, homeDir, role: flags.role, requested: flags.candidate ? [flags.candidate] : [],
       taskId: flags.task, specPath: flags.spec, displayName: flags.name, surface: flags.surface, packId: flags.pack,
       preAllocatedPacketId: flags["pre-packet-id"], retryLaunch: flags["retry-launch"],
-      seatTier: flags["seat-tier"], designArtifactPaths: multi["design-artifact-path"],
+      seatTier: flags["seat-tier"],
+      worktreeMode: flags["worktree-mode"] || null, baseBranch: flags["base-branch"] || null,
+      branch: flags.branch || null, worktreeName: flags["worktree-name"] || null,
+      targetWorktree: flags["target-worktree"] || null, newWorktree: Boolean(flags["new-worktree"]),
       forward: firstTask, structured: Boolean(flags["packet-file"] && firstTask?.startsWith("schema: orca-team/packet/v1")) });
     result = opened.opened[0];
   } else if (sub === "close") {

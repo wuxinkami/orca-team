@@ -109,7 +109,7 @@ export async function handoffCommand({ sub, flags, multi, homeDir, context }) {
         resumed_existing: true,
         already_sent: true,
         delivery: ho.stop_control_msg_id ? { reused_existing: true, messageId: ho.stop_control_msg_id } : null,
-        status_note: `该换代已处于阶段 "${ho.stage}"，已返回当前状态，未向旧代重复发送停写单。`
+        status_note: `该换代已处于阶段 "${ho.stage}"，已返回当前状态，未向旧代重复发送交接请求。`
       };
     }
 
@@ -142,7 +142,7 @@ export async function handoffCommand({ sub, flags, multi, homeDir, context }) {
         },
         multi
       });
-      sealPacket(ctx, eff.pack, record);
+      sealPacket(ctx, record);
       snap = readImmutablePacketSnapshot(ctx.runtimeDir, packetId);
     }
     const liveRoster = await listRoster(ctx);
@@ -297,7 +297,6 @@ export async function handoffCommand({ sub, flags, multi, homeDir, context }) {
       verifiedVerifyMessage,
       liveSuccessorInstance,
       verifiedSummary: flags["verified-summary"] || null,
-      newPacketIds: multi["new-packet-id"] || []
     });
   } else {
     throw new OrcaTeamError("ERR_UNKNOWN_COMMAND", `Unknown handoff subcommand "${sub}".`);

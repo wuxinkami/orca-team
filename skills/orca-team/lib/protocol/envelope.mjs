@@ -33,7 +33,7 @@ function formatSkillsLine(skillEntries = []) {
 
 function shouldShowWorkerPolicy({ freshWorkerPerTask, recipientRole, pack }) {
   if (!freshWorkerPerTask || !recipientRole) return false;
-  if (recipientRole === pack?.manifest?.claim_policy?.dev_phase_issuer_role) return true;
+  if (recipientRole === pack?.manifest?.pm_role) return true;
   return getPackWorkerRoles(pack).has(recipientRole);
 }
 
@@ -57,10 +57,9 @@ export function composeMailEnvelope({
   taskId = null,
   kind = "light",
   skillEntries = [],
-  writeClaimId = null,
-  writeScope = [],
   freshWorkerPerTask = false,
   taskWorktree = null,
+  taskPaths = [],
   replyToAddress = null,
   extraDirectives = [],
   body = ""
@@ -85,10 +84,12 @@ export function composeMailEnvelope({
   if (taskId) wsParts.push(`任务：${taskId}`);
   if (wsParts.length) lines.push(`- 工作区与模式：${wsParts.join(" ｜ ")}`);
 
+  if (taskPaths.length) lines.push("- 相关文件：" + JSON.stringify(taskPaths));
+
   const docParts = [];
   if (orchPath) docParts.push(`流程：${orchPath}`);
   if (roleDoc) docParts.push(`岗位：${roleDoc}`);
-  if (docParts.length) lines.push(`- 规则文档（收件方按需自读）：${docParts.join("；")}`);
+  if (docParts.length) lines.push(`- 规则文档（首次办事必读）：${docParts.join("；")}`);
 
   const skillText = formatSkillsLine(skillEntries);
   const skillSuffix = skillEntries?.length ? "（请由收件方自行加载并遵守，发件方不代读）" : "";
@@ -96,26 +97,20 @@ export function composeMailEnvelope({
 
   if (shouldShowWorkerPolicy({ freshWorkerPerTask, recipientRole, pack })) {
     lines.push(
-      "- 执行者复用策略：不复用模式（fresh_worker_per_task=true）— 前后端等执行成员单次任务完工并释放写单后即关闭/退役，下个任务须新开成员保持上下文干净，禁止向已完工执行成员派发新任务。"
+      "- 执行者复用策略：不复用模式（fresh_worker_per_task=true）— 前后端等执行成员单次任务完工后即关闭/退役，下个任务须新开成员保持上下文干净，禁止向已完工执行成员派发新任务。"
     );
   }
 
   if (taskWorktree) {
     if (taskWorktree.path && taskWorktree.worktree_id) {
       lines.push(
-        `- 任务临时工作树：${taskWorktree.path}（分支：${taskWorktree.branch || "未命名"}，基线：${taskWorktree.base_branch || "未指定"}，Worktree ID：${taskWorktree.worktree_id}；代码修改与测试均在此临时工作树内进行，合入基线由 Git 执行）`
+        `- 任务托管子工作树：${taskWorktree.path}（名称：${taskWorktree.name || "未命名"}，分支：${taskWorktree.branch || "未命名"}，基线：${taskWorktree.base_branch || "未指定"}，Worktree ID：${taskWorktree.worktree_id}；所有文件修改与验证均在此子工作树内进行，完工后由 merger 串行合回基线分支）`
       );
     } else if (taskWorktree.worktree_mode === "new") {
       lines.push(
-        `- 任务工作树策略：新开临时 Orca Worktree 模式（基线分支：${taskWorktree.base_branch || "未指定"}；当前处于领单/设计期尚未建树，首次为本任务开启代码实施/测试/审查成员时由秘书自动从基线分支懒创建并绑定本任务）`
+        `- 任务工作树策略：隔离模式（new，默认基线：${taskWorktree.base_branch || "未指定"}；主控工作区仅保留秘书与 PM，开启 grill/开发/测试/审查/合入/翻译等任何非秘书/非 PM 成员时均自动创建或进入子 Worktree；单个 PM 可按切片用 --new-worktree 并行开多棵子 Worktree，用 --target-worktree 定向派人）`
       );
     }
-  }
-
-  if (writeClaimId && Array.isArray(writeScope) && writeScope.length > 0) {
-    lines.push(`- 写权状态：已授权写单 ${writeClaimId}，可改路径：${JSON.stringify(writeScope)}（写前须先 claim check）`);
-  } else {
-    lines.push("- 写权状态：只读（本信未授权写单，禁止修改业务文件）");
   }
 
   const mustVerify = requiredSkillsForVerification(skillEntries);
@@ -142,7 +137,7 @@ export function composeMailEnvelope({
 
 export function resolveSenderActor(roster, caller) {
   if (!caller) return null;
-  // Strictly use callerMatchesRecord (same session-identity predicate as assertOnDutySecretary / claim checks)
+  // Strictly use callerMatchesRecord (same session-identity predicate as assertOnDutySecretary)
   // so a terminal that swapped sessions via /clear NEVER gets mislabeled as the old secretary or old PM!
   if (roster?.secretary && callerMatchesRecord(caller, roster.secretary, { allowUnpinnedSession: true })) {
     const sec = roster.secretary;

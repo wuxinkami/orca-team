@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { isDesignArtifactPath, normalizeWorkspacePath, pathCovers, pathsOverlap, safeJoinUnder } from "../skills/orca-team/lib/core/paths.mjs";
+import { normalizeWorkspacePath, safeJoinUnder } from "../skills/orca-team/lib/core/paths.mjs";
 import {
   deriveWorkspaceKey,
   resolveWorkspaceFromRows,
@@ -21,7 +21,7 @@ import {
   assertRuntimeConsistent
 } from "../skills/orca-team/lib/lock.mjs";
 
-test("core paths preserve segment boundaries, resolve new children, and confine design and runtime paths", () => {
+test("core paths resolve new children and confine runtime paths", () => {
   const base = fs.mkdtempSync(path.join(os.tmpdir(), "orca-path-"));
   const workspaceRoot = path.join(base, "workspace");
   const outside = path.join(base, "outside");
@@ -34,10 +34,6 @@ test("core paths preserve segment boundaries, resolve new children, and confine 
   assert.equal(normalizeWorkspacePath("..notes.md", { workspaceRoot }), "..notes.md");
   assert.throws(() => normalizeWorkspacePath("foreign/new", { workspaceRoot }), { code: "ERR_PATH_OUTSIDE_WORKSPACE" });
   assert.throws(() => normalizeWorkspacePath("foreign/../outside/new", { workspaceRoot }), { code: "ERR_PATH_OUTSIDE_WORKSPACE" });
-  assert.equal(pathCovers("src/app", "src/apple"), false);
-  assert.equal(pathsOverlap("src/app/view", "src/app"), true);
-  assert.equal(isDesignArtifactPath("docs/spec"), true);
-  for (const name of [".", "docs2", "GLOSSARY.md/code", "docs/../src/app"]) assert.equal(isDesignArtifactPath(name), false);
   assert.throws(() => safeJoinUnder(workspaceRoot, "foreign", "file"), { code: "ERR_PATH_ESCAPE" });
   assert.throws(() => safeJoinUnder(workspaceRoot, "../outside", "file"), { code: "ERR_PATH_ESCAPE" });
   assert.equal(safeJoinUnder(workspaceRoot, "snapshots", "one.json"), path.join(fs.realpathSync(workspaceRoot), "snapshots", "one.json"));
@@ -321,7 +317,7 @@ test("scoped pending-ops clears only own op_id, allows legitimate in-flight ops,
   assert.ok(pending.ops.op_2);
   finishPendingOp(dir, "op_2");
 
-  // Cross-table crash inconsistency: write-claim locked with handoff_id that roster seat does not match -> FREEZE
+  // An orphaned entry from a previous version cannot freeze the workspace.
   atomicWriteJson(path.join(dir, "roster.json"), {
     schema_version: 1,
     seats: { s1: { seat_id: "s1", current_member_id: "m1", handoff_id: null } },
@@ -331,13 +327,9 @@ test("scoped pending-ops clears only own op_id, allows legitimate in-flight ops,
     schema_version: 1,
     claims: { pkt_1: { packet_id: "pkt_1", seat_id: "s1", status: "handoff_locked", handoff_id: "ho_orphan" } }
   });
-  assert.throws(
-    () => assertRuntimeConsistent(dir),
-    (err) => err.code === "ERR_RUNTIME_INCONSISTENT"
-  );
+  assert.doesNotThrow(() => assertRuntimeConsistent(dir));
 
   // Dead crashed cross-table pending op -> FREEZE
-  atomicWriteJson(path.join(dir, "write-claims.json"), { schema_version: 1, claims: {} });
   beginPendingOp(dir, { op_id: "op_crashed", kind: "handoff_complete", pid: 999999, hostname: os.hostname() });
   assert.throws(
     () => assertRuntimeConsistent(dir, { isPidAlive: () => "dead" }),
@@ -345,25 +337,6 @@ test("scoped pending-ops clears only own op_id, allows legitimate in-flight ops,
   );
   finishPendingOp(dir, "op_crashed");
 
-  // Half-committed handoff complete (new active superseded claim while seat still has handoff_id) -> FREEZE
-  atomicWriteJson(path.join(dir, "roster.json"), {
-    schema_version: 1,
-    seats: { s1: { seat_id: "s1", current_member_id: "m1", handoff_id: "ho_half" } },
-    members: {
-      m1: { member_id: "m1", seat_id: "s1", status: "retired" },
-      m2: { member_id: "m2", seat_id: "s1", status: "pending_verification" }
-    }
-  });
-  atomicWriteJson(path.join(dir, "write-claims.json"), {
-    schema_version: 1,
-    claims: {
-      pkt_new: { packet_id: "pkt_new", seat_id: "s1", recipient_member_id: "m2", recipient_managed: true, status: "active", supersedes_packet_id: "pkt_old" }
-    }
-  });
-  assert.throws(
-    () => assertRuntimeConsistent(dir),
-    (err) => err.code === "ERR_RUNTIME_INCONSISTENT"
-  );
 });
 
 test("fetchAllWorktreePsRows expands truncated listings using --limit totalCount and preserves installationId", async () => {

@@ -24,22 +24,19 @@ import {
   validateSafeId
 } from "../lock.mjs";
 import { readPacketDelivery, reconcileEarlyReceipts } from "../protocol/delivery.mjs";
-import { getClaimsPath, readWriteClaims } from "../runtime/claim-store.mjs";
-import { normalizeWorkspacePath } from "../core/paths.mjs";
 import { verifyAndPinMemberLiveInstance } from "./session-sync.mjs";
 import { buildColdStartRoster, ensureActiveRoundInRoster, memberRoundIds, saveRosterWithSessionLogs, withSessionLogWarning } from "./rounds.mjs";
-import { getActiveManagedWorktrees, managedWorktreeToWorkspaceObject, mintNextTaskId, resolveMemberWorkspace, upsertTaskPolicyInRoster } from "./worktrees.mjs";
+import { getActiveManagedWorktrees, managedWorktreeToWorkspaceObject, mintNextTaskId, resolveHomeCurrentBranch, resolveMemberWorkspace, upsertTaskPolicyInRoster } from "./worktrees.mjs";
 
 import { assertControlCaller, assertOnDutySecretary, buildControllerRecord, getRosterPath, readRoster } from "../runtime/roster-store.mjs";
 export { assertControlCaller, assertOnDutySecretary, getRosterPath, readRoster } from "../runtime/roster-store.mjs";
 export { inspectTerminalInstance, rowBelongsToWorkspace } from "../orca/identity.mjs";
 export { syncMemberSessionFromHost, verifyAndPinMemberLiveInstance } from "./session-sync.mjs";
 
-import { buildMinimalLaunchPrompt, listOtherPackExclusiveRoles, loadPackForPreview, normalizePackRole } from "../packs/registry.mjs";
+import { buildMinimalLaunchPrompt, getRoleWorktreePlacement, listOtherPackExclusiveRoles, loadPackForPreview, normalizePackRole } from "../packs/registry.mjs";
 import { isRoleName, isValidBranchName } from "../packs/manifest.mjs";
 export { buildMinimalLaunchPrompt } from "../packs/registry.mjs";
 import { assertSinglePmReservation, resolveLaunchSeatTier, resolvePolicyPack, selectedPackId } from "./policy.mjs";
-export { delegatePmTask, revokePmDelegation } from "./policy.mjs";
 
 const ROLE_LABELS = {
   secretary: "秘书",
@@ -180,7 +177,7 @@ export function secretaryBind({ runtimeDir, workspace, caller, orchestration = n
     let roster;
     if (isLateBind) {
       // Late secretary binding on a cold-started workspace (ADR 0006): preserve ALL existing
-      // seats, members, rounds, write claims, and the active round's confirmed Session Schedule!
+      // seats, members, rounds, and the active round's confirmed Session Schedule!
       roster = existing;
       roster.secretary = secretaryRecord;
       roster.members = roster.members || {};
@@ -556,7 +553,6 @@ export function assignPmTask({
 
     if (unassign) {
       delete roster.pm_assignments[safeTask];
-      if (roster.pm_delegations) delete roster.pm_delegations[safeTask];
       atomicWriteJson(getRosterPath(runtimeDir), roster);
       return { task_id: safeTask, assigned_pm: null };
     }
@@ -566,8 +562,8 @@ export function assignPmTask({
     }
     const mem = roster.members?.[memberId];
     const pmSeat = roster.seats?.[mem?.seat_id];
-    const policy = pmSeat && resolvePolicyPack(pack, pmSeat.pack_id || selectedPackId(pack, roster)).manifest.claim_policy;
-    if (!pmSeat || mem.status !== "active" || mem.role !== policy.dev_phase_issuer_role) {
+    const pmRole = pmSeat && resolvePolicyPack(pack, pmSeat.pack_id || selectedPackId(pack, roster)).manifest.pm_role;
+    if (!pmSeat || mem.status !== "active" || mem.role !== pmRole) {
       throw new OrcaTeamError(
         "ERR_INVALID_PM_MEMBER",
         `Member "${memberId}" is not an active PM in this workspace (role="${mem?.role || "missing"}", status="${mem?.status || "missing"}").`,
@@ -580,9 +576,6 @@ export function assignPmTask({
         `PM "${memberId}" is bound to task seat "${pmSeat.task_id}" and cannot also be assigned "${safeTask}".`,
         { memberId, seatTaskId: pmSeat.task_id, taskId: safeTask }
       );
-    }
-    if (roster.pm_delegations?.[safeTask]?.primary_seat_id !== pmSeat?.seat_id && roster.pm_delegations) {
-      delete roster.pm_delegations[safeTask];
     }
     roster.pm_assignments[safeTask] = pmSeat.seat_id;
     atomicWriteJson(getRosterPath(runtimeDir), roster);
@@ -630,12 +623,6 @@ function buildLaunchFingerprint({ role, candidate, surface, workspace, effective
   };
 }
 
-function normalizeDesignScopes(paths, workspace) {
-  if (paths == null) return null;
-  if (!Array.isArray(paths)) throw new OrcaTeamError("ERR_INVALID_PATH", "Design artifact paths must be a list.");
-  return [...new Set(paths.map(entry => normalizeWorkspacePath(entry, workspace)))].sort();
-}
-
 export async function spawnMember({
   runtimeDir,
   orcaClient,
@@ -654,7 +641,6 @@ export async function spawnMember({
   promptBuilder = null,
   seatTier = null,
   autoTier = false,
-  designArtifactPaths = null,
   orchestrationMeta = null,
   paneOnly = false,
   homeDir = null, sessionDir = null,
@@ -760,11 +746,6 @@ export async function spawnMember({
       effectiveTier = resolveLaunchSeatTier({ roster, pending, role: canonicalRole, taskId: effectiveTaskId, pack: effectivePack,
         seatTier: requestedTier, autoTier: !recoveredOp && autoTier, retryOpId: recoveredOp?.op_id });
       assertRuntimeConsistent(runtimeDir, { ignorePendingOpIds: recoveredOp ? new Set([recoveredOp.op_id]) : null });
-      const reservedPaths = normalizeDesignScopes(recoveredOp?.design_artifact_paths, workspace);
-      designArtifactPaths = normalizeDesignScopes(designArtifactPaths, workspace) ?? reservedPaths;
-      if (recoveredOp && JSON.stringify(designArtifactPaths) !== JSON.stringify(reservedPaths)) {
-        throw new OrcaTeamError("ERR_RETRY_PARAMS_MISMATCH", "Retry the launch with its original design artifact paths.");
-      }
 
       if (recoveredOp) {
         opId = recoveredOp.op_id;
@@ -803,7 +784,6 @@ export async function spawnMember({
         pack_id: packId,
         round_id: roundId,
         seat_role_tier: effectiveTier,
-        design_artifact_paths: designArtifactPaths,
         display_name: finalDisplayName,
         task_id: effectiveTaskId || null,
         spec_path: effectiveSpecPath || null,
@@ -875,7 +855,6 @@ export async function spawnMember({
             pack_id: packId,
             round_id: roundId,
             seat_role_tier: effectiveTier,
-            design_artifact_paths: designArtifactPaths,
             display_name: finalDisplayName,
             task_id: effectiveTaskId || null,
             spec_path: effectiveSpecPath || null,
@@ -942,7 +921,6 @@ export async function spawnMember({
       role: canonicalRole,
       pack_id: packId,
       seat_role_tier: effectiveTier,
-      design_artifact_paths: designArtifactPaths,
       task_id: effectiveTaskId || null,
       spec_path: effectiveSpecPath || null,
       display_name: finalDisplayName,
@@ -1290,7 +1268,6 @@ export async function joinMember({
   packSource = "config",
   effective = null,
   seatTier = null,
-  designArtifactPaths = null,
   worktreeMode = null,
   baseBranch = null,
   homeDir = null,
@@ -1445,8 +1422,8 @@ export async function joinMember({
     }
 
     const pending = readPendingOps(runtimeDir);
-    const devIssuerRole = effectivePack.manifest?.claim_policy?.dev_phase_issuer_role || null;
-    const isDevLead = Boolean(devIssuerRole && canonicalRole === devIssuerRole);
+    const pmRole = effectivePack.manifest?.pm_role || null;
+    const isDevLead = Boolean(pmRole && canonicalRole === pmRole);
     const leadMode = Boolean(
       effectivePack.roles?.[canonicalRole]?.multi_candidate_lead_mode ||
       effectivePack.roles?.[canonicalRole]?.primary_deputy_mode
@@ -1454,14 +1431,56 @@ export async function joinMember({
     const isGitHome = workspace.workspaceType === "worktree";
     const prePackConf = getPackKickoffConfirmation(roster, packId);
 
+    const memberWs = targetInfo.targetWorkspace || workspace;
+    const isOnHomeWorkspace =
+      !memberWs?.worktreeId ||
+      !workspace?.worktreeId ||
+      memberWs.worktreeId === workspace.worktreeId;
+    const rolePlacement = getRoleWorktreePlacement(effectivePack, canonicalRole);
+
     let resolvedTaskId = taskId !== null && taskId !== undefined && String(taskId).trim() !== ""
       ? String(taskId).trim()
       : null;
     if (resolvedTaskId === "auto") {
       resolvedTaskId = mintNextTaskId(roster);
     }
+    if (!resolvedTaskId && !isOnHomeWorkspace && memberWs?.worktreeId) {
+      resolvedTaskId = roster.managed_worktrees?.[memberWs.worktreeId]?.task_id || null;
+    }
     if (resolvedTaskId) {
       validateSafeId(resolvedTaskId, "task_id");
+    }
+
+    // ADR 0009: Enforce Pure Home Workspace boundary for user-opened pane joins under "new" isolation mode.
+    // On a Git Home Workspace, only "home"-placed roles (secretary via secretary bind, pm primary+deputy,
+    // or custom roles explicitly setting worktree_placement: "home") may join when "new" isolation is active.
+    if (isGitHome && isOnHomeWorkspace && rolePlacement === "task") {
+      const existingTaskForJoin = resolvedTaskId ? roster.tasks?.[resolvedTaskId] : null;
+      const effectiveJoinIsolation =
+        normalizedWtMode === "new"
+          ? "new"
+          : existingTaskForJoin?.worktree_mode === "new"
+            ? "new"
+            : existingTaskForJoin?.worktree_mode === "local"
+              ? "local"
+              : prePackConf?.worktree_choice === "new"
+                ? "new"
+                : !prePackConf?.worktree_choice && effective?.task_worktree?.mode === "auto"
+                  ? "new"
+                  : "local";
+      if (effectiveJoinIsolation === "new") {
+        throw new OrcaTeamError(
+          "ERR_HOME_WORKSPACE_ROLE_FORBIDDEN",
+          `Role "${canonicalRole}" cannot join on the Git Home Workspace under worktree isolation ("new") mode; open it into a child Managed Task Worktree or run member join from a pane opened inside that child worktree.`,
+          {
+            role: canonicalRole,
+            packId,
+            worktreePlacement: rolePlacement,
+            worktreeChoice: prePackConf?.worktree_choice || effective?.task_worktree?.mode || null,
+            taskId: resolvedTaskId
+          }
+        );
+      }
     }
 
     let taskPolicyToRecord = null;
@@ -1486,6 +1505,7 @@ export async function joinMember({
           existingTask?.base_branch ||
           prePackConf?.base_branch ||
           effective?.task_worktree?.base_branch ||
+          resolveHomeCurrentBranch(workspace) ||
           null;
         if (normalizedWtMode === "new" && !effectiveBase) {
           throw new OrcaTeamError(
@@ -1525,7 +1545,6 @@ export async function joinMember({
       seatTier,
       autoTier: isDevLead || leadMode
     });
-    const normalizedDesignPaths = normalizeDesignScopes(designArtifactPaths, targetInfo.targetWorkspace || workspace);
 
     const round = ensureActiveRoundInRoster(roster, { packId, packSource, now });
     const seatId = makeId(`seat_${canonicalRole}`);
@@ -1541,14 +1560,12 @@ export async function joinMember({
       role: ctrl.role || null,
       session_ref: ctrl.session_ref || null
     };
-    const memberWs = targetInfo.targetWorkspace || workspace;
 
     const seat = {
       seat_id: seatId,
       role: canonicalRole,
       pack_id: packId,
       seat_role_tier: effectiveTier,
-      design_artifact_paths: normalizedDesignPaths,
       task_id: resolvedTaskId || null,
       spec_path: specPath || null,
       display_name: finalDisplayName,
@@ -1702,22 +1719,6 @@ export function leaveMember({
         "ERR_HANDOFF_IN_PROGRESS",
         `Member "${target.member_id}" belongs to seat "${target.seat_id}" which is in active handoff "${seat?.handoff_id || "pending"}"; complete handoff instead of leaving.`,
         { memberId: target.member_id, seatId: target.seat_id, handoffId: seat?.handoff_id || null }
-      );
-    }
-
-    const claimsDoc = readWriteClaims(runtimeDir);
-    const heldClaims = Object.values(claimsDoc.claims || {}).filter(
-      (c) =>
-        (c.status === "active" || c.status === "handoff_locked") &&
-        (c.recipient_member_id === target.member_id ||
-          c.issued_by_member_id === target.member_id ||
-          (target.seat_id && c.issued_by_seat_id === target.seat_id))
-    );
-    if (heldClaims.length > 0) {
-      throw new OrcaTeamError(
-        "ERR_MEMBER_HAS_ACTIVE_CLAIMS",
-        `Member "${target.member_id}" still holds or issued ${heldClaims.length} unfinished write claim(s) [${heldClaims.map((c) => c.packet_id).join(", ")}]; release or hand off before leaving.`,
-        { memberId: target.member_id, heldClaimIds: heldClaims.map((c) => c.packet_id) }
       );
     }
 
@@ -2028,22 +2029,6 @@ export async function closeMember({
       if (target.address === secAddress || (roster.secretary && target.address === roster.secretary.address)) {
         throw new OrcaTeamError("ERR_CANNOT_CLOSE_SECRETARY", "Refusing to close the active controller/secretary session.");
       }
-      // Refuse closing a member that still holds OR issued active/handoff_locked write claims!
-      const claimsDoc = readWriteClaims(runtimeDir);
-      const heldClaims = Object.values(claimsDoc.claims || {}).filter(
-        (c) =>
-          (c.status === "active" || c.status === "handoff_locked") &&
-          (c.recipient_member_id === memberId ||
-            c.issued_by_member_id === memberId ||
-            (target.seat_id && c.issued_by_seat_id === target.seat_id))
-      );
-      if (heldClaims.length > 0) {
-        throw new OrcaTeamError(
-          "ERR_MEMBER_HAS_ACTIVE_CLAIMS",
-          `Member "${memberId}" still holds or issued ${heldClaims.length} unfinished write claim(s) [${heldClaims.map((c) => c.packet_id).join(", ")}]; release or hand off before closing.`,
-          { memberId, heldClaimIds: heldClaims.map((c) => c.packet_id) }
-        );
-      }
       // Refuse closing a member while an outbound mail delivery, unknown formal mail, or uncertain forwarded task is unsettled!
       const inFlightMail = hasInFlightMailForTarget(runtimeDir, {
         seatId: target.seat_id || null,
@@ -2070,7 +2055,7 @@ export async function closeMember({
         if ((unfinishedDispatches.length > 0 || activeForwards.length > 0) && !standbyCheck.discardReadonly) {
           throw new OrcaTeamError(
             "ERR_MEMBER_ACTIVE_TASK",
-            `Member "${memberId}" already received active task(s) or unfinished read-only dispatch(es); complete, hand off, or pass --discard-readonly to explicitly cancel.`,
+            `Member "${memberId}" already received active task(s) or unfinished dispatch(es); complete, hand off, or pass --discard-readonly to explicitly cancel.`,
             {
               memberId,
               packetIds: unfinishedDispatches,
@@ -2168,7 +2153,7 @@ export async function closeMember({
           { memberId, surface: target.surface }
         );
       }
-      // Reserve exclusive "closing" status INSIDE the lock BEFORE calling host so dispatch/claims/handoff/close are mutually exclusive!
+      // Reserve exclusive "closing" status INSIDE the lock BEFORE calling host so dispatch/handoff/close are mutually exclusive!
       prevStatus = target.status;
       target.status = "closing";
       atomicWriteJson(getRosterPath(runtimeDir), roster);
@@ -2657,8 +2642,6 @@ export async function reconcileRoster({
 
     const knownAddresses = new Set(Object.values(roster.members || {}).map((m) => m.address).filter(Boolean));
     const unknownLiveTerminals = liveTerminals.filter((t) => t.agentIdentity && !knownAddresses.has(t.handle));
-    const claimsDoc = readWriteClaims(runtimeDir);
-    let claimsUpdated = false;
     const activeRound = ensureActiveRoundInRoster(roster);
     const dirtyRounds = new Set([activeRound.round_id]);
 
@@ -2695,9 +2678,8 @@ export async function reconcileRoster({
             hostId: matchedTerm.executionHostId || matchedTerm.hostId };
           liveInst.sessionRef = computeSessionRef(liveInst);
           try {
-            const result = verifyAndPinMemberLiveInstance({ member: mem, liveInst, workspace, claimsDoc });
-            if (result.pinned || result.claimsUpdated) for (const id of memberRoundIds(roster, mem)) dirtyRounds.add(id);
-            if (result.claimsUpdated) claimsUpdated = true;
+            const result = verifyAndPinMemberLiveInstance({ member: mem, liveInst, workspace });
+            if (result.pinned) for (const id of memberRoundIds(roster, mem)) dirtyRounds.add(id);
             if (isTerminalSecretary) {
               verifyAndPinMemberLiveInstance({ member: roster.secretary, liveInst, workspace });
             }
@@ -2757,17 +2739,14 @@ export async function reconcileRoster({
               unknown_live_handles: unknownLiveTerminals.map((t) => t.handle)
             });
           } else if (isCrossTableHandoff) {
-            // Only clear dead cross-table handoff ops if roster, write-claims, and handoff state actually agree!
+            // Only clear dead cross-table handoff ops if roster and handoff state actually agree!
             const hoFile = op.handoff_id ? path.join(runtimeDir, "handoffs", `${op.handoff_id}.state.json`) : null;
             const hoState = hoFile && fs.existsSync(hoFile) ? readJsonIfExists(hoFile, null) : null;
             const seat = op.seat_id ? roster.seats?.[op.seat_id] : null;
-            const hasOrphanLocked = Object.values(claimsDoc.claims || {}).some(
-              (c) => c.status === "handoff_locked" && c.handoff_id === op.handoff_id && seat?.handoff_id !== op.handoff_id
-            );
-            const hasHalfComplete = Object.values(claimsDoc.claims || {}).some(
-              (c) => c.status === "active" && c.supersedes_packet_id && c.seat_id === op.seat_id && seat?.handoff_id
-            );
-            if (!hoState || hasOrphanLocked || hasHalfComplete) {
+            const consistent = hoState && seat && (hoState.stage === "completed"
+              ? !seat.handoff_id && seat.current_member_id === hoState.new_member_id
+              : seat.handoff_id === op.handoff_id);
+            if (!consistent) {
               report.retained_ambiguous_ops.push({
                 op_id: opId,
                 kind: op.kind,
@@ -2828,7 +2807,6 @@ export async function reconcileRoster({
       }
     }
 
-    if (claimsUpdated) atomicWriteJson(getClaimsPath(runtimeDir), claimsDoc);
     for (const id of [...report.restored, ...report.marked_unverified]) dirtyRounds.add(roster.members[id].round_id);
     const logRes = saveRosterWithSessionLogs({ runtimeDir, roster, homeDir, sessionDir, roundIds: [...dirtyRounds] });
     return withSessionLogWarning(report, logRes);
@@ -2865,11 +2843,20 @@ function findUncertainDeliveriesForMember(runtimeDir, member) {
   return uncertain;
 }
 
-function findUnfinishedDispatchesForMember(runtimeDir, member) {
+export function hasCompletedDispatch(delivery, snapshot, member) {
+  const stages = delivery.stages || {};
+  const completion = stages[`completed:member:${member.member_id}:g${member.gen ?? 1}`]
+    ?? stages[`completed:${member.address}`]
+    ?? (member.mail_sender_address && stages[`completed:${member.mail_sender_address}`]);
+  if (!completion?.msg_id && !delivery.accepted_receipts?.completed) return false;
+  const required = requiredSkillsForVerification(snapshot?.metadata?.skill_entries || []);
+  return required.length === 0 || completion?.meta?.skill_evidence_verified === true;
+}
+
+export function findUnfinishedDispatchesForMember(runtimeDir, member) {
   const packetsDir = path.join(runtimeDir, "packets");
   if (!fs.existsSync(packetsDir)) return [];
   const active = [];
-  const completedStageKey = `completed:member:${member.member_id}:g${member.gen ?? 1}`;
   for (const name of fs.readdirSync(packetsDir)) {
     if (!name.endsWith(".json")) continue;
     const pid = name.slice(0, -5);
@@ -2884,18 +2871,13 @@ function findUnfinishedDispatchesForMember(runtimeDir, member) {
     const h = parsed.header;
     if (!["dispatch", "review"].includes(h.kind)) continue;
     const targetsMember = h.to_member === member.member_id || (!h.to_member && h.to_address === member.address);
-    if (!targetsMember) continue;
+    if (!targetsMember || (h.to_gen !== undefined && h.to_gen !== member.gen)) continue;
     const deliv = readPacketDelivery(runtimeDir, pid);
     const stages = Object.values(deliv.stages || {});
-    // Only confirmed delivered dispatches belong in discardable read-only tasks; in_flight/unknown are blocked separately!
+    // Only confirmed delivered dispatches belong in discardable tasks; in_flight/unknown are blocked separately!
     const wasDelivered = stages.some((st) => st.stage === "dispatch" && (st.status === "sent" || st.status === "delivery_held"));
     if (!wasDelivered) continue;
-    const compStage = deliv.stages?.[completedStageKey];
-    const hasCompletedReceipt = Boolean(compStage?.msg_id || deliv.accepted_receipts?.completed);
-    const reqSkills = requiredSkillsForVerification(snap?.metadata?.skill_entries || []);
-    const skillEvidenceOk = reqSkills.length === 0 || compStage?.meta?.skill_evidence_verified === true;
-    const isCompleted = hasCompletedReceipt && skillEvidenceOk;
-    if (!isCompleted) active.push(pid);
+    if (!hasCompletedDispatch(deliv, snap, member)) active.push(pid);
   }
   return active;
 }
@@ -2915,7 +2897,6 @@ export async function resetWorkspaceRoster({
 } = {}) {
   let targetRoundId;
   let candidateMembers = [];
-  let claimsDoc;
   {
     const lock = acquireWorkspaceLock(runtimeDir, lockOptions);
     try {
@@ -2923,7 +2904,6 @@ export async function resetWorkspaceRoster({
       const roster = readRoster(runtimeDir);
       const ctrl = assertControlCaller(roster, caller, { action: "roster_manage" });
       targetRoundId = roundId || roster.active_round_id || null;
-      claimsDoc = readWriteClaims(runtimeDir);
       const seatFilter = seatIds.length > 0 ? new Set(seatIds) : null;
 
       for (const seat of Object.values(roster.seats || {})) {
@@ -2945,7 +2925,7 @@ export async function resetWorkspaceRoster({
   const results = [];
   for (const { seat, member } of candidateMembers) {
     try {
-      // Perform all standby/claim/in-flight/forwarded-task checks AND close reservation atomically inside closeMember's lock!
+      // Perform all standby/in-flight/forwarded-task checks AND close reservation atomically inside closeMember's lock!
       const closed = await closeMember({
         runtimeDir,
         orcaClient,
@@ -2979,16 +2959,6 @@ export async function resetWorkspaceRoster({
           role: member.role,
           surface: member.surface,
           outcome: "blocked_by_handoff",
-          detail: err.message
-        });
-      } else if (err.code === "ERR_MEMBER_HAS_ACTIVE_CLAIMS") {
-        results.push({
-          seat_id: seat.seat_id,
-          member_id: member.member_id,
-          role: member.role,
-          surface: member.surface,
-          outcome: "blocked_by_claims",
-          claim_ids: err.details?.heldClaimIds || [],
           detail: err.message
         });
       } else if (err.code === "ERR_MEMBER_MAIL_IN_FLIGHT") {

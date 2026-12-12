@@ -2,22 +2,22 @@ import crypto from "node:crypto";
 import fs from "node:fs";
 import { buildReplyMailArgs, parseMailReceipt, validateSendMailArgs } from "../orca/client.mjs";
 import { mailAddressMatchesRecord } from "../orca/identity.mjs";
-import { assertNonWriteMail, validateLightMail } from "../protocol/light-mail.mjs";
+import { assertNoReceiptHeaders, validateLightMail } from "../protocol/light-mail.mjs";
 import { parseStructuredReply } from "../protocol/receipt.mjs";
 import { getDeliveryPath, readPacketDelivery } from "../protocol/delivery.mjs";
 import path from "node:path";
 import { OrcaTeamError } from "../core/errors.mjs";
 import { acquireWorkspaceLock, atomicWriteJson, readJsonIfExists } from "../core/lock-store.mjs";
-import { normalizeWorkspacePath, pathCovers, safeJoinUnder, validateSafeId } from "../core/paths.mjs";
+import { safeJoinUnder, validateSafeId } from "../core/paths.mjs";
 import { callerMatchesRecord, sessionRefsMatch } from "../orca/identity.mjs";
-import { assertRuntimeConsistent, beginPendingOp, finishPendingOp, readPendingOps } from "../runtime/intents.mjs";
+import { assertRuntimeConsistent, beginPendingOp, finishPendingOp } from "../runtime/intents.mjs";
 import { isRoleName } from "../packs/manifest.mjs";
 import { loadPackForPreview, normalizePackRole } from "../packs/registry.mjs";
 import { parsePacket } from "../protocol/packet.mjs";
 import { readImmutablePacketSnapshot } from "../protocol/snapshots.mjs";
 import { requiredSkillsForVerification, verifySkillEvidenceReceipt } from "../protocol/skills.mjs";
 import { getRosterPath } from "../runtime/roster-store.mjs";
-import { assertFreshWorkerPolicyAllowed, authorizeClaimSend } from "./policy.mjs";
+import { assertFreshWorkerPolicyAllowed } from "./policy.mjs";
 
 /**
  * Derives a stable, mailbox-spelling-independent deduplication key for a caller's member generation or secretary tenure.
@@ -49,12 +49,9 @@ function isVerifiedOnDutySecretary(roster, caller) {
 
 export function verifyPacketBeforeSend({
   runtimeDir,
-  workspaceRoot = null,
   roster,
-  claimsDoc,
   caller,
   rawText,
-  pack = null,
   overrideTo = null,
   liveDeliverableAddresses = null,
   requireSnapshot = true
@@ -106,7 +103,7 @@ export function verifyPacketBeforeSend({
   let resolvedTargetMember = null;
 
   // Special strictly-scoped control-mail allowance:
-  // ONLY the on-duty secretary may send a write-free `kind: handoff` control packet to the frozen
+  // ONLY the on-duty secretary may send a `kind: handoff` control packet to the frozen
   // `pending_handoff` old generation matching the active `handoff_id` while stage === "freezing".
   const resolveTargetMember = () => {
     if (!roster) return null;
@@ -124,9 +121,6 @@ export function verifyPacketBeforeSend({
   const targetMember = resolveTargetMember();
 
   if (h.kind === "handoff") {
-    if (h.write_claim_id || (Array.isArray(h.write_scope) && h.write_scope.length > 0)) {
-      throw new OrcaTeamError("ERR_HANDOFF_PACKET_NO_WRITE", "handoff control packet must never carry write claims or scopes.");
-    }
     if (!isVerifiedOnDutySecretary(roster, caller)) {
       throw new OrcaTeamError(
         "ERR_UNAUTHORIZED",
@@ -206,80 +200,6 @@ export function verifyPacketBeforeSend({
     );
   }
 
-  if (h.write_claim_id) {
-    if (h.write_claim_id !== h.packet_id) {
-      throw new OrcaTeamError(
-        "ERR_CLAIM_PACKET_MISMATCH",
-        `Packet "${h.packet_id}" cannot borrow write_claim_id "${h.write_claim_id}"; packet_id must match its own write_claim_id.`
-      );
-    }
-    const claim = claimsDoc?.claims?.[h.write_claim_id];
-    if (!claim || claim.status !== "active") {
-      throw new OrcaTeamError(
-        "ERR_CLAIM_NOT_ACTIVE",
-        `Packet "${h.packet_id}" references write_claim_id "${h.write_claim_id}" which is missing or not active.`,
-        { writeClaimId: h.write_claim_id, status: claim?.status || null }
-      );
-    }
-    if (claim.recipient_address !== targetAddr) {
-      throw new OrcaTeamError(
-        "ERR_CLAIM_WRONG_RECIPIENT",
-        `Write claim "${h.write_claim_id}" belongs to "${claim.recipient_address}", not "${targetAddr}".`
-      );
-    }
-    // Verify task_id and seat_id declared in packet header match the registered write claim!
-    if ((h.task_id || claim.task_id) && h.task_id !== claim.task_id) {
-      throw new OrcaTeamError(
-        "ERR_CLAIM_TASK_MISMATCH",
-        `Packet "${h.packet_id}" task_id ("${h.task_id || "missing"}") does not match write claim task_id ("${claim.task_id || "missing"}").`
-      );
-    }
-    if ((h.seat_id || claim.seat_id) && h.seat_id !== claim.seat_id) {
-      throw new OrcaTeamError(
-        "ERR_CLAIM_SEAT_MISMATCH",
-        `Packet "${h.packet_id}" seat_id ("${h.seat_id || "missing"}") does not match write claim seat_id ("${claim.seat_id || "missing"}").`
-      );
-    }
-    if (claim.recipient_managed) {
-      if (resolvedTargetMember && claim.recipient_member_id !== resolvedTargetMember.member_id) {
-        throw new OrcaTeamError(
-          "ERR_STALE_GENERATION",
-          `Write claim "${h.write_claim_id}" belongs to member "${claim.recipient_member_id}", not "${resolvedTargetMember.member_id}".`
-        );
-      }
-      if (h.to_member && claim.recipient_member_id !== h.to_member) {
-        throw new OrcaTeamError(
-          "ERR_STALE_GENERATION",
-          `Write claim "${h.write_claim_id}" belongs to member "${claim.recipient_member_id}", not "${h.to_member}".`
-        );
-      }
-      if (h.to_gen !== undefined && claim.recipient_gen !== h.to_gen) {
-        throw new OrcaTeamError(
-          "ERR_STALE_GENERATION",
-          `Write claim "${h.write_claim_id}" belongs to gen ${claim.recipient_gen}, not gen ${h.to_gen}.`
-        );
-      }
-    }
-    authorizeClaimSend({ pack, roster, pending: readPendingOps(runtimeDir), caller, claim });
-    const scope = claim.paths || claim.path_segments.map(parts => parts.join("/") || ".");
-    const root = workspaceRoot || roster?.workspace_root;
-    for (const entry of h.write_scope || []) {
-      const relative = root
-        ? normalizeWorkspacePath(entry, { workspaceRoot: root })
-        : path.posix.normalize(entry.replaceAll("\\", "/"));
-      if (relative === ".." || relative.startsWith("../") || path.posix.isAbsolute(relative) ||
-          !scope.some(parent => pathCovers(parent, relative))) {
-        throw new OrcaTeamError("ERR_WRITE_OUT_OF_SCOPE", `Packet "${h.packet_id}" requests "${entry}" outside its active claim.`,
-          { packetId: h.packet_id, reqPath: entry, authorizedPaths: scope });
-      }
-    }
-  } else if (Array.isArray(h.write_scope) && h.write_scope.length > 0) {
-    throw new OrcaTeamError(
-      "ERR_CLAIM_NOT_ACTIVE",
-      `Packet "${h.packet_id}" declares write_scope without a matching active write_claim_id.`
-    );
-  }
-
   return {
     parsed,
     snapshot: snap,
@@ -292,7 +212,6 @@ export function verifyPacketBeforeSend({
 
 export function beginLockedMailDelivery({
   runtimeDir,
-  workspaceRoot = null,
   packetId,
   stage,
   caller,
@@ -310,15 +229,11 @@ export function beginLockedMailDelivery({
 
     let verified = null;
     if (verifySend) {
-      const claimsDoc = readJsonIfExists(path.join(runtimeDir, "write-claims.json"), { schema_version: 1, claims: {} });
       verified = verifyPacketBeforeSend({
         runtimeDir,
-        workspaceRoot: workspaceRoot || verifySend.workspaceRoot || roster?.workspace_root || null,
         roster,
-        claimsDoc,
         caller: callerInfo || { address: caller },
         rawText: verifySend.rawText,
-        pack: verifySend.pack ?? null,
         overrideTo: verifySend.overrideTo || null,
         liveDeliverableAddresses: verifySend.liveDeliverableAddresses || null,
         requireSnapshot: verifySend.requireSnapshot !== false
@@ -345,7 +260,6 @@ export function beginLockedMailDelivery({
     }
     // Enforce fresh_worker_per_task inside lock on first formal dispatch delivery (catches step-by-step packet build + mail send too!).
     if (verified && verified.parsed.header.kind === "dispatch" && !existing) {
-      const claimsDoc = readJsonIfExists(path.join(runtimeDir, "write-claims.json"), { schema_version: 1, claims: {} });
       const targetMember = verified.targetMember ||
         (verified.parsed.header.to_member ? roster?.members?.[verified.parsed.header.to_member] : null) ||
         Object.values(roster?.members || {}).find((m) => m.status === "active" && mailAddressMatchesRecord(verified.to, m)) ||
@@ -353,12 +267,10 @@ export function beginLockedMailDelivery({
       assertFreshWorkerPolicyAllowed({
         runtimeDir,
         roster,
-        claimsDoc,
         pack: verifySend?.pack ?? null,
         targetMember,
         taskId: verified.parsed.header.task_id || null,
         packetId: effectivePacketId,
-        existingClaim: null,
         existingDelivery: null
       });
       // Advance target member's work_epoch inside the same lock so prior retirement receipts cannot apply after new dispatch starts!
@@ -691,7 +603,7 @@ export async function sendPacketMail({ ctx, liveRoster, pack = null, rawText, to
   const options = packetMailOptions({ runtimeDir: ctx.runtimeDir, to: to ?? header.to_address,
     packetId: header.packet_id, kind: header.kind, type, subject, retryRequest });
   const gate = beginLockedMailDelivery({
-    runtimeDir: ctx.runtimeDir, workspaceRoot: ctx.workspace.workspaceRoot,
+    runtimeDir: ctx.runtimeDir,
     caller: ctx.caller.address, callerInfo: ctx.caller, stage, retryRequestId: retryRequest,
     verifySend: { rawText, pack, overrideTo: to, requireSnapshot: true,
       liveDeliverableAddresses: new Set(liveRecipients(liveRoster).map(member => member.address)) }
@@ -747,7 +659,7 @@ export async function replyPacketMail({ ctx, rawText, msgId, stage, retryRequest
 
 export async function sendLightMail({ ctx, recipient, subject, body, type = "status", replyTo, retryRequest, verbatimUserTask = false }) {
   validateLightMail({ subject, type, body });
-  if (!verbatimUserTask) assertNonWriteMail(body);
+  if (!verbatimUserTask) assertNoReceiptHeaders(body);
   const options = { to: recipient.address, subject, type, bodyFile: mailBodyPath(ctx.runtimeDir), retryRequest, full: true };
   if (replyTo) {
     const original = await fetchInboundMessageById({ orcaClient: ctx.orcaClient, callerAddress: ctx.caller.address,
@@ -761,5 +673,5 @@ export async function sendLightMail({ ctx, recipient, subject, body, type = "sta
     validateSendMailArgs(options);
   }
   const { raw, ...receipt } = await sendPreparedMail(ctx.orcaClient, replyTo ? "replyMail" : "sendMail", options, body);
-  return { ...receipt, to: recipient.address, write_claim_id: null };
+  return { ...receipt, to: recipient.address };
 }
