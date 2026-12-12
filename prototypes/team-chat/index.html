@@ -1,0 +1,4276 @@
+<!doctype html>
+<html lang="zh-CN" data-theme="dark">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Team Chat · Orca 窄右侧边栏像素聊天室交互原型 (Wayfinder 02)</title>
+  <!--
+    THROWAWAY UI PROTOTYPE (Wayfinder 02 — Team Chat):
+    Three radically different narrow right-sidebar layouts (Variant A / B / C + side-by-side Compare),
+    switchable via ?variant=A|B|C|compare and the floating bottom bar (← / → keys).
+    Zero external network dependencies. Not production code.
+
+    Pixel Avatar Engine adapted from yly6518/herdr-lead (mods/team-board/pixel-avatars.js), MIT License:
+    Copyright (c) 2026 herdr-lead contributors.
+  -->
+  <style>
+    :root {
+      --sidebar-w: 340px;
+      --avatar-size: 32px;
+      --radius-xs: 4px;
+      --radius-sm: 6px;
+      --radius-md: 8px;
+      --radius-lg: 10px;
+      --font-sans: Inter, -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", sans-serif;
+      --font-mono: "JetBrains Mono", "Fira Code", ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+      --ease: 160ms cubic-bezier(0.2, 0, 0, 1);
+    }
+
+    /* Orca Dark Theme (--orca-* semantic tokens) */
+    html[data-theme="dark"] {
+      --orca-canvas: #0c0e13;
+      --orca-bg: #11141b;
+      --orca-surface: #161a23;
+      --orca-raised: #1e2330;
+      --orca-hover: #252b3b;
+      --orca-selected: #28354e;
+      --orca-border: #293142;
+      --orca-border-strong: #39445c;
+      --orca-fg: #eaf0fa;
+      --orca-muted: #a6b2c7;
+      --orca-dim: #8f9cb5;
+      --orca-accent: #6ea8ff;
+      --orca-accent-fg: #0a1426;
+      --orca-accent-soft: rgba(110, 168, 255, 0.16);
+      --orca-working: #6ea8ff;
+      --orca-working-fg: #a8d0ff;
+      --orca-working-soft: rgba(110, 168, 255, 0.16);
+      --orca-done: #4ade80;
+      --orca-done-fg: #6ef09e;
+      --orca-done-soft: rgba(74, 222, 128, 0.15);
+      --orca-blocked: #fbbf24;
+      --orca-blocked-fg: #fcd34d;
+      --orca-blocked-soft: rgba(251, 191, 36, 0.15);
+      --orca-idle: #9ca8be;
+      --orca-idle-fg: #b9c4d8;
+      --orca-idle-soft: rgba(156, 168, 190, 0.14);
+      --orca-shadow: 0 12px 32px rgba(0, 0, 0, 0.48);
+      --orca-tree-line: #313b50;
+      --orca-code-bg: #0f1218;
+      --proto-bar-bg: #1c2231;
+      --proto-pill-bg: #f1f5fc;
+      --proto-pill-fg: #0e131e;
+      --cli-cl-bg: rgba(217, 119, 87, 0.2);
+      --cli-cl-fg: #ffae94;
+      --cli-cx-bg: rgba(96, 165, 250, 0.2);
+      --cli-cx-fg: #93c5fd;
+      --cli-ag-bg: rgba(56, 189, 248, 0.2);
+      --cli-ag-fg: #7dd3fc;
+      --cli-hm-bg: rgba(192, 132, 252, 0.2);
+      --cli-hm-fg: #d8b4fe;
+      --cli-oc-bg: rgba(52, 211, 153, 0.2);
+      --cli-oc-fg: #6ee7b7;
+    }
+
+    /* Orca Light Theme (--orca-* semantic tokens) */
+    html[data-theme="light"] {
+      --orca-canvas: #e9edf4;
+      --orca-bg: #f4f6fa;
+      --orca-surface: #ffffff;
+      --orca-raised: #edf0f6;
+      --orca-hover: #e3e8f1;
+      --orca-selected: #dbe7ff;
+      --orca-border: #d2dae7;
+      --orca-border-strong: #b4c0d4;
+      --orca-fg: #141925;
+      --orca-muted: #475368;
+      --orca-dim: #515e74;
+      --orca-accent: #1d4ed8;
+      --orca-accent-fg: #ffffff;
+      --orca-accent-soft: rgba(29, 78, 216, 0.11);
+      --orca-working: #1d4ed8;
+      --orca-working-fg: #1e40af;
+      --orca-working-soft: rgba(29, 78, 216, 0.11);
+      --orca-done: #047857;
+      --orca-done-fg: #065f46;
+      --orca-done-soft: rgba(4, 120, 87, 0.11);
+      --orca-blocked: #9a4700;
+      --orca-blocked-fg: #853c00;
+      --orca-blocked-soft: rgba(180, 83, 9, 0.13);
+      --orca-idle: #4b5563;
+      --orca-idle-fg: #374151;
+      --orca-idle-soft: rgba(75, 85, 99, 0.11);
+      --orca-shadow: 0 12px 28px rgba(15, 23, 42, 0.16);
+      --orca-tree-line: #c4cfdf;
+      --orca-code-bg: #f1f4f9;
+      --proto-bar-bg: #dde4f0;
+      --proto-pill-bg: #141925;
+      --proto-pill-fg: #f8fafc;
+      --cli-cl-bg: rgba(180, 83, 9, 0.12);
+      --cli-cl-fg: #8c340b;
+      --cli-cx-bg: rgba(29, 78, 216, 0.12);
+      --cli-cx-fg: #1e40af;
+      --cli-ag-bg: rgba(3, 105, 161, 0.12);
+      --cli-ag-fg: #075985;
+      --cli-hm-bg: rgba(126, 34, 206, 0.12);
+      --cli-hm-fg: #6b21a8;
+      --cli-oc-bg: rgba(4, 120, 87, 0.12);
+      --cli-oc-fg: #065f46;
+    }
+
+    *, *::before, *::after {
+      box-sizing: border-box;
+    }
+
+    html, body {
+      margin: 0;
+      padding: 0;
+      height: 100%;
+      width: 100%;
+      overflow: hidden;
+      background: var(--orca-canvas);
+      color: var(--orca-fg);
+      font-family: var(--font-sans);
+      font-size: 13px;
+      line-height: 1.45;
+      -webkit-font-smoothing: antialiased;
+    }
+
+    button, input, textarea, select {
+      font-family: inherit;
+      font-size: inherit;
+      color: inherit;
+    }
+
+    button {
+      cursor: pointer;
+      border: none;
+      background: transparent;
+      padding: 0;
+    }
+
+    button:focus-visible,
+    textarea:focus-visible,
+    input:focus-visible,
+    select:focus-visible {
+      outline: 2px solid var(--orca-accent);
+      outline-offset: 1px;
+    }
+
+    .mono {
+      font-family: var(--font-mono);
+      font-variant-numeric: tabular-nums;
+    }
+
+    /* Root Layout */
+    .app-root {
+      display: flex;
+      flex-direction: column;
+      height: 100vh;
+      width: 100vw;
+      overflow: hidden;
+    }
+
+    /* Top Prototype Evaluation Harness Bar */
+    .proto-bar {
+      flex: none;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+      padding: 8px 14px;
+      background: var(--proto-bar-bg);
+      border-bottom: 1px solid var(--orca-border);
+      min-height: 44px;
+      flex-wrap: wrap;
+    }
+
+    .proto-brand {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      min-width: 0;
+    }
+
+    .proto-tag {
+      display: inline-flex;
+      align-items: center;
+      padding: 2px 7px;
+      border-radius: var(--radius-xs);
+      background: var(--orca-accent);
+      color: var(--orca-accent-fg);
+      font-size: 11px;
+      font-weight: 700;
+      letter-spacing: 0.03em;
+      white-space: nowrap;
+    }
+
+    .proto-title {
+      font-size: 13px;
+      font-weight: 600;
+      color: var(--orca-fg);
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+    }
+
+    .proto-controls {
+      display: flex;
+      align-items: center;
+      gap: 12px;
+      flex-wrap: wrap;
+    }
+
+    .ctrl-group {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+    }
+
+    .ctrl-label {
+      font-size: 11px;
+      font-weight: 600;
+      color: var(--orca-muted);
+      white-space: nowrap;
+    }
+
+    .seg-row {
+      display: inline-flex;
+      align-items: center;
+      background: var(--orca-surface);
+      border-radius: var(--radius-sm);
+      padding: 2px;
+      gap: 2px;
+    }
+
+    .seg-btn {
+      padding: 3px 8px;
+      border-radius: var(--radius-xs);
+      font-size: 11px;
+      font-weight: 600;
+      color: var(--orca-muted);
+      transition: background var(--ease), color var(--ease);
+      white-space: nowrap;
+    }
+
+    .seg-btn:hover {
+      color: var(--orca-fg);
+      background: var(--orca-hover);
+    }
+
+    .seg-btn.active {
+      background: var(--orca-accent);
+      color: var(--orca-accent-fg);
+    }
+
+    .width-range {
+      width: 84px;
+      accent-color: var(--orca-accent);
+      cursor: pointer;
+    }
+
+    .width-readout {
+      min-width: 40px;
+      font-size: 12px;
+      font-weight: 600;
+      color: var(--orca-fg);
+      text-align: right;
+    }
+
+    .proto-action-btn {
+      display: inline-flex;
+      align-items: center;
+      gap: 5px;
+      padding: 4px 10px;
+      border-radius: var(--radius-sm);
+      background: var(--orca-surface);
+      color: var(--orca-fg);
+      font-size: 11px;
+      font-weight: 600;
+      transition: background var(--ease);
+      white-space: nowrap;
+    }
+
+    .proto-action-btn:hover {
+      background: var(--orca-hover);
+    }
+
+    /* Main Stage */
+    .stage {
+      flex: 1;
+      min-height: 0;
+      display: flex;
+      overflow: hidden;
+      position: relative;
+    }
+
+    /* Single Variant Mode: Simulated Orca Desktop Shell */
+    .orca-shell {
+      flex: 1;
+      min-width: 0;
+      min-height: 0;
+      display: flex;
+      background: var(--orca-bg);
+    }
+
+    .orca-left {
+      width: 212px;
+      flex: none;
+      display: flex;
+      flex-direction: column;
+      background: var(--orca-bg);
+      border-right: 1px solid var(--orca-border);
+      min-height: 0;
+      overflow-y: auto;
+      padding: 10px 8px 68px;
+      gap: 14px;
+    }
+
+    .orca-left-heading {
+      font-size: 11px;
+      font-weight: 700;
+      letter-spacing: 0.04em;
+      text-transform: uppercase;
+      color: var(--orca-dim);
+      padding: 0 6px;
+    }
+
+    .orca-ws-list {
+      display: flex;
+      flex-direction: column;
+      gap: 4px;
+    }
+
+    .orca-ws-item {
+      display: flex;
+      flex-direction: column;
+      gap: 2px;
+    }
+
+    .orca-ws-row {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 6px;
+      width: 100%;
+      padding: 5px 8px;
+      border-radius: var(--radius-sm);
+      font-size: 12px;
+      font-weight: 600;
+      color: var(--orca-muted);
+      text-align: left;
+      transition: background var(--ease), color var(--ease);
+    }
+
+    .orca-ws-row:hover {
+      background: var(--orca-hover);
+      color: var(--orca-fg);
+    }
+
+    .orca-ws-row.active {
+      background: var(--orca-selected);
+      color: var(--orca-fg);
+    }
+
+    .orca-wt-sublist {
+      display: flex;
+      flex-direction: column;
+      gap: 2px;
+      padding-left: 14px;
+      margin-left: 10px;
+      border-left: 1px solid var(--orca-tree-line);
+    }
+
+    .orca-wt-row {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      padding: 3px 8px;
+      border-radius: var(--radius-xs);
+      font-size: 11px;
+      color: var(--orca-muted);
+      text-align: left;
+    }
+
+    .orca-wt-row:hover {
+      background: var(--orca-hover);
+      color: var(--orca-fg);
+    }
+
+    .orca-wt-row.active {
+      background: var(--orca-accent-soft);
+      color: var(--orca-fg);
+      font-weight: 600;
+    }
+
+    .orca-agent-list {
+      display: flex;
+      flex-direction: column;
+      gap: 2px;
+    }
+
+    .orca-agent-item {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 6px;
+      width: 100%;
+      padding: 5px 8px;
+      border-radius: var(--radius-sm);
+      font-size: 12px;
+      color: var(--orca-muted);
+      text-align: left;
+      transition: background var(--ease), color var(--ease);
+    }
+
+    .orca-agent-item:hover {
+      background: var(--orca-hover);
+      color: var(--orca-fg);
+    }
+
+    .orca-agent-item.focused {
+      background: var(--orca-selected);
+      color: var(--orca-fg);
+      font-weight: 600;
+    }
+
+    .status-dot {
+      width: 7px;
+      height: 7px;
+      border-radius: 50%;
+      flex: none;
+    }
+
+    .status-dot.working { background: var(--orca-working); }
+    .status-dot.done { background: var(--orca-done); }
+    .status-dot.blocked { background: var(--orca-blocked); }
+    .status-dot.idle { background: var(--orca-idle); }
+
+    /* Simulated Orca Center Terminal / Chat Pane */
+    .orca-center {
+      flex: 1;
+      min-width: 0;
+      min-height: 0;
+      display: flex;
+      flex-direction: column;
+      background: var(--orca-canvas);
+      border-right: 1px solid var(--orca-border);
+    }
+
+    .orca-center-tabs {
+      flex: none;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      padding: 8px 14px;
+      background: var(--orca-bg);
+      border-bottom: 1px solid var(--orca-border);
+      min-height: 40px;
+    }
+
+    .orca-center-path {
+      display: flex;
+      align-items: center;
+      gap: 6px;
+      min-width: 0;
+      font-size: 12px;
+      color: var(--orca-muted);
+    }
+
+    .orca-center-path strong {
+      color: var(--orca-fg);
+      font-weight: 600;
+    }
+
+    .surface-pill {
+      display: inline-flex;
+      align-items: center;
+      padding: 2px 7px;
+      border-radius: var(--radius-xs);
+      font-size: 11px;
+      font-weight: 600;
+      background: var(--orca-raised);
+      color: var(--orca-fg);
+      white-space: nowrap;
+    }
+
+    .surface-pill.chat {
+      background: var(--orca-blocked-soft);
+      color: var(--orca-blocked);
+    }
+
+    .orca-center-body {
+      flex: 1;
+      min-height: 0;
+      overflow-y: auto;
+      padding: 16px 18px 80px;
+      display: flex;
+      flex-direction: column;
+      gap: 14px;
+    }
+
+    .focus-trace-banner {
+      padding: 10px 12px;
+      border-radius: var(--radius-md);
+      background: var(--orca-surface);
+      border-left: 3px solid var(--orca-accent);
+      display: flex;
+      flex-direction: column;
+      gap: 4px;
+    }
+
+    .focus-trace-banner.warn {
+      border-left-color: var(--orca-blocked);
+    }
+
+    .focus-trace-title {
+      font-size: 12px;
+      font-weight: 700;
+      color: var(--orca-fg);
+    }
+
+    .focus-trace-detail {
+      font-size: 12px;
+      color: var(--orca-muted);
+      line-height: 1.5;
+    }
+
+    .sim-terminal {
+      flex: 1;
+      min-height: 240px;
+      border-radius: var(--radius-md);
+      background: var(--orca-code-bg);
+      padding: 14px 16px;
+      font-family: var(--font-mono);
+      font-size: 12px;
+      line-height: 1.6;
+      color: var(--orca-fg);
+      display: flex;
+      flex-direction: column;
+      justify-content: space-between;
+      gap: 12px;
+    }
+
+    .sim-term-lines {
+      display: flex;
+      flex-direction: column;
+      gap: 5px;
+    }
+
+    .sim-term-muted {
+      color: var(--orca-muted);
+    }
+
+    .sim-term-accent {
+      color: var(--orca-accent);
+    }
+
+    .sim-term-warn {
+      color: var(--orca-blocked);
+    }
+
+    .sim-term-done {
+      color: var(--orca-done);
+    }
+
+    .sim-term-prompt {
+      display: flex;
+      align-items: center;
+      gap: 6px;
+      padding-top: 10px;
+      border-top: 1px dashed var(--orca-border);
+      flex-wrap: wrap;
+    }
+
+    .cursor-blink {
+      display: inline-block;
+      width: 7px;
+      height: 14px;
+      background: var(--orca-accent);
+      vertical-align: middle;
+      animation: blink 1.1s steps(2, start) infinite;
+    }
+
+    @keyframes blink {
+      to { opacity: 0; }
+    }
+
+    .sim-chat-panel {
+      flex: 1;
+      min-height: 240px;
+      border-radius: var(--radius-md);
+      background: var(--orca-surface);
+      padding: 16px;
+      display: flex;
+      flex-direction: column;
+      justify-content: space-between;
+      gap: 12px;
+    }
+
+    .sim-chat-notice {
+      padding: 10px 12px;
+      border-radius: var(--radius-sm);
+      background: var(--orca-blocked-soft);
+      border-left: 3px solid var(--orca-blocked);
+      color: var(--orca-fg);
+      font-size: 12px;
+      line-height: 1.5;
+    }
+
+    /* Side-by-Side Compare Stage */
+    .compare-stage {
+      flex: 1;
+      min-width: 0;
+      min-height: 0;
+      overflow-x: auto;
+      overflow-y: hidden;
+      padding: 14px 16px 68px;
+      display: flex;
+      align-items: stretch;
+      justify-content: center;
+      gap: 16px;
+      background: var(--orca-canvas);
+    }
+
+    .compare-col {
+      flex: none;
+      width: var(--sidebar-w);
+      display: flex;
+      flex-direction: column;
+      min-height: 0;
+      gap: 8px;
+    }
+
+    .compare-col-head {
+      flex: none;
+      display: flex;
+      align-items: baseline;
+      justify-content: space-between;
+      gap: 8px;
+      padding: 0 2px;
+    }
+
+    .compare-col-title {
+      font-size: 12px;
+      font-weight: 700;
+      color: var(--orca-fg);
+    }
+
+    .compare-col-note {
+      font-size: 11px;
+      color: var(--orca-muted);
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+    }
+
+    .compare-frame {
+      flex: 1;
+      min-height: 0;
+      display: flex;
+      border-radius: var(--radius-lg);
+      overflow: hidden;
+      border: 1px solid var(--orca-border);
+      background: var(--orca-surface);
+    }
+
+    /* ============================================================
+       TEAM CHAT NARROW RIGHT SIDEBAR (280px - 420px)
+       ============================================================ */
+    .team-chat-host {
+      flex: none;
+      width: var(--sidebar-w);
+      min-width: 0;
+      min-height: 0;
+      display: flex;
+      background: var(--orca-surface);
+      transition: width var(--ease);
+    }
+
+    .tc-pane {
+      flex: 1;
+      width: 100%;
+      min-width: 0;
+      min-height: 0;
+      display: flex;
+      flex-direction: column;
+      background: var(--orca-surface);
+      color: var(--orca-fg);
+      position: relative;
+      overflow: hidden;
+    }
+
+    /* Header: Workspace Switcher + Preview Mode Toggle */
+    .tc-header {
+      flex: none;
+      display: flex;
+      flex-direction: column;
+      gap: 6px;
+      padding: 9px 10px 8px;
+      background: var(--orca-bg);
+      border-bottom: 1px solid var(--orca-border);
+    }
+
+    .tc-header-row {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 6px;
+      min-width: 0;
+    }
+
+    .ws-select-wrap {
+      position: relative;
+      flex: 1;
+      min-width: 0;
+    }
+
+    .ws-trigger {
+      width: 100%;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 6px;
+      padding: 5px 8px;
+      border-radius: var(--radius-sm);
+      background: var(--orca-raised);
+      color: var(--orca-fg);
+      font-size: 12px;
+      font-weight: 700;
+      min-width: 0;
+      transition: background var(--ease);
+    }
+
+    .ws-trigger:hover {
+      background: var(--orca-hover);
+    }
+
+    .ws-trigger-main {
+      display: flex;
+      align-items: center;
+      gap: 6px;
+      min-width: 0;
+      overflow: hidden;
+    }
+
+    .ws-trigger-name {
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+    }
+
+    .ws-kind-chip {
+      flex: none;
+      padding: 1px 5px;
+      border-radius: var(--radius-xs);
+      font-size: 11px;
+      font-weight: 600;
+      background: var(--orca-accent-soft);
+      color: var(--orca-accent);
+    }
+
+    .ws-kind-chip.plain {
+      background: var(--orca-idle-soft);
+      color: var(--orca-muted);
+    }
+
+    .ws-menu {
+      position: absolute;
+      top: calc(100% + 4px);
+      left: 0;
+      right: 0;
+      z-index: 40;
+      background: var(--orca-surface);
+      border: 1px solid var(--orca-border-strong);
+      border-radius: var(--radius-md);
+      box-shadow: var(--orca-shadow);
+      padding: 4px;
+      display: flex;
+      flex-direction: column;
+      gap: 2px;
+    }
+
+    .ws-menu-item {
+      width: 100%;
+      display: flex;
+      flex-direction: column;
+      gap: 2px;
+      padding: 6px 8px;
+      border-radius: var(--radius-sm);
+      text-align: left;
+      transition: background var(--ease);
+    }
+
+    .ws-menu-item:hover {
+      background: var(--orca-hover);
+    }
+
+    .ws-menu-item.active {
+      background: var(--orca-selected);
+    }
+
+    .ws-menu-top {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 6px;
+      font-size: 12px;
+      font-weight: 600;
+      color: var(--orca-fg);
+    }
+
+    .ws-menu-sub {
+      font-size: 11px;
+      color: var(--orca-muted);
+    }
+
+    .preview-toggle {
+      flex: none;
+      display: inline-flex;
+      align-items: center;
+      gap: 4px;
+      padding: 5px 7px;
+      border-radius: var(--radius-sm);
+      background: var(--orca-raised);
+      color: var(--orca-muted);
+      font-size: 11px;
+      font-weight: 600;
+      white-space: nowrap;
+      transition: background var(--ease), color var(--ease);
+    }
+
+    .preview-toggle:hover {
+      background: var(--orca-hover);
+      color: var(--orca-fg);
+    }
+
+    .preview-toggle.active {
+      background: var(--orca-blocked-soft);
+      color: var(--orca-blocked);
+    }
+
+    .preview-banner {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 6px;
+      padding: 5px 8px;
+      border-radius: var(--radius-xs);
+      background: var(--orca-blocked-soft);
+      font-size: 11px;
+      color: var(--orca-fg);
+    }
+
+    .preview-sync-btn {
+      flex: none;
+      padding: 2px 6px;
+      border-radius: var(--radius-xs);
+      background: var(--orca-surface);
+      color: var(--orca-fg);
+      font-size: 11px;
+      font-weight: 600;
+    }
+
+    .preview-sync-btn:hover {
+      background: var(--orca-hover);
+    }
+
+    /* Inline Focus Feedback Strip inside Sidebar */
+    .tc-focus-bar {
+      flex: none;
+      display: flex;
+      align-items: flex-start;
+      justify-content: space-between;
+      gap: 8px;
+      padding: 7px 10px;
+      background: var(--orca-raised);
+      border-bottom: 1px solid var(--orca-border);
+      border-left: 3px solid var(--orca-accent);
+      font-size: 11px;
+      line-height: 1.45;
+    }
+
+    .tc-focus-bar.warn {
+      border-left-color: var(--orca-blocked);
+      background: var(--orca-blocked-soft);
+    }
+
+    .tc-focus-bar.done {
+      border-left-color: var(--orca-done);
+    }
+
+    .tc-focus-text {
+      flex: 1;
+      min-width: 0;
+      color: var(--orca-fg);
+    }
+
+    .tc-focus-actions {
+      flex: none;
+      display: inline-flex;
+      align-items: center;
+      gap: 4px;
+    }
+
+    .tc-inline-link {
+      padding: 2px 6px;
+      border-radius: var(--radius-xs);
+      background: var(--orca-surface);
+      color: var(--orca-accent);
+      font-size: 11px;
+      font-weight: 600;
+      white-space: nowrap;
+    }
+
+    .tc-dismiss-btn {
+      width: 20px;
+      height: 20px;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      border-radius: var(--radius-xs);
+      color: var(--orca-muted);
+      font-size: 13px;
+    }
+
+    .tc-dismiss-btn:hover {
+      background: var(--orca-hover);
+      color: var(--orca-fg);
+    }
+
+    /* Worktree Filter Capsules */
+    .wt-filter-row {
+      display: flex;
+      align-items: center;
+      gap: 4px;
+      overflow-x: auto;
+      scrollbar-width: none;
+      padding: 6px 10px;
+      border-bottom: 1px solid var(--orca-border);
+      background: var(--orca-surface);
+      flex: none;
+    }
+
+    .wt-filter-row::-webkit-scrollbar {
+      display: none;
+    }
+
+    .wt-pill {
+      flex: none;
+      display: inline-flex;
+      align-items: center;
+      gap: 4px;
+      padding: 3px 8px;
+      border-radius: 999px;
+      background: var(--orca-raised);
+      color: var(--orca-muted);
+      font-size: 11px;
+      font-weight: 600;
+      white-space: nowrap;
+      transition: background var(--ease), color var(--ease);
+    }
+
+    .wt-pill:hover {
+      background: var(--orca-hover);
+      color: var(--orca-fg);
+    }
+
+    .wt-pill.active {
+      background: var(--orca-accent);
+      color: var(--orca-accent-fg);
+    }
+
+    /* Pixel Avatar Frame (herdr-lead 2px status stroke) */
+    .px-avatar-btn {
+      position: relative;
+      flex: none;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      width: var(--av-sz, var(--avatar-size));
+      height: var(--av-sz, var(--avatar-size));
+      border-radius: 6px;
+      overflow: hidden;
+      padding: 0;
+      background: #0d1018;
+      border: 2px solid var(--orca-border-strong);
+      transition: transform var(--ease), box-shadow var(--ease);
+    }
+
+    .px-avatar-btn:hover {
+      transform: translateY(-1px);
+      box-shadow: 0 0 0 2px var(--orca-accent-soft);
+    }
+
+    .px-avatar-btn.state-working { border-color: var(--orca-working); }
+    .px-avatar-btn.state-done { border-color: var(--orca-done); }
+    .px-avatar-btn.state-blocked { border-color: var(--orca-blocked); }
+    .px-avatar-btn.state-idle { border-color: var(--orca-border-strong); }
+
+    .px-avatar-btn svg {
+      width: 100%;
+      height: 100%;
+      display: block;
+      image-rendering: pixelated;
+    }
+
+    .px-avatar-user {
+      width: var(--av-sz, var(--avatar-size));
+      height: var(--av-sz, var(--avatar-size));
+      flex: none;
+      border-radius: 6px;
+      background: var(--orca-accent);
+      color: var(--orca-accent-fg);
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      font-size: 12px;
+      font-weight: 800;
+      letter-spacing: 0.02em;
+    }
+
+    /* Badges (borderless soft pills to stay clean at 280px) */
+    .badge {
+      display: inline-flex;
+      align-items: center;
+      gap: 3px;
+      padding: 1px 5px;
+      border-radius: var(--radius-xs);
+      font-size: 11px;
+      font-weight: 600;
+      line-height: 1.35;
+      white-space: nowrap;
+      flex: none;
+    }
+
+    .badge-cli-claude { background: var(--cli-cl-bg); color: var(--cli-cl-fg); }
+    .badge-cli-codex { background: var(--cli-cx-bg); color: var(--cli-cx-fg); }
+    .badge-cli-antigravity { background: var(--cli-ag-bg); color: var(--cli-ag-fg); }
+    .badge-cli-hermes { background: var(--cli-hm-bg); color: var(--cli-hm-fg); }
+    .badge-cli-opencode { background: var(--cli-oc-bg); color: var(--cli-oc-fg); }
+
+    .badge-state-working { background: var(--orca-working-soft); color: var(--orca-working-fg); }
+    .badge-state-done { background: var(--orca-done-soft); color: var(--orca-done-fg); }
+    .badge-state-blocked { background: var(--orca-blocked-soft); color: var(--orca-blocked-fg); }
+    .badge-state-idle { background: var(--orca-idle-soft); color: var(--orca-idle-fg); }
+
+    .badge-model {
+      background: var(--orca-idle-soft);
+      color: var(--orca-muted);
+    }
+
+    /* ============================================================
+       VARIANT A: Collapsible Org Drawer + Feed
+       ============================================================ */
+    .drawer-head {
+      flex: none;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      width: 100%;
+      padding: 7px 10px;
+      background: var(--orca-bg);
+      border-bottom: 1px solid var(--orca-border);
+      text-align: left;
+    }
+
+    .drawer-head:hover {
+      background: var(--orca-hover);
+    }
+
+    .drawer-head-left {
+      display: flex;
+      align-items: center;
+      gap: 6px;
+      min-width: 0;
+    }
+
+    .drawer-title {
+      font-size: 12px;
+      font-weight: 700;
+      color: var(--orca-fg);
+      white-space: nowrap;
+    }
+
+    .drawer-summary {
+      font-size: 11px;
+      color: var(--orca-muted);
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+    }
+
+    .drawer-toggle-label {
+      flex: none;
+      font-size: 11px;
+      font-weight: 600;
+      color: var(--orca-accent);
+      white-space: nowrap;
+    }
+
+    .drawer-body {
+      flex: none;
+      max-height: 248px;
+      overflow-y: auto;
+      background: var(--orca-bg);
+      border-bottom: 1px solid var(--orca-border);
+      padding: 6px 8px 8px;
+    }
+
+    /* ============================================================
+       VARIANT B: Persistent Pixel Avatar Strip + Expandable Overlay Tree
+       ============================================================ */
+    .strip-bar {
+      flex: none;
+      display: flex;
+      align-items: center;
+      gap: 6px;
+      padding: 7px 8px 7px 10px;
+      background: var(--orca-bg);
+      border-bottom: 1px solid var(--orca-border);
+      position: relative;
+    }
+
+    .strip-avatars {
+      flex: 1;
+      min-width: 0;
+      display: flex;
+      align-items: center;
+      gap: 6px;
+      overflow-x: auto;
+      scrollbar-width: none;
+      padding: 2px 0;
+    }
+
+    .strip-avatars::-webkit-scrollbar {
+      display: none;
+    }
+
+    .strip-sep {
+      width: 1px;
+      height: 22px;
+      background: var(--orca-border-strong);
+      flex: none;
+      margin: 0 2px;
+    }
+
+    .strip-item {
+      position: relative;
+      flex: none;
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      gap: 2px;
+    }
+
+    .strip-item-cap {
+      max-width: 40px;
+      font-size: 11px;
+      line-height: 1.15;
+      color: var(--orca-muted);
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+      text-align: center;
+    }
+
+    .strip-expand-btn {
+      flex: none;
+      display: inline-flex;
+      flex-direction: column;
+      align-items: center;
+      justify-content: center;
+      padding: 4px 7px;
+      border-radius: var(--radius-sm);
+      background: var(--orca-raised);
+      color: var(--orca-fg);
+      font-size: 11px;
+      font-weight: 700;
+      line-height: 1.25;
+      white-space: nowrap;
+      transition: background var(--ease);
+    }
+
+    .strip-expand-btn:hover,
+    .strip-expand-btn.active {
+      background: var(--orca-selected);
+      color: var(--orca-accent);
+    }
+
+    /* Body wrapper for anchored overlays (Variant B & Variant C) */
+    .tc-body-anchor {
+      flex: 1;
+      min-height: 0;
+      display: flex;
+      flex-direction: column;
+      position: relative;
+      overflow: hidden;
+    }
+
+    /* Hover / Inspect Identity Popover (Variant B & Variant C avatar inspect) */
+    .member-hover-card {
+      position: absolute;
+      left: 8px;
+      right: 8px;
+      top: 6px;
+      z-index: 35;
+      padding: 10px;
+      border-radius: var(--radius-md);
+      background: var(--orca-surface);
+      border: 1px solid var(--orca-border-strong);
+      box-shadow: var(--orca-shadow);
+      display: flex;
+      flex-direction: column;
+      gap: 6px;
+    }
+
+    .overlay-org-panel {
+      position: absolute;
+      inset: 0;
+      z-index: 32;
+      background: var(--orca-bg);
+      display: flex;
+      flex-direction: column;
+      overflow: hidden;
+    }
+
+    .overlay-org-head {
+      flex: none;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      padding: 8px 10px;
+      border-bottom: 1px solid var(--orca-border);
+      background: var(--orca-surface);
+    }
+
+    .overlay-org-scroll {
+      flex: 1;
+      min-height: 0;
+      overflow-y: auto;
+      padding: 8px;
+    }
+
+    /* ============================================================
+       VARIANT C: Segmented Tab Switch (Chat / Org Tree)
+       ============================================================ */
+    .tc-tab-bar {
+      flex: none;
+      display: flex;
+      align-items: center;
+      gap: 4px;
+      padding: 6px 10px;
+      background: var(--orca-bg);
+      border-bottom: 1px solid var(--orca-border);
+    }
+
+    .tc-tab-btn {
+      flex: 1;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      gap: 6px;
+      padding: 6px 8px;
+      border-radius: var(--radius-sm);
+      background: var(--orca-raised);
+      color: var(--orca-muted);
+      font-size: 12px;
+      font-weight: 700;
+      transition: background var(--ease), color var(--ease);
+      white-space: nowrap;
+    }
+
+    .tc-tab-btn:hover {
+      color: var(--orca-fg);
+      background: var(--orca-hover);
+    }
+
+    .tc-tab-btn.active {
+      background: var(--orca-accent);
+      color: var(--orca-accent-fg);
+    }
+
+    .tc-org-full {
+      flex: 1;
+      min-height: 0;
+      overflow-y: auto;
+      padding: 8px 10px 12px;
+      background: var(--orca-surface);
+    }
+
+    /* ============================================================
+       SHARED ORG HIERARCHY TREE (Borderless, Indented, Calm)
+       ============================================================ */
+    .org-tree {
+      display: flex;
+      flex-direction: column;
+      gap: 10px;
+    }
+
+    .org-tier {
+      display: flex;
+      flex-direction: column;
+      gap: 4px;
+    }
+
+    .org-tier-head {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 6px;
+      padding: 2px 4px;
+      font-size: 11px;
+      font-weight: 700;
+      color: var(--orca-dim);
+      letter-spacing: 0.02em;
+    }
+
+    .org-tier-branch {
+      font-family: var(--font-mono);
+      color: var(--orca-muted);
+      font-weight: 600;
+    }
+
+    .org-tier-list {
+      display: flex;
+      flex-direction: column;
+      gap: 3px;
+      padding-left: 8px;
+      margin-left: 5px;
+      border-left: 1px solid var(--orca-tree-line);
+    }
+
+    .org-tier-list.root-tier {
+      padding-left: 0;
+      margin-left: 0;
+      border-left: none;
+    }
+
+    .org-node {
+      display: flex;
+      align-items: flex-start;
+      gap: 8px;
+      padding: 5px 6px;
+      border-radius: var(--radius-sm);
+      transition: background var(--ease);
+      min-width: 0;
+    }
+
+    .org-node:hover {
+      background: var(--orca-hover);
+    }
+
+    .org-node.is-focused {
+      background: var(--orca-selected);
+    }
+
+    .org-node-body {
+      flex: 1;
+      min-width: 0;
+      display: flex;
+      flex-direction: column;
+      gap: 3px;
+    }
+
+    .org-node-top {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 4px;
+      min-width: 0;
+    }
+
+    .org-node-name-wrap {
+      display: flex;
+      align-items: center;
+      gap: 5px;
+      min-width: 0;
+      overflow: hidden;
+    }
+
+    .org-node-name {
+      font-size: 12px;
+      font-weight: 700;
+      color: var(--orca-fg);
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+    }
+
+    .org-node-role {
+      font-size: 11px;
+      color: var(--orca-muted);
+      white-space: nowrap;
+      flex: none;
+    }
+
+    .org-node-meta {
+      display: flex;
+      align-items: center;
+      gap: 4px;
+      flex-wrap: wrap;
+      min-width: 0;
+    }
+
+    .org-model-text {
+      font-size: 11px;
+      color: var(--orca-muted);
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+      max-width: 130px;
+    }
+
+    .org-node-actions {
+      display: flex;
+      align-items: center;
+      gap: 4px;
+      flex: none;
+    }
+
+    .org-quick-btn {
+      padding: 2px 6px;
+      border-radius: var(--radius-xs);
+      background: var(--orca-raised);
+      color: var(--orca-fg);
+      font-size: 11px;
+      font-weight: 600;
+      white-space: nowrap;
+    }
+
+    .org-quick-btn:hover {
+      background: var(--orca-accent);
+      color: var(--orca-accent-fg);
+    }
+
+    /* ============================================================
+       CHAT MESSAGE STREAM (@workspace-nickname)
+       ============================================================ */
+    .chat-feed {
+      flex: 1;
+      min-height: 0;
+      overflow-y: auto;
+      padding: 8px 10px 12px;
+      display: flex;
+      flex-direction: column;
+      gap: 12px;
+      background: var(--orca-surface);
+    }
+
+    .feed-empty {
+      padding: 24px 12px;
+      text-align: center;
+      color: var(--orca-muted);
+      font-size: 12px;
+    }
+
+    .msg-row {
+      display: flex;
+      align-items: flex-start;
+      gap: 8px;
+      min-width: 0;
+      padding-bottom: 10px;
+      border-bottom: 1px solid var(--orca-border);
+    }
+
+    .msg-row:last-child {
+      border-bottom: none;
+      padding-bottom: 2px;
+    }
+
+    .msg-body {
+      flex: 1;
+      min-width: 0;
+      display: flex;
+      flex-direction: column;
+      gap: 5px;
+    }
+
+    .msg-head {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 6px;
+      min-width: 0;
+    }
+
+    .msg-sender {
+      font-size: 12px;
+      font-weight: 700;
+      color: var(--orca-fg);
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+      min-width: 0;
+    }
+
+    .msg-target-row {
+      display: flex;
+      align-items: center;
+      min-width: 0;
+    }
+
+    .msg-mention-target {
+      display: inline-block;
+      padding: 1px 6px;
+      border-radius: var(--radius-xs);
+      background: var(--orca-accent-soft);
+      color: var(--orca-working-fg);
+      font-family: var(--font-mono);
+      font-size: 11px;
+      font-weight: 600;
+      max-width: 100%;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+    }
+
+    .msg-mention-target:hover {
+      background: var(--orca-selected);
+    }
+
+    .msg-head-right {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      flex: none;
+    }
+
+    .msg-time {
+      font-size: 11px;
+      color: var(--orca-dim);
+      white-space: nowrap;
+    }
+
+    .msg-mini-btn {
+      font-size: 11px;
+      font-weight: 600;
+      color: var(--orca-muted);
+      padding: 1px 5px;
+      border-radius: var(--radius-xs);
+    }
+
+    .msg-mini-btn:hover {
+      background: var(--orca-hover);
+      color: var(--orca-fg);
+    }
+
+    .msg-reply-ref {
+      padding: 3px 8px;
+      border-left: 2px solid var(--orca-border-strong);
+      background: var(--orca-bg);
+      border-radius: 0 var(--radius-xs) var(--radius-xs) 0;
+      font-size: 11px;
+      color: var(--orca-muted);
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+    }
+
+    /* Folded [orca-team 调度指令] Envelope Bar */
+    .env-box {
+      border-radius: var(--radius-sm);
+      background: var(--orca-raised);
+      border-left: 2px solid var(--orca-accent);
+      overflow: hidden;
+    }
+
+    .env-toggle {
+      width: 100%;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 6px;
+      padding: 5px 8px;
+      text-align: left;
+      font-size: 11px;
+      color: var(--orca-fg);
+    }
+
+    .env-toggle:hover {
+      background: var(--orca-hover);
+    }
+
+    .env-summary {
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+      font-weight: 600;
+      min-width: 0;
+    }
+
+    .env-action {
+      flex: none;
+      color: var(--orca-accent);
+      font-weight: 700;
+      white-space: nowrap;
+    }
+
+    .env-raw {
+      margin: 0;
+      padding: 8px;
+      background: var(--orca-code-bg);
+      border-top: 1px solid var(--orca-border);
+      font-family: var(--font-mono);
+      font-size: 11px;
+      line-height: 1.5;
+      color: var(--orca-muted);
+      white-space: pre-wrap;
+      overflow-wrap: anywhere;
+    }
+
+    /* Message Text + Long Prompt Folding */
+    .msg-text {
+      font-size: 13px;
+      line-height: 1.52;
+      color: var(--orca-fg);
+      white-space: pre-wrap;
+      overflow-wrap: anywhere;
+      margin: 0;
+    }
+
+    .msg-text.clamped {
+      display: -webkit-box;
+      -webkit-line-clamp: 4;
+      -webkit-box-orient: vertical;
+      overflow: hidden;
+    }
+
+    .msg-expand-btn {
+      align-self: flex-start;
+      padding: 2px 7px;
+      border-radius: var(--radius-xs);
+      background: var(--orca-raised);
+      color: var(--orca-accent);
+      font-size: 11px;
+      font-weight: 600;
+    }
+
+    .msg-expand-btn:hover {
+      background: var(--orca-hover);
+    }
+
+    /* Deferred Delivery Bubble */
+    .deferred-strip {
+      display: flex;
+      flex-direction: column;
+      gap: 6px;
+      padding: 7px 9px;
+      border-radius: var(--radius-sm);
+      background: var(--orca-blocked-soft);
+      border-left: 3px solid var(--orca-blocked);
+      font-size: 11px;
+      line-height: 1.45;
+      color: var(--orca-fg);
+    }
+
+    .deferred-strip.delivered {
+      background: var(--orca-done-soft);
+      border-left-color: var(--orca-done);
+    }
+
+    .deferred-head {
+      font-weight: 700;
+    }
+
+    .deferred-btn {
+      align-self: flex-start;
+      padding: 3px 8px;
+      border-radius: var(--radius-xs);
+      background: var(--orca-surface);
+      color: var(--orca-fg);
+      font-size: 11px;
+      font-weight: 700;
+    }
+
+    .deferred-btn:hover {
+      background: var(--orca-hover);
+    }
+
+    /* ============================================================
+       SAFE @WORKTREE-NICKNAME COMPOSER
+       ============================================================ */
+    .tc-composer {
+      flex: none;
+      position: relative;
+      padding: 8px 10px 9px;
+      background: var(--orca-bg);
+      border-top: 1px solid var(--orca-border);
+      display: flex;
+      flex-direction: column;
+      gap: 6px;
+    }
+
+    .composer-reply-bar {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 6px;
+      padding: 4px 8px;
+      border-radius: var(--radius-xs);
+      background: var(--orca-raised);
+      font-size: 11px;
+      color: var(--orca-muted);
+    }
+
+    .composer-reply-text {
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+      min-width: 0;
+    }
+
+    .mention-popover {
+      position: absolute;
+      left: 10px;
+      right: 10px;
+      bottom: calc(100% + 4px);
+      z-index: 45;
+      max-height: 220px;
+      overflow-y: auto;
+      background: var(--orca-surface);
+      border: 1px solid var(--orca-border-strong);
+      border-radius: var(--radius-md);
+      box-shadow: var(--orca-shadow);
+      padding: 4px;
+      display: flex;
+      flex-direction: column;
+      gap: 2px;
+    }
+
+    .mention-pop-title {
+      padding: 4px 7px;
+      font-size: 11px;
+      font-weight: 700;
+      color: var(--orca-dim);
+    }
+
+    .mention-option {
+      width: 100%;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      padding: 5px 7px;
+      border-radius: var(--radius-sm);
+      text-align: left;
+      transition: background var(--ease);
+    }
+
+    .mention-option:hover,
+    .mention-option.active {
+      background: var(--orca-selected);
+    }
+
+    .mention-opt-left {
+      display: flex;
+      align-items: center;
+      gap: 7px;
+      min-width: 0;
+    }
+
+    .mention-opt-handle {
+      font-family: var(--font-mono);
+      font-size: 11px;
+      font-weight: 700;
+      color: var(--orca-fg);
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+    }
+
+    .mention-opt-sub {
+      font-size: 11px;
+      color: var(--orca-muted);
+      white-space: nowrap;
+    }
+
+    .composer-input {
+      width: 100%;
+      min-height: 44px;
+      max-height: 96px;
+      resize: none;
+      padding: 7px 9px;
+      border-radius: var(--radius-sm);
+      border: 1px solid var(--orca-border-strong);
+      background: var(--orca-surface);
+      color: var(--orca-fg);
+      font-size: 13px;
+      line-height: 1.45;
+    }
+
+    .composer-input::placeholder {
+      color: var(--orca-dim);
+      opacity: 1;
+    }
+
+    .composer-hint {
+      font-size: 11px;
+      color: var(--orca-blocked);
+      font-weight: 600;
+    }
+
+    .composer-footer {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 6px;
+    }
+
+    .composer-left-tools {
+      display: flex;
+      align-items: center;
+      gap: 6px;
+      min-width: 0;
+    }
+
+    .composer-tool-btn {
+      padding: 4px 7px;
+      border-radius: var(--radius-xs);
+      background: var(--orca-raised);
+      color: var(--orca-fg);
+      font-size: 11px;
+      font-weight: 700;
+      white-space: nowrap;
+    }
+
+    .composer-tool-btn:hover {
+      background: var(--orca-hover);
+    }
+
+    .defer-check {
+      display: inline-flex;
+      align-items: center;
+      gap: 4px;
+      font-size: 11px;
+      color: var(--orca-muted);
+      cursor: pointer;
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+    }
+
+    .composer-send-btn {
+      padding: 5px 11px;
+      border-radius: var(--radius-sm);
+      background: var(--orca-accent);
+      color: var(--orca-accent-fg);
+      font-size: 12px;
+      font-weight: 700;
+      white-space: nowrap;
+      transition: opacity var(--ease);
+    }
+
+    .composer-send-btn:disabled {
+      opacity: 0.45;
+      cursor: not-allowed;
+    }
+
+    /* ============================================================
+       FLOATING BOTTOM VARIANT SWITCHER (prototype/UI.md)
+       ============================================================ */
+    .floating-switcher {
+      position: fixed;
+      left: 50%;
+      bottom: 14px;
+      transform: translateX(-50%);
+      z-index: 80;
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      padding: 5px 8px;
+      border-radius: 999px;
+      background: var(--proto-pill-bg);
+      color: var(--proto-pill-fg);
+      box-shadow: var(--orca-shadow);
+    }
+
+    .sw-arrow {
+      width: 28px;
+      height: 28px;
+      border-radius: 50%;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      font-size: 14px;
+      font-weight: 800;
+      color: var(--proto-pill-fg);
+      background: rgba(128, 128, 128, 0.18);
+    }
+
+    .sw-arrow:hover {
+      background: rgba(128, 128, 128, 0.32);
+    }
+
+    .sw-label {
+      padding: 0 8px;
+      font-size: 12px;
+      font-weight: 700;
+      white-space: nowrap;
+    }
+
+    .sw-quick-compare {
+      padding: 4px 10px;
+      border-radius: 999px;
+      font-size: 11px;
+      font-weight: 700;
+      background: var(--orca-accent);
+      color: var(--orca-accent-fg);
+      white-space: nowrap;
+    }
+
+    /* ============================================================
+       MODAL: 10 Model Families x 4 States Pixel Atlas (MIT Attribution)
+       ============================================================ */
+    .modal-backdrop {
+      position: fixed;
+      inset: 0;
+      z-index: 100;
+      background: rgba(8, 10, 15, 0.65);
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      padding: 18px;
+    }
+
+    .modal-panel {
+      width: min(760px, 100%);
+      max-height: 86vh;
+      border-radius: var(--radius-lg);
+      background: var(--orca-surface);
+      border: 1px solid var(--orca-border-strong);
+      box-shadow: var(--orca-shadow);
+      display: flex;
+      flex-direction: column;
+      overflow: hidden;
+    }
+
+    .modal-head {
+      flex: none;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+      padding: 12px 16px;
+      border-bottom: 1px solid var(--orca-border);
+      background: var(--orca-bg);
+    }
+
+    .modal-title {
+      font-size: 14px;
+      font-weight: 700;
+      color: var(--orca-fg);
+    }
+
+    .modal-body {
+      flex: 1;
+      min-height: 0;
+      overflow-y: auto;
+      padding: 14px 16px;
+      display: flex;
+      flex-direction: column;
+      gap: 12px;
+    }
+
+    .atlas-grid {
+      display: grid;
+      grid-template-columns: repeat(auto-fill, minmax(210px, 1fr));
+      gap: 10px;
+    }
+
+    .atlas-row {
+      padding: 10px;
+      border-radius: var(--radius-md);
+      background: var(--orca-bg);
+      display: flex;
+      flex-direction: column;
+      gap: 8px;
+    }
+
+    .atlas-row-head {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      font-size: 12px;
+      font-weight: 700;
+    }
+
+    .atlas-states {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 6px;
+    }
+
+    .atlas-cell {
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      gap: 3px;
+      font-size: 11px;
+      color: var(--orca-muted);
+    }
+
+    .modal-foot {
+      flex: none;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+      padding: 10px 16px;
+      border-top: 1px solid var(--orca-border);
+      background: var(--orca-bg);
+      font-size: 11px;
+      color: var(--orca-muted);
+    }
+
+    /* Responsive fallback for narrow viewports */
+    @media (max-width: 920px) {
+      .orca-left { display: none; }
+    }
+    @media (max-width: 680px) {
+      .orca-center { display: none; }
+      .team-chat-host {
+        width: 100%;
+        flex: 1;
+      }
+    }
+    @media (max-width: 480px) {
+      .composer-input {
+        font-size: 16px;
+      }
+    }
+  </style>
+</head>
+<body>
+  <div id="app" class="app-root"></div>
+
+  <script>
+    /* =========================================================================
+       1. Offline Pixel Avatar Renderer (32x32 crispEdges SVG)
+          Adapted from https://github.com/yly6518/herdr-lead (mods/team-board/pixel-avatars.js)
+          MIT License — Copyright (c) 2026 herdr-lead contributors
+       ========================================================================= */
+    const MODEL_PROFILES = (() => {
+      const profile = (name, hair, iris, ribbon) => ({
+        name,
+        hair: hair.split(" "),
+        iris: iris.split(" "),
+        ribbon,
+      });
+      return {
+        claude:   profile("Claude",   "#6b3c34 #b56c50 #e6a97e #fbd5b0 #fff2df", "#704637 #bb7840 #f3bf77", "#b86149"),
+        gpt:      profile("GPT",      "#2f3342 #6a7085 #aeb5c7 #dfe4ef #ffffff", "#394b5d #648792 #a4c9c5", "#434557"),
+        gemini:   profile("Gemini",   "#1e306e #3e68c9 #7bb4fa #bee0ff #f0f8ff", "#253f79 #416dc5 #90d4f6", "#427bbd"),
+        deepseek: profile("DeepSeek", "#101b47 #1c388c #2d64d4 #5b98f5 #b0d8ff", "#193c68 #337ba6 #8cd8ea", "#4063a0"),
+        glm:      profile("GLM",      "#1b1240 #342378 #5a42b3 #8c72e0 #cfc2ff", "#45335d #8461ae #d0b5f0", "#645087"),
+        qwen:     profile("Qwen",     "#341f61 #6440ad #9b72e3 #cca8ff #f5eaff", "#573960 #9166ac #e4bde7", "#755488"),
+        kimi:     profile("Kimi",     "#0b1024 #172245 #293d73 #4868a8 #84c2ff", "#244661 #3c86b3 #a3e0fa", "#34476b"),
+        grok:     profile("Grok",     "#11121c #232536 #3c4057 #6d738f #dbe2f0", "#5a324a #aa4665 #f4a1ae", "#484456"),
+        minimax:  profile("MiniMax",  "#7a3140 #c9586a #f58c7e #ffba9e #ffe6d4", "#6e2130 #cf4656 #ffb3b8", "#eb8ca4"),
+        default:  profile("AI",       "#1c333d #376270 #69a3ad #a6d6d6 #e6f7f5", "#315461 #5596a5 #abe4df", "#658e94"),
+      };
+    })();
+
+    const PIXEL_ENGINE = (() => {
+      const night = "#0d1018";
+      const size = 32;
+      const crowns = {
+        parted: `
+..........BBBCCBA
+.......BBCCCCDDCCBBA
+.....ABCCDDDDDDCCCCCB
+....BCCDDDDEEDDDCCCCCCBA
+...BCCDDDEEDDDDDDDCCCCCCB
+..BCCDDDEDDDDCCCCCDDEDDDCB
+..BCDDDDDDCCCCCBCDDEEDDCCCB
+.BCDDDCDDCCCDDCBCDDEDDCCCCB
+.BCDCCDDCCCDDCCBCDDDCCCBCCB
+.BCCCDDCCCDDDCBBCCDDCCBCCCB
+ABCBCDCCCDDCCBB.CCDCCBBCCBA
+ABBCDCCDDCCCBBs.CDCCBBCCBA
+.BBCDCCCCCBBs..sCCCBs.BCBA
+..BCCBCCBBs....CCBs...BCA
+..BCBBBs......CBs.....BA
+...BB........Bs`,
+        swept: `
+.........ABBBCCB
+.......BBCCCDDDCCBA
+.....ABCCCCDDDDDDCCBA
+....BCCCDDDDDCCCCDDCCBA
+...BCCDDDDEEDCCCDDDDDCCB
+..BCCDDDEEDCCCDDEEEEDCCCB
+.BCCDDDEDCCCDDEEEDDDCCCCBA
+.BCDDDDDCCCDDDDDCCCCDDCCCB
+ABCDDDDCCCDDDCCCBCDDDCCCCBA
+ABCDDDCCCDDDCCBBCDDCCBCCCB
+.BCDCCCDDDCCBBDDDCCBBCCCB
+.BCCCCDCCCBBCDDCCBB.CCCBA
+.BCCCDCCBBBCDCCBBs..CCBA
+..BCCCBs.BCCBBs....CCBs
+..BCBs..BCBs......CBs
+..BB...Bs`,
+        silk: `
+........AABBBBBBA
+......ABBCCCCCCCCBA
+.....BCCCDDDCDDDDCCBA
+....BCCDDDDCCDDDDDCCCB
+...BCCDDDDECCDDDDDDCCCB
+..BCDCDDEEDCCDDDEEDDCCCB
+..BCCDEEDDCCCDDEEEEDDCCCB
+.BCCDEDDDCCCDDDDDDDCCCCCB
+.BCDDCDDCCBCDCDDCDDDCCCCB
+ABCDDCDCCDBCDCDCCDDCCBCCBA
+ABCDCCDCCDBCDCCBCDCCCBCCBA
+.BCDCCBCCCBCCCCBCCCBCCCCCBA
+.BCCBCBCCB.CCCBCCCBsBCCCB
+.BCCB.BCBs.CCB.CCBs.BCCB
+..BCs.Bs...CBs.Bs...BCB
+..Bs.......Bs........B`,
+        feather: `
+..........BBCB...BB
+.......ABCCCCCCBBCB
+.....ABCCDDDDCCCCCBA
+....BCCDDDEDDDCCCDCCBA
+..ABCCDDDEDDDCCDDDDDCCB
+..BCCCDDEDDCCCDDDEEDDCCBA
+.BCCDDDEDDCCCDDEEDDCCCCB
+ABCCDEDDDCCCDDDEDCCCCCCBBA
+.BCCDCDDCCCDDDDCCBCDDCCCBA
+.BCDCCCDDCDDDCCBBCDDDCCCB
+ABCDCCDDCCDDCCB.CDDCCBCCBA
+.BCCCBDCCCDCCBs.CDCB.BCCB
+.BCCBBCCBCCBs..CCCBs.BCCBA
+..BCB.CBBCBs...CBs....BCB
+.ABB..Bs.Bs...Bs.......BB`,
+      };
+      const locks = {
+        curl: `
+..ABCCB
+.BCCDCCB
+.BCDDCCB
+ABCDDCBA
+ABCDCCBA
+.BCCCCBA
+..BCCBBA
+..BCCCB
+..BCDDCB
+.BCDDDCB
+.BCDCCBA
+.BCCBBA
+..BCBA
+...BCCB
+...BBDCB
+..ABBCCB
+.ABCBBBA
+.BCBA.B
+..B`,
+        wave: `
+...BCCB
+..BCDCCB
+.BCDDCCB
+.BCDDCBA
+ABCDCCBA
+ABCCCBA
+.BCCCBA
+..BCCCB
+..BCCDCB
+..BCDDCB
+.BCDDDCB
+.BCDDCCBA
+.BCCDCBA
+..BCCBA
+...BCCB
+....BCCB
+....BCDCBA
+...BCCDCB
+..BCCCBBA
+.BCCBBA
+.BB`,
+        long: `
+...BCCB
+..BCDCCB
+..BCDDCB
+.BCDDDCBA
+.BCDDDCBA
+.BCDDCCBA
+.BCDCDCBA
+.BCDCDCBA
+.BCDCDCBA
+.BCDCCCBA
+.BCCDCCBA
+.BCCDCCBA
+..BCDCCBA
+..BCDDCBA
+..BCDDDCB
+..ABCDDCCB
+...BCDDCCBA
+...BCCDCBA
+....BCCBBA
+....ABCCBA
+.....ABCCBA`,
+        waterfall: `
+..ABCCB
+.BCCDDCB
+.BCDDDCBA
+ABCDDDCBA
+ABCDCCCBA
+.BCCDCCBA
+.BCCDCCBA
+.BCCDCCBA
+.BCCDCCBA
+.BCCDCCBA
+ABCDCDCBA
+ABCDCCBA
+ABCDCCBA
+ABCDCCB
+.BCDCCB
+.BCCDCCB
+..BCDCCB
+..BCCDBBA
+...BCCDBBA
+....BCCBCB
+.....BCB.B`,
+        bob: `
+..ABCCB
+.BCCDDCB
+.BCDDCCB
+ABCDDDCB
+ABCDDCBA
+.BCDDCCA
+.BCDCCBA
+.BCDCCBA
+.BCDCCCBA
+..BCDCCBBA
+..ABCDCCBA
+...ABCCDCB
+....ABCCCB
+....ABCCBA
+...ABCCBA
+...BBA`,
+        blade: `
+...BCCB
+..BCCDCB
+..BCDCCB
+.BCDDCCB
+.BCDDCCB
+ABCDCCBA
+.BCDCCBA
+.BCCCCBA
+..BCCBBA
+..BCCBA
+...BCBA
+...BCBA
+...BBA
+...BA
+...A`,
+        tail: `
+...BB
+..BCCBA
+.BCDDCCB
+.BCDDDCCB
+ABCDDDCBA
+ABCDCCBBA
+.BCCCB.B
+.BCDCCB
+..BCDDCB
+..BCDDDCB
+..BCDCCBA
+..BCCBBA
+.BCCCB
+.BCDDCB
+.BCDDCCB
+..BCDCCB
+..BCCDCBA
+...BCCDCB
+....BCCDCB
+.....BCCBA
+......BBA`,
+      };
+      const face = `
+..sssssssss
+.sssfffffsssss
+.sttfffffffttts
+.stffffffffftts
+.stffffffffftts
+.stffffffffftts
+.stffffffffftts
+.stffffffffftts
+.stffffffffftts
+..tfffffnfftts
+...tffffffffs
+....tfffffts
+.....tfffts
+......ttts`;
+      const collars = {
+        bow: `
+........sttts
+.......wstffsw
+......wwltftlww
+....llwwwltlwwwll
+..lllwwwllvllwwwlll
+.llwwwwlvvVvvllwwwll
+llwwwwwllvvvllwwwwwll`,
+        blazer: `
+........sttts
+.......wstffsw
+......VwwtftwwV
+....VVvvwwtwwvvVV
+..VVvvvvlwvwlvvvvVV
+.VvvvvvVlvwvwlvvvvV
+VvvvvvVvlwVwlvvVvvvvV`,
+        sailor: `
+........sttts
+.......lstffsl
+.....vvwwtftwwvv
+....vvvlwwtwwlvvv
+..wwvlvvlwwwlvvlvww
+.lwwwvlvvvVvvvlvwwwl
+lwwwwwllvvVvvllwwwwwl`,
+        standing: `
+........sttts
+.......vstffsv
+......lvvtttvvl
+.....vvvvlwlvvv
+...VvvlllwlwllvvV
+..VvvvvlvwGwvllvvV
+.VvvvvvlvwlwvlvvvVV`,
+      };
+      const cuts = {
+        claude: { crown:"feather", left:["curl",2,11], right:["wave",21,10], collar:"bow",
+          strand:[3,6,`....BCC\n..BCDCC\n.BCDDB\n.BCDB\nBCCB\n.BB`],
+          pin:[5,8,`..o.O.\no.oO..\n.OYGoO\noOGYO.\n..Oo.O\n.O.o..`] },
+        gpt: { crown:"parted", left:["bob",3,11], right:["curl",20,11], collar:"blazer",
+          strand:[18,5,`..CCBB\n.CDDCCB\nDDCCBCC\nCCB..BC\nB.....B`],
+          pin:[21,9,`..kkk.\n.kwwlk\nkwkklk\nklwkwk\n.kwwwk\n..kkk.`] },
+        gemini: { crown:"swept", left:["blade",3,12], right:["bob",20,11], collar:"sailor",
+          strand:[9,1,`..CDD\n.CB..C\nCB\nB`],
+          pin:[21,8,`..c..\n..u..\ncuWuc\n..u..\n..c..`] },
+        deepseek: { crown:"parted", left:["long",1,11], right:["waterfall",21,11], collar:"sailor",
+          strand:[4,16,`..D\n..D\n.DC\n.DC\n.C\n.C\nC`],
+          pin:[20,8,`..u....\n...W..uw\n.wWWW.w.\nwWkWWWw.\n.uuwww..\n..cc....`] },
+        glm: { crown:"silk", left:["wave",2,11], right:["wave",22,11], collar:"standing",
+          strand:[21,22,`.CCB\n..DCB\n..DDB\n.CDC\nCCB\nCB\n.B`],
+          pin:[22,8,`.PP.\npWPP\npWPp\npPpp\n.pp.`] },
+        qwen: { crown:"feather", left:["tail",0,11], right:["tail",23,11], collar:"standing",
+          strand:[5,10,`.pG\npPG\n.Gp`],
+          pin:[21,8,`..w.P.\n.pP.Pp\nP.WPW.\n.PPW.P\n..p.P.`] },
+        kimi: { crown:"silk", left:["long",1,11], right:["waterfall",21,11], collar:"sailor",
+          strand:[6,13,`..j\n..j\n.jj\n.j\n.j\n.j\n.j\n.j\n..j\n..j\n..j\n...j\n...j`],
+          pin:[22,8,`w..W\nw.W.\nww..\nw.W.\nw..w`] },
+        grok: { crown:"swept", left:["blade",3,10], right:["long",21,10], collar:"blazer",
+          strand:[10,5,`.......DD\n......DE\n....DDE\n...DEC\n..DDC\n.CDC\n.CB\nCB`],
+          pin:[21,8,`...kwW\n.kkwW.\nk.wW.k\nkwW..k\nWW.kk.\n..kk..`] },
+        minimax: { crown:"parted", left:["wave",1,11], right:["curl",21,11], collar:"bow",
+          strand:[6,6,`..DD\n.DEC\n.DC\nCB`],
+          pin:[21,8,`vv...vv\nvav.vaE\n.vvavv.\n..v.v..\n.v...v.`] },
+        default: { crown:"feather", left:["bob",2,11], right:["curl",21,10], collar:"bow",
+          strand:[8,2,`.....CDC\n...CD..C\n.BDC\nBC`],
+          pin:[22,8,`..G.\n.GYG\nGYWG\n.GG.\n.G..`] },
+      };
+      const expressions = {
+        idle:    { leftBrow:"bb..", rightBrow:".bb.", left:`.ee.\neWii\nhiiI\n.IIr\n.aa.`, right:`.ee.\niWie\niIIh\nIIr.\n.aa.`, cheek:"gg", mouth:`..m\nmm.` },
+        working: { leftBrow:`b...\n.bb.`, rightBrow:`...b\n.bb.`, left:`e...\n.eee\n.hWi\n.Iia\n..r.`, right:`...e\neee.\niWih\naiI.\n.r..`, cheek:"gg", mouth:"mmm" },
+        blocked: { leftBrow:`..bb\n.b..`, rightBrow:`bb..\n..b.`, left:`.ee.\neWii\nhiII\n.IaW\n..u.`, right:`.ee.\niWie\nIIih\nuWI.\n.u..`, cheek:"gg", mouth:`.m.\nm.m` },
+        done:    { leftBrow:"..bb", rightBrow:"bb..", left:`....\n....\n.ee.\ne..b\n....`, right:`....\n....\n.ee.\nb..e\n....`, cheek:"RgR", mouth:`mRm\n.m.` },
+      };
+      const basePalette = {
+        s:"#b87868", t:"#edb59d", f:"#ffdfc9", n:"#f2beaa",
+        b:"#ae766d", e:"#544153", g:"#efb3a4", R:"#df9080", m:"#cf746c",
+        h:"#fff1dc", W:"#ffffff", w:"#f6f0df", l:"#adbac8", V:"#333646",
+        o:"#bd5a3d", O:"#e28751", G:"#e9bb70", Y:"#fff0bd",
+        k:"#343341", u:"#9edee9", c:"#65a9d0", p:"#8269b3", P:"#cbb7f4", j:"#49a5ec",
+      };
+      function glaze(under, over, opacity) {
+        const ch = [1, 3, 5].map(idx => {
+          const base = parseInt(under.slice(idx, idx + 2), 16);
+          const tint = parseInt(over.slice(idx, idx + 2), 16);
+          return Math.round(base + (tint - base) * opacity).toString(16).padStart(2, "0");
+        });
+        return "#" + ch.join("");
+      }
+      function stamp(grid, x, y, pattern, palette, mirrorWidth = 0, opacity = 1) {
+        const rows = pattern.trim().split("\n");
+        for (let dy = 0; dy < rows.length; dy++) {
+          const row = rows[dy];
+          for (let dx = 0; dx < row.length; dx++) {
+            if (row[dx] === ".") continue;
+            const px = x + (mirrorWidth ? mirrorWidth - 1 - dx : dx);
+            if (y + dy < 0 || y + dy >= size || px < 0 || px >= size) continue;
+            const color = palette[row[dx]];
+            grid[y + dy][px] = opacity === 1 ? color : glaze(grid[y + dy][px], color, opacity);
+          }
+        }
+      }
+      const cache = new Map();
+      function render(modelKey, state) {
+        const key = Object.hasOwn(MODEL_PROFILES, modelKey) ? modelKey : "default";
+        const expr = Object.hasOwn(expressions, state) ? state : "idle";
+        const ck = key + ":" + expr;
+        if (cache.has(ck)) return cache.get(ck);
+        const { hair, iris, ribbon } = MODEL_PROFILES[key];
+        const [A, B, C, D, E] = hair;
+        const [i, I, a] = iris;
+        const palette = { ...basePalette, A, B, C, D, E, i, I, a, r: "#e2ece5", v: ribbon };
+        const grid = Array.from({ length: size }, () => Array(size).fill(night));
+        const cut = cuts[key];
+        const mood = expressions[expr];
+        stamp(grid, 6, 10, `..BBBBBBBBBBBBBBBA\n.BBBCCCCCCCCCBBBBBA\nABBCCCCBBBBBBBBBBBBA\nABBCCCBBBBBBBBBBBBBA\nABBCCBBBBBBBBBBBBBBA\nABBCBBBBAAAAABBBBBBA\nABCCBBBAAAAAAABBBBBA\nABCCBBAAAAAAAABBBBBA\nABCCBBAAAAAAAABBBBBA\nABCCBBAAAAAAAABBBBBA\nABCCBBAAAAAAAABBBBBA\nABBCCBAAAAAAAABBBBBA\nABBCCBAAAAAAAABBBBBA\n.BBCCBAAAAAAAABBBBA\n.BBCCBAAAAAAAABBBBA\n..BBCBAAAAAAABBBBA\n...ABBA.....ABBBA`, palette);
+        stamp(grid, 6, 25, collars[cut.collar], palette);
+        stamp(grid, 8, 11, face, palette);
+        stamp(grid, 4, 1, crowns[cut.crown], palette);
+        const [left, lx, ly] = cut.left, [right, rx, ry] = cut.right;
+        stamp(grid, lx, ly, locks[left], palette);
+        stamp(grid, rx, ry, locks[right], palette, 9);
+        stamp(grid, ...cut.strand, palette);
+        if (key === "claude" || key === "default") {
+          stamp(grid, 3, 18, `.BC\nCD.\nD..\nC..\n.CB\n..BB\n...A`, palette);
+        } else if (key === "gemini" || key === "gpt") {
+          stamp(grid, 21, 22, `.C..\n.D..\n.C..\n..CB\n...C\n...B\n..B.`, palette);
+        }
+        stamp(grid, 10, 13, mood.leftBrow, palette);
+        stamp(grid, 18, 13, mood.rightBrow, palette);
+        stamp(grid, 10, 15, mood.left, palette);
+        stamp(grid, 18, 15, mood.right, palette);
+        stamp(grid, 10, 20, mood.cheek, palette);
+        stamp(grid, 19, 20, mood.cheek, palette);
+        stamp(grid, 14, 22, mood.mouth, palette);
+        stamp(grid, ...cut.pin, palette);
+        if (expr === "working") stamp(grid, 27, 3, ".u.\nuYu\n.u.", palette);
+        if (expr === "blocked") stamp(grid, 24, 15, ".u\ncW\n.u", palette, 0, 0.78);
+        if (expr === "done") {
+          stamp(grid, 2, 7, ".G.\nGYG\n.G.", palette);
+          stamp(grid, 27, 4, ".G.\nGYG\n.G.", palette);
+          stamp(grid, 28, 24, ".G.\nGYG\n.G.", palette);
+        }
+        const runs = [];
+        grid.forEach((row, y) => {
+          for (let start = 0; start < size;) {
+            let end = start + 1;
+            while (end < size && row[end] === row[start]) end++;
+            runs.push(`<rect x="${start}" y="${y}" width="${end - start}" height="1" fill="${row[start]}"/>`);
+            start = end;
+          }
+        });
+        const svg = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32" shape-rendering="crispEdges" aria-hidden="true">${runs.join("")}</svg>`;
+        cache.set(ck, svg);
+        return svg;
+      }
+      return { render };
+    })();
+
+    const CLI_META = {
+      claude:      { code: "CL", label: "Claude Code", cls: "badge-cli-claude" },
+      codex:       { code: "CX", label: "Codex",       cls: "badge-cli-codex" },
+      antigravity: { code: "AG", label: "Antigravity", cls: "badge-cli-antigravity" },
+      hermes:      { code: "HM", label: "Hermes",      cls: "badge-cli-hermes" },
+      opencode:    { code: "OC", label: "OpenCode",    cls: "badge-cli-opencode" },
+    };
+
+    const STATE_LABEL = {
+      working: "工作中",
+      done:    "已完成",
+      blocked: "等待/阻塞",
+      idle:    "待命",
+    };
+
+    const FAMILY_PATTERNS = [
+      ["gemini",   /^gemini/i],
+      ["gpt",      /^(?:gpt|o[134]|chatgpt)/i],
+      ["claude",   /^(?:claude|opus|sonnet|haiku)/i],
+      ["deepseek", /^(?:deepseek|(?:r1|v3)(?:$|[-.:]))/i],
+      ["qwen",     /^(?:qwen|qwq|tongyi)/i],
+      ["grok",     /^(?:grok|xai)/i],
+      ["glm",      /^(?:glm|chatglm|zhipu)/i],
+      ["kimi",     /^(?:kimi|moonshot)/i],
+      ["minimax",  /^(?:minimax|abab)/i],
+    ];
+    const CLI_FALLBACK_FAMILY = { antigravity: "gemini", codex: "gpt", claude: "claude" };
+
+    function resolveModelFamily(model, cli) {
+      if (model) {
+        for (const [family, rx] of FAMILY_PATTERNS) {
+          if (rx.test(model)) return { family, source: "模型匹配" };
+        }
+      }
+      if (cli && CLI_FALLBACK_FAMILY[cli]) {
+        return { family: CLI_FALLBACK_FAMILY[cli], source: "CLI 默认回退" };
+      }
+      return { family: "default", source: "通用 AI 回退" };
+    }
+
+    /* =========================================================================
+       2. High-Fidelity Multi-Workspace & Cross-Worktree Simulated Data
+       ========================================================================= */
+    const WORKSPACES = [
+      {
+        id: "ws-orca-team",
+        name: "orca-team",
+        isOrcaTeam: true,
+        pack: "mattpocock",
+        secretaryStatus: "active",
+        worktrees: [
+          { id: "main",        label: "main",        isHome: true,  desc: "主控工作区 · 访谈与统筹" },
+          { id: "feat-plugin", label: "feat-plugin", isHome: false, desc: "托管子 wt · task: team-chat" },
+          { id: "review-wt",   label: "review-wt",   isHome: false, desc: "托管子 wt · 双轴独立审查" },
+        ],
+        members: [
+          {
+            id: "m-sec",
+            name: "secretary-01",
+            worktree: "main",
+            tier: "control",
+            roleLabel: "当值秘书",
+            cli: "claude",
+            model: "claude-sonnet-4.6",
+            state: "idle",
+            surface: "terminal",
+            handle: "term_sec_01",
+            termLines: [
+              "$ orca-team status --workspace ~/Work/github/orca-team",
+              "round: rnd_9a3d6c76 | pack: mattpocock",
+              "secretary: active (只读控制面，已锁定本轮会话分工表)",
+            ],
+          },
+          {
+            id: "m-grill",
+            name: "grill-01",
+            worktree: "main",
+            tier: "control",
+            roleLabel: "Lead Grill",
+            cli: "antigravity",
+            model: "gemini-4-neon-xhigh",
+            state: "working",
+            surface: "terminal",
+            handle: "term_08249a6d",
+            termLines: [
+              "Wayfinder frontier: 01-host-boundaries (claimed), 02-sidebar-prototype (claimed)",
+              "已更新 GLOSSARY.md（Team Chat 侧边栏聊天室术语 7 条）",
+              "正在汇总两路调研与 UI 原型反馈以收口 specs/team-chat.md...",
+            ],
+          },
+          {
+            id: "m-pm",
+            name: "pm-01",
+            worktree: "main",
+            tier: "control",
+            roleLabel: "主 PM",
+            cli: "codex",
+            model: "gpt-6.1-sol",
+            state: "working",
+            surface: "terminal",
+            handle: "term_ac24579b",
+            termLines: [
+              "$ orca-team dispatch --to feat-plugin-frontend-01 --path plugin/ui",
+              "dispatch pkt_ui_04 sent -> feat-plugin (isolated worktree)",
+              "等待 frontend-01 与 backend-01 接口对齐后触发 blackbox-01",
+            ],
+          },
+          {
+            id: "m-fe",
+            name: "frontend-01",
+            worktree: "feat-plugin",
+            tier: "worktree",
+            roleLabel: "前端实施",
+            cli: "antigravity",
+            model: "gemini-4-neon-xhigh",
+            state: "working",
+            surface: "terminal",
+            handle: "term_fe_8841",
+            termLines: [
+              "[worktree: feat-plugin] dispatch pkt_ui_04 received",
+              "正在实现右侧边栏虚拟滚动消息流与 herdr-lead 离线 SVG 缓存...",
+              "PASS plugin/ui/mention-autocomplete.test.ts (14 tests)",
+            ],
+          },
+          {
+            id: "m-be",
+            name: "backend-01",
+            worktree: "feat-plugin",
+            tier: "worktree",
+            roleLabel: "后端实施",
+            cli: "codex",
+            model: "gpt-6.1-sol",
+            state: "blocked",
+            surface: "terminal",
+            handle: "term_be_3190",
+            hasDraftInput: true,
+            draftPrompt: "$ git diff plugin/bridge/orchestration-adapter.ts --stat",
+            termLines: [
+              "[worktree: feat-plugin] 正在等待确认 orchestration list 跨 wt 合并策略",
+              "警告：检测到用户正在此终端输入半截命令，宿主已自动启用原生暂缓投递保护。",
+            ],
+          },
+          {
+            id: "m-bb",
+            name: "blackbox-01",
+            worktree: "feat-plugin",
+            tier: "worktree",
+            roleLabel: "黑盒验收",
+            cli: "claude",
+            model: "deepseek-v4.1-flash",
+            state: "idle",
+            surface: "terminal",
+            handle: "term_bb_5520",
+            termLines: [
+              "[worktree: feat-plugin] 待命中：等待 PM 通知验收切片 #03",
+              "已准备好验证矩阵：280px/340px/400px + 深浅双主题 + 暂缓投递回归",
+            ],
+          },
+          {
+            id: "m-rev1",
+            name: "reviewer-01",
+            worktree: "review-wt",
+            tier: "worktree",
+            roleLabel: "Lead Reviewer",
+            cli: "claude",
+            model: "claude-opus-4.6",
+            state: "done",
+            surface: "terminal",
+            handle: "term_rev_01",
+            termLines: [
+              "[worktree: review-wt] 双轴审查完成 (Standards + Spec)",
+              "✓ Standards: 无绕开 orca orchestration send 的终端注入调用",
+              "✓ Spec: 完整覆盖 @工作区-昵称、仅预览开关与 MIT 署名声明",
+            ],
+          },
+          {
+            id: "m-rev2",
+            name: "reviewer-02",
+            worktree: "review-wt",
+            tier: "worktree",
+            roleLabel: "副审",
+            cli: "opencode",
+            model: "custom-local-r2",
+            state: "done",
+            surface: "terminal",
+            handle: "term_rev_02",
+            termLines: [
+              "[worktree: review-wt] model custom-local-r2 -> 未命中家族正则，自动回退 default 通用 AI 头像",
+              "✓ 确认跨平台路径定位 orca CLI 的错误提示清晰可操作",
+            ],
+          },
+          {
+            id: "m-chat",
+            name: "scratch-chat",
+            worktree: "main",
+            tier: "unmanaged",
+            roleLabel: "手开成员",
+            cli: "hermes",
+            model: "deepseek-v4.1-flash",
+            state: "idle",
+            surface: "chat",
+            handle: "chat_hm_904",
+            termLines: [
+              "Hermes Chat 会话（用户手动打开，未编入正式席位）。",
+              "受 Orca 宿主边界限制：从侧边栏点头像可切到所属工作区并定位标签，但 Chat 面板不支持强制聚焦输入框。",
+            ],
+          },
+        ],
+        messages: [
+          {
+            id: "msg-1",
+            fromMemberId: "m-pm",
+            toMemberId: "m-fe",
+            time: "14:08",
+            envelope: {
+              summary: "dispatch · pkt_ui_04 · plugin/ui/* · 技能 oil-ui-pro",
+              raw: `schema: orca-team/packet/v1\nkind: dispatch\npacket_id: pkt_ui_04\ntask_id: team-chat\nfrom_role: pm (main-pm-01)\nto_role: frontend (feat-plugin-frontend-01)\nactive_skills: ["oil-ui-pro", "tdd"]\nrequire_ack: true`,
+            },
+            body: `请承接 Team Chat 插件右侧边栏 UI 切片 #04（相关目录 plugin/ui/）：\n1. 工作区切换器默认联动 Orca 主窗口，右上角提供「仅预览」开关；开启时切换侧边栏聊天室不切主窗，并在顶栏提示主窗实际停留位置。\n2. 成员组织架构树须把主控工作区（秘书/Grill/PM）与托管子工作树（feat-plugin / review-wt）清晰分组，同时支持子 wt 胶囊过滤。\n3. 头像严格离线复用 yly6518/herdr-lead (MIT) 的 32×32 像素风格与四态 2px 状态色描边，未知模型按 CLI 默认家族回退，再无匹配则回退通用 AI。\n4. 消息气泡统一展示 @工作区-昵称，自动折叠 [orca-team 调度指令] 信封头并允许展开原始协议；超过 4 行的长提示词默认折叠并提供一键展开全文。\n5. 完成后请停写并原信回复 phase: completed + writes_stopped: true，附上 280px/340px/400px 实测证据。`,
+            longText: true,
+          },
+          {
+            id: "msg-5",
+            fromUser: true,
+            toMemberId: "m-be",
+            time: "14:10",
+            body: `请把子 wt 聚合查询的超时降级改温和一点：单个子工作树状态读取失败时保留其余分支消息，不要整室报错。`,
+            deferred: {
+              active: true,
+              reason: "目标终端存在未发送半截输入（$ git diff plugin/bridge/...），宿主已原生暂缓投递，绝不强制回车打断。",
+            },
+          },
+          {
+            id: "msg-2",
+            fromMemberId: "m-fe",
+            toMemberId: "m-pm",
+            time: "14:12",
+            replyTo: "msg-1",
+            envelope: {
+              summary: "receipt · phase: accepted · pkt_ui_04",
+              raw: `schema: orca-team/packet/v1\nkind: receipt\npacket_id: rcpt_ui_04_acc\nin_reply_to_packet: pkt_ui_04\nphase: accepted`,
+            },
+            body: `已收到任务 pkt_ui_04，开始实现 plugin/ui/ 窄栏虚拟消息流与离线像素头像缓存，预计 15 分钟内交第一版自测。`,
+          },
+          {
+            id: "msg-3",
+            fromMemberId: "m-grill",
+            toMemberId: "m-rev1",
+            time: "14:16",
+            body: `请双轴审查时特别核对一条红线：用户在底部输入框 @单个成员 发信时，底层绝不能退回到 terminal send --enter；遇到半截输入必须显式呈现原生暂缓投递态。`,
+          },
+          {
+            id: "msg-4",
+            fromMemberId: "m-rev1",
+            toMemberId: "m-pm",
+            time: "14:19",
+            replyTo: "msg-3",
+            body: `双轴审查已通过（Standards + Spec）：桥接层严格调用 orca orchestration send/reply，副审 reviewer-02 也已验证未知模型回退通用 AI 像素头像的逻辑。`,
+          },
+          {
+            id: "msg-6",
+            fromMemberId: "m-chat",
+            toMemberId: "m-grill",
+            time: "14:25",
+            body: `补充一条体验观察：手开 Hermes Chat 面板点击我头像时，侧栏切到 main 并提示手动点输入框的降级反馈非常清楚，不会让人误以为点坏了。`,
+          },
+        ],
+      },
+      {
+        id: "ws-billing-api",
+        name: "billing-api",
+        isOrcaTeam: true,
+        pack: "default",
+        secretaryStatus: "unbound",
+        worktrees: [
+          { id: "main",        label: "main",        isHome: true,  desc: "主控工作区 · default 策略（无秘书）" },
+          { id: "fix-webhook", label: "fix-webhook", isHome: false, desc: "托管子 wt · task: stripe-retry" },
+        ],
+        members: [
+          {
+            id: "b-pm",
+            name: "pm-01",
+            worktree: "main",
+            tier: "control",
+            roleLabel: "主 PM",
+            cli: "antigravity",
+            model: "qwen-3-max",
+            state: "working",
+            surface: "terminal",
+            handle: "term_bill_pm",
+            termLines: [
+              "[billing-api / main] 无秘书冷启动模式，pack: default",
+              "已派发 fix-webhook-backend-01 修复幂等重试竞态",
+            ],
+          },
+          {
+            id: "b-be",
+            name: "backend-01",
+            worktree: "fix-webhook",
+            tier: "worktree",
+            roleLabel: "后端实施",
+            cli: "codex",
+            model: "kimi-k2-thinking",
+            state: "working",
+            surface: "terminal",
+            handle: "term_bill_be",
+            termLines: [
+              "[billing-api / fix-webhook] 正在补齐 idempotency_key 并发重入集成测试",
+              "3/4 webhook retry cases passing...",
+            ],
+          },
+          {
+            id: "b-bb",
+            name: "blackbox-01",
+            worktree: "fix-webhook",
+            tier: "worktree",
+            roleLabel: "黑盒验收",
+            cli: "claude",
+            model: "glm-5-pro",
+            state: "done",
+            surface: "terminal",
+            handle: "term_bill_bb",
+            termLines: [
+              "[billing-api / fix-webhook] 压测回放 200 次重复回调无双扣款 ✓",
+            ],
+          },
+        ],
+        messages: [
+          {
+            id: "b-msg-1",
+            fromMemberId: "b-pm",
+            toMemberId: "b-be",
+            time: "13:40",
+            envelope: {
+              summary: "dispatch · pkt_wh_02 · src/webhooks/*",
+              raw: `schema: orca-team/packet/v1\nkind: dispatch\npacket_id: pkt_wh_02\ntask_id: stripe-retry\nrequire_ack: true`,
+            },
+            body: `请定位 Stripe 回调在 502 重试时的重复记账缺陷，先写失败复现测试再补幂等锁。`,
+          },
+          {
+            id: "b-msg-2",
+            fromMemberId: "b-bb",
+            toMemberId: "b-pm",
+            time: "14:05",
+            body: `黑盒回放 200 并发重复事件已全部通过，未发现二次入账。`,
+          },
+        ],
+      },
+      {
+        id: "ws-docs-site",
+        name: "docs-site",
+        isOrcaTeam: false,
+        pack: null,
+        secretaryStatus: null,
+        worktrees: [
+          { id: "main", label: "main", isHome: true, desc: "普通 Orca 工作区（未启用 orca-team）" },
+        ],
+        members: [
+          {
+            id: "d-1",
+            name: "claude-writer",
+            worktree: "main",
+            tier: "plain",
+            roleLabel: "Agent 会话",
+            cli: "claude",
+            model: "claude-sonnet-4.6",
+            state: "working",
+            surface: "terminal",
+            handle: "term_docs_01",
+            termLines: [
+              "[docs-site / main] 正在润色 Getting Started 快速上手章节",
+              "普通 Orca 工作区无需配置 orca-team 即可开箱使用 Team Chat。",
+            ],
+          },
+          {
+            id: "d-2",
+            name: "codex-lint",
+            worktree: "main",
+            tier: "plain",
+            roleLabel: "Agent 会话",
+            cli: "codex",
+            model: "gpt-5.4",
+            state: "idle",
+            surface: "terminal",
+            handle: "term_docs_02",
+            termLines: [
+              "[docs-site / main] 链接死链巡检已完成：0 broken links",
+            ],
+          },
+          {
+            id: "d-3",
+            name: "minimax-translate",
+            worktree: "main",
+            tier: "plain",
+            roleLabel: "Chat 会话",
+            cli: "hermes",
+            model: "minimax-m1",
+            state: "done",
+            surface: "chat",
+            handle: "chat_docs_03",
+            termLines: [
+              "[docs-site / main] 中英术语对照翻译已完成（Chat 表面，聚焦降级演示）。",
+            ],
+          },
+        ],
+        messages: [
+          {
+            id: "d-msg-1",
+            fromUser: true,
+            toMemberId: "d-1",
+            time: "11:20",
+            body: `请把安装指引里关于 Linux/macOS 权限的说明合并成一个折叠小节。`,
+          },
+          {
+            id: "d-msg-2",
+            fromMemberId: "d-3",
+            toMemberId: "d-1",
+            time: "11:26",
+            body: `英文版同步翻译已完成，待你改完中文结构后我再对照一遍段落锚点。`,
+          },
+        ],
+      },
+    ];
+
+    /* =========================================================================
+       3. Application State (URL-synced ?variant=A|B|C|compare)
+       ========================================================================= */
+    const VARIANT_ORDER = ["A", "B", "C", "compare"];
+    const VARIANT_META = {
+      A:       { short: "A · 抽屉组织树",   note: "内联可折组织树 + 聊天流" },
+      B:       { short: "B · 常驻像素条",   note: "紧凑像素头像条 + 超大聊天区" },
+      C:       { short: "C · 分段 Tab",     note: "群聊 / 组织架构 分段独享滚动" },
+      compare: { short: "同屏对比 A / B / C", note: "三套布局实时联动横评" },
+    };
+
+    function getInitialVariant() {
+      const v = new URLSearchParams(location.search).get("variant");
+      if (!v) return "A";
+      const match = VARIANT_ORDER.find(k => k.toLowerCase() === v.toLowerCase());
+      return match || "A";
+    }
+
+    const state = {
+      variant: getInitialVariant(),
+      theme: "dark",
+      sidebarWidth: 340,
+      avatarSize: 32,
+      // Sidebar browsing workspace vs Main Orca window workspace
+      sidebarWsId: "ws-orca-team",
+      mainWsId: "ws-orca-team",
+      mainWtId: "main",
+      focusedMemberId: "m-grill",
+      previewMode: false,
+      wtFilter: "all",
+      // Per-variant local panel states (keyed by instanceId so compare view stays ergonomic)
+      wsDropdownOpen: null,       // instanceId or null
+      drawerOpen: { A: true },
+      overlayOrgOpen: { B: false },
+      cTab: { C: "chat" },        // 'chat' | 'org'
+      hoverCard: null,            // { instanceId, memberId }
+      // Message fold states
+      expandedEnvelopes: {},
+      expandedBodies: {},
+      // Focus feedback toast inside sidebar
+      focusToast: null,           // { tone, text, actionLabel?, actionMemberId? }
+      centerTrace: {
+        tone: "info",
+        title: "当前主窗焦点：orca-team / main · grill-01 (CLI Terminal)",
+        detail: "点击右侧 Team Chat 任意成员头像，或在顶栏切换工作区，即可实时观察跨工作区与子 worktree 聚焦联动。",
+      },
+      // Composer state (shared across compare columns for seamless trial)
+      draftText: "",
+      replyToMsgId: null,
+      mentionOpenFor: null,       // instanceId or null
+      mentionQuery: "",
+      mentionActiveIdx: 0,
+      simulateBusyTarget: false,
+      composerHint: "",
+      atlasOpen: false,
+    };
+
+    /* =========================================================================
+       4. Helpers
+       ========================================================================= */
+    function esc(str) {
+      return String(str ?? "")
+        .replace(/&/g, "&amp;")
+        .replace(/</g, "&lt;")
+        .replace(/>/g, "&gt;")
+        .replace(/"/g, "&quot;");
+    }
+
+    function getWorkspace(id) {
+      return WORKSPACES.find(w => w.id === id) || WORKSPACES[0];
+    }
+
+    function getMember(ws, memberId) {
+      return ws.members.find(m => m.id === memberId) || null;
+    }
+
+    function findMemberGlobally(memberId) {
+      for (const ws of WORKSPACES) {
+        const m = ws.members.find(x => x.id === memberId);
+        if (m) return { ws, member: m };
+      }
+      return null;
+    }
+
+    function mentionHandle(ws, member) {
+      const prefix = ws.isOrcaTeam ? member.worktree : ws.name;
+      return `${prefix}-${member.name}`;
+    }
+
+    function filteredMembers(ws) {
+      if (state.wtFilter === "all") return ws.members;
+      return ws.members.filter(m => m.worktree === state.wtFilter);
+    }
+
+    function filteredMessages(ws) {
+      if (state.wtFilter === "all") return ws.messages;
+      return ws.messages.filter(msg => {
+        const from = msg.fromMemberId ? getMember(ws, msg.fromMemberId) : null;
+        const to = msg.toMemberId ? getMember(ws, msg.toMemberId) : null;
+        return (from && from.worktree === state.wtFilter) || (to && to.worktree === state.wtFilter);
+      });
+    }
+
+    function setVariant(nextVariant) {
+      state.variant = nextVariant;
+      state.wsDropdownOpen = null;
+      state.hoverCard = null;
+      state.mentionOpenFor = null;
+      try {
+        const url = new URL(location.href);
+        url.searchParams.set("variant", nextVariant);
+        history.replaceState(null, "", url.toString());
+      } catch {
+        // file:// in restricted contexts may disallow replaceState
+      }
+      render();
+    }
+
+    function cycleVariant(dir) {
+      const idx = VARIANT_ORDER.indexOf(state.variant);
+      const next = VARIANT_ORDER[(idx + dir + VARIANT_ORDER.length) % VARIANT_ORDER.length];
+      setVariant(next);
+    }
+
+    function selectWorkspace(wsId) {
+      state.sidebarWsId = wsId;
+      state.wtFilter = "all";
+      state.wsDropdownOpen = null;
+      state.hoverCard = null;
+      state.replyToMsgId = null;
+      state.composerHint = "";
+      const ws = getWorkspace(wsId);
+      if (!state.previewMode) {
+        state.mainWsId = ws.id;
+        state.mainWtId = ws.worktrees[0].id;
+        state.focusedMemberId = ws.members[0]?.id || null;
+        state.centerTrace = {
+          tone: "info",
+          title: `主窗已联动切换至工作区：${ws.name} (${state.mainWtId})`,
+          detail: `右侧边栏与 Orca 主窗口保持同步。如需只浏览其他项目聊天室而不切主窗，请点顶栏「联动主窗」切到「仅预览」。`,
+        };
+        state.focusToast = {
+          tone: "done",
+          text: `已联动切至工作区 ${ws.name}（${ws.isOrcaTeam ? "orca-team · " + ws.pack : "普通工作区"}）`,
+        };
+      } else {
+        state.focusToast = null;
+      }
+      render();
+    }
+
+    function focusMember(memberId, forceJumpMain = false) {
+      const found = findMemberGlobally(memberId);
+      if (!found) return;
+      const { ws, member } = found;
+      state.hoverCard = null;
+
+      if (state.previewMode && !forceJumpMain) {
+        state.focusToast = {
+          tone: "warn",
+          text: `仅预览中未切主窗：目标为 ${ws.name} / ${member.worktree} · ${member.name}`,
+          actionLabel: "切主窗并聚焦",
+          actionMemberId: member.id,
+        };
+        render();
+        return;
+      }
+
+      const switchedWs = state.mainWsId !== ws.id || state.mainWtId !== member.worktree;
+      state.mainWsId = ws.id;
+      state.mainWtId = member.worktree;
+      state.focusedMemberId = member.id;
+
+      if (member.surface === "chat") {
+        const step1 = switchedWs ? `切主窗至 ${ws.name} (${member.worktree})` : `保持 ${ws.name} (${member.worktree})`;
+        state.focusToast = {
+          tone: "warn",
+          text: `${step1} → 左侧定位 [${member.name}] → Chat 面板降级提示：已切标签，不支持抢占输入框焦点，请手动点击输入。`,
+        };
+        state.centerTrace = {
+          tone: "warn",
+          title: `聚焦降级（Chat 表面）：${ws.name} / ${member.worktree} · ${member.name}`,
+          detail: `已完成：1) ${step1}；2) 左侧列表高亮 ${member.name}；3) 激活中间 Chat 标签。受宿主边界限制，未强制抢占 Chat 输入框焦点。`,
+        };
+      } else {
+        const step1 = switchedWs ? `切主窗至 ${ws.name} (${member.worktree})` : `同分支 ${member.worktree}`;
+        state.focusToast = {
+          tone: "done",
+          text: `${step1} → 左侧选中 [${member.name}] → 已聚焦中间 CLI 终端 (${member.handle})`,
+        };
+        state.centerTrace = {
+          tone: "info",
+          title: `聚焦成功（CLI 终端）：${ws.name} / ${member.worktree} · ${member.name}`,
+          detail: `联动链路：1) ${step1} → 2) 左侧工作区列表聚焦 ${member.name} → 3) 屏幕中间 CLI 终端 (${CLI_META[member.cli].label} · ${member.handle}) 获得输入焦点。`,
+        };
+      }
+      render();
+    }
+
+    function insertMentionForMember(memberId, instanceId) {
+      const ws = getWorkspace(state.sidebarWsId);
+      const member = getMember(ws, memberId);
+      if (!member) return;
+      const handle = `@${mentionHandle(ws, member)} `;
+      const stripped = state.draftText.replace(/^@\S+\s*/, "");
+      state.draftText = handle + stripped;
+      state.mentionOpenFor = null;
+      state.composerHint = "";
+      state.hoverCard = null;
+      // If in Variant C org tab, auto-switch back to chat tab
+      if (instanceId === "C" || state.variant === "C") {
+        state.cTab.C = "chat";
+      }
+      if (state.overlayOrgOpen.B) {
+        state.overlayOrgOpen.B = false;
+      }
+      render();
+      requestAnimationFrame(() => {
+        const target = document.querySelector(`.composer-input[data-instance="${instanceId || state.variant}"]`)
+          || document.querySelector(".composer-input");
+        if (target) {
+          target.focus();
+          target.setSelectionRange(target.value.length, target.value.length);
+        }
+      });
+    }
+
+    function resolveMentionTarget(ws, text) {
+      const m = text.match(/^@([^\s]+)/);
+      if (m) {
+        const token = m[1];
+        const exact = ws.members.find(mem => mentionHandle(ws, mem) === token);
+        if (exact) return { member: exact, cleanBody: text.slice(m[0].length).trim() };
+      }
+      if (state.replyToMsgId) {
+        const orig = ws.messages.find(x => x.id === state.replyToMsgId);
+        if (orig && orig.fromMemberId) {
+          const fallback = getMember(ws, orig.fromMemberId);
+          if (fallback) return { member: fallback, cleanBody: text.trim() };
+        }
+      }
+      return null;
+    }
+
+    function sendComposerMessage(instanceId) {
+      const ws = getWorkspace(state.sidebarWsId);
+      const raw = state.draftText.trim();
+      if (!raw) return;
+
+      if (/^@(?:all|全员|everyone)\b/i.test(raw)) {
+        state.composerHint = "安全限制：仅支持 @单个成员 直发，禁止 @全员 群发广播。";
+        render();
+        return;
+      }
+
+      const resolved = resolveMentionTarget(ws, raw);
+      if (!resolved) {
+        state.composerHint = "请先输入 @ 选择单个目标成员（或点击任意成员节点的 @ 按钮）。";
+        state.mentionOpenFor = instanceId;
+        state.mentionQuery = "";
+        render();
+        return;
+      }
+      if (!resolved.cleanBody) {
+        state.composerHint = `请输入要发给 @${mentionHandle(ws, resolved.member)} 的正文内容。`;
+        render();
+        return;
+      }
+
+      const now = new Date();
+      const hh = String(now.getHours()).padStart(2, "0");
+      const mm = String(now.getMinutes()).padStart(2, "0");
+      const shouldDefer = state.simulateBusyTarget || Boolean(resolved.member.hasDraftInput);
+
+      ws.messages.push({
+        id: "msg-" + Date.now(),
+        fromUser: true,
+        toMemberId: resolved.member.id,
+        replyTo: state.replyToMsgId || null,
+        time: `${hh}:${mm}`,
+        body: resolved.cleanBody,
+        deferred: shouldDefer ? {
+          active: true,
+          reason: resolved.member.hasDraftInput
+            ? `目标终端 (${resolved.member.handle}) 存在未发送半截输入，已通过原生 orchestration 暂缓投递。`
+            : `已勾选模拟繁忙：目标终端存在半截输入，等待终端空闲后自动送达。`,
+        } : null,
+      });
+
+      state.draftText = "";
+      state.replyToMsgId = null;
+      state.mentionOpenFor = null;
+      state.composerHint = "";
+      state.focusToast = {
+        tone: shouldDefer ? "warn" : "done",
+        text: shouldDefer
+          ? `已以本人直发提交至 @${mentionHandle(ws, resolved.member)}（原生暂缓：等待终端空闲）`
+          : `已通过 orca orchestration send 直发给 @${mentionHandle(ws, resolved.member)}`,
+      };
+      render();
+      requestAnimationFrame(() => {
+        document.querySelectorAll(".chat-feed").forEach(el => {
+          el.scrollTop = el.scrollHeight;
+        });
+      });
+    }
+
+    function releaseDeferredMessage(msgId) {
+      const ws = getWorkspace(state.sidebarWsId);
+      const msg = ws.messages.find(x => x.id === msgId);
+      if (!msg || !msg.deferred) return;
+      msg.deferred.active = false;
+      const target = getMember(ws, msg.toMemberId);
+      if (target) {
+        target.hasDraftInput = false;
+        if (target.state === "blocked") target.state = "working";
+      }
+      state.focusToast = {
+        tone: "done",
+        text: `终端已空闲：暂缓消息已自动投递至 @${target ? mentionHandle(ws, target) : "目标成员"}`,
+      };
+      render();
+    }
+
+    /* =========================================================================
+       5. Shared Renderers (Pixel Avatar, Org Hierarchy Tree, Feed, Composer)
+       ========================================================================= */
+    function renderPixelAvatar(member, sizePx, extraAttrs = "") {
+      const { family } = resolveModelFamily(member.model, member.cli);
+      const svg = PIXEL_ENGINE.render(family, member.state);
+      const szStyle = sizePx ? `style="--av-sz:${sizePx}px"` : "";
+      const title = `${member.name} · ${MODEL_PROFILES[family].name} (${STATE_LABEL[member.state]}) — 点击聚焦面板`;
+      return `<button type="button" class="px-avatar-btn state-${member.state}" ${szStyle} title="${esc(title)}" data-focus-member="${esc(member.id)}" ${extraAttrs}>${svg}</button>`;
+    }
+
+    function renderWorktreeFilterBar(ws, instanceId) {
+      if (ws.worktrees.length <= 1) return "";
+      const total = ws.members.length;
+      const pills = [
+        `<button type="button" class="wt-pill ${state.wtFilter === "all" ? "active" : ""}" data-wt-filter="all">全部 (${total})</button>`,
+      ];
+      ws.worktrees.forEach(wt => {
+        const count = ws.members.filter(m => m.worktree === wt.id).length;
+        pills.push(
+          `<button type="button" class="wt-pill mono ${state.wtFilter === wt.id ? "active" : ""}" data-wt-filter="${esc(wt.id)}">${esc(wt.label)} (${count})</button>`
+        );
+      });
+      return `<div class="wt-filter-row" role="tablist" aria-label="按工作树筛选">${pills.join("")}</div>`;
+    }
+
+    function renderOrgNode(ws, member, instanceId, spacious = false) {
+      const cli = CLI_META[member.cli] || { code: "AI", label: member.cli, cls: "badge-cli-codex" };
+      const { family, source } = resolveModelFamily(member.model, member.cli);
+      const isFocused = state.mainWsId === ws.id && state.focusedMemberId === member.id;
+      const surfaceTag = member.surface === "chat"
+        ? `<span class="badge badge-state-blocked">Chat</span>`
+        : "";
+
+      return `
+        <div class="org-node ${isFocused ? "is-focused" : ""}">
+          ${renderPixelAvatar(member, null, `data-instance="${esc(instanceId)}"`)}
+          <div class="org-node-body">
+            <div class="org-node-top">
+              <div class="org-node-name-wrap">
+                <span class="org-node-name mono">${esc(member.name)}</span>
+                <span class="org-node-role">${esc(member.roleLabel)}</span>
+              </div>
+              <div class="org-node-actions">
+                ${spacious ? `<button type="button" class="org-quick-btn" data-focus-member="${esc(member.id)}">聚焦</button>` : ""}
+                <button type="button" class="org-quick-btn mono" title="填入 @${esc(mentionHandle(ws, member))}" data-mention-member="${esc(member.id)}" data-instance="${esc(instanceId)}">@</button>
+              </div>
+            </div>
+            <div class="org-node-meta">
+              <span class="badge ${cli.cls}" title="Agent CLI: ${esc(cli.label)}">${cli.code}</span>
+              <span class="org-model-text mono" title="${esc(member.model)} → ${MODEL_PROFILES[family].name} (${source})">${esc(member.model)}</span>
+              <span class="badge badge-state-${member.state}">${STATE_LABEL[member.state]}</span>
+              ${surfaceTag}
+            </div>
+          </div>
+        </div>
+      `;
+    }
+
+    function renderOrgTree(ws, instanceId, spacious = false) {
+      const list = filteredMembers(ws);
+      if (!list.length) {
+        return `<div class="feed-empty">当前工作树筛选下暂无成员。</div>`;
+      }
+
+      if (!ws.isOrcaTeam) {
+        return `
+          <div class="org-tree">
+            <div class="org-tier">
+              <div class="org-tier-head">
+                <span>通用工作区成员（未启用 orca-team）</span>
+                <span class="org-tier-branch">${esc(ws.name)} / main</span>
+              </div>
+              <div class="org-tier-list root-tier">
+                ${list.map(m => renderOrgNode(ws, m, instanceId, spacious)).join("")}
+              </div>
+            </div>
+          </div>
+        `;
+      }
+
+      const tiers = [];
+      const control = list.filter(m => m.tier === "control");
+      if (control.length) {
+        tiers.push(`
+          <div class="org-tier">
+            <div class="org-tier-head">
+              <span>控制 · 访谈 · 统筹 (${ws.pack})</span>
+              <span class="org-tier-branch">main</span>
+            </div>
+            <div class="org-tier-list root-tier">
+              ${control.map(m => renderOrgNode(ws, m, instanceId, spacious)).join("")}
+            </div>
+          </div>
+        `);
+      }
+
+      ws.worktrees.filter(wt => !wt.isHome).forEach(wt => {
+        const wtMembers = list.filter(m => m.tier === "worktree" && m.worktree === wt.id);
+        if (!wtMembers.length) return;
+        tiers.push(`
+          <div class="org-tier">
+            <div class="org-tier-head">
+              <span>托管子工作树</span>
+              <span class="org-tier-branch">${esc(wt.label)}</span>
+            </div>
+            <div class="org-tier-list">
+              ${wtMembers.map(m => renderOrgNode(ws, m, instanceId, spacious)).join("")}
+            </div>
+          </div>
+        `);
+      });
+
+      const unmanaged = list.filter(m => m.tier === "unmanaged");
+      if (unmanaged.length) {
+        tiers.push(`
+          <div class="org-tier">
+            <div class="org-tier-head">
+              <span>手开成员（未编入席位）</span>
+              <span class="org-tier-branch">main</span>
+            </div>
+            <div class="org-tier-list">
+              ${unmanaged.map(m => renderOrgNode(ws, m, instanceId, spacious)).join("")}
+            </div>
+          </div>
+        `);
+      }
+
+      return `<div class="org-tree">${tiers.join("")}</div>`;
+    }
+
+    function renderMessageFeed(ws, instanceId, allowInlineInspect = false) {
+      const msgs = filteredMessages(ws);
+      if (!msgs.length) {
+        return `<div class="chat-feed"><div class="feed-empty">当前子工作树筛选下暂无 orchestration 通讯消息。</div></div>`;
+      }
+
+      const items = msgs.map(msg => {
+        const sender = msg.fromMemberId ? getMember(ws, msg.fromMemberId) : null;
+        const target = msg.toMemberId ? getMember(ws, msg.toMemberId) : null;
+        const senderHandle = msg.fromUser ? "你（本人直发）" : (sender ? mentionHandle(ws, sender) : "系统");
+        const targetHandle = target ? `@${mentionHandle(ws, target)}` : "";
+        const avatarHtml = msg.fromUser
+          ? `<div class="px-avatar-user" title="用户本人直发（经原生 orchestration 通道）">我</div>`
+          : (sender ? renderPixelAvatar(sender, null, `data-instance="${esc(instanceId)}"`) : "");
+
+        const replyObj = msg.replyTo ? ws.messages.find(x => x.id === msg.replyTo) : null;
+        const replySender = replyObj
+          ? (replyObj.fromUser ? "本人" : (getMember(ws, replyObj.fromMemberId) ? mentionHandle(ws, getMember(ws, replyObj.fromMemberId)) : "成员"))
+          : "";
+        const replyHtml = replyObj
+          ? `<div class="msg-reply-ref">回复 ${esc(replySender)}：${esc(replyObj.body.split("\n")[0].slice(0, 44))}</div>`
+          : "";
+
+        const envExpanded = Boolean(state.expandedEnvelopes[msg.id]);
+        const envHtml = msg.envelope ? `
+          <div class="env-box">
+            <button type="button" class="env-toggle" data-toggle-env="${esc(msg.id)}">
+              <span class="env-summary mono">[orca-team 调度指令] ${esc(msg.envelope.summary)}</span>
+              <span class="env-action">${envExpanded ? "收起 ▴" : "信封 ▾"}</span>
+            </button>
+            ${envExpanded ? `<pre class="env-raw">${esc(msg.envelope.raw)}</pre>` : ""}
+          </div>
+        ` : "";
+
+        const lineCount = msg.body.split("\n").length;
+        const isLong = Boolean(msg.longText || lineCount > 4 || msg.body.length > 180);
+        const bodyExpanded = Boolean(state.expandedBodies[msg.id]);
+        const bodyHtml = `
+          <p class="msg-text ${isLong && !bodyExpanded ? "clamped" : ""}">${esc(msg.body)}</p>
+          ${isLong ? `<button type="button" class="msg-expand-btn" data-toggle-body="${esc(msg.id)}">${bodyExpanded ? "收起全文 ▴" : `展开全文（共 ${lineCount} 行）▾`}</button>` : ""}
+        `;
+
+        const deferHtml = msg.deferred ? (
+          msg.deferred.active ? `
+            <div class="deferred-strip">
+              <div class="deferred-head">⏳ 等待终端空闲后自动投递（原生暂缓）</div>
+              <div>${esc(msg.deferred.reason)}</div>
+              <button type="button" class="deferred-btn" data-release-deferred="${esc(msg.id)}">模拟终端空闲 → 立即送达</button>
+            </div>
+          ` : `
+            <div class="deferred-strip delivered">
+              <div class="deferred-head">✓ 终端已空闲，消息已自动送达</div>
+            </div>
+          `
+        ) : "";
+
+        const inspectBtn = allowInlineInspect && sender
+          ? `<button type="button" class="msg-mini-btn" title="查看成员身份" data-inspect-member="${esc(sender.id)}" data-instance="${esc(instanceId)}">身份</button>`
+          : "";
+
+        return `
+          <article class="msg-row">
+            ${avatarHtml}
+            <div class="msg-body">
+              <div class="msg-head">
+                <span class="msg-sender ${msg.fromUser ? "" : "mono"}" title="${esc(senderHandle)}">${esc(senderHandle)}</span>
+                <div class="msg-head-right">
+                  ${inspectBtn}
+                  <button type="button" class="msg-mini-btn" data-reply-msg="${esc(msg.id)}" data-instance="${esc(instanceId)}">回复</button>
+                  <span class="msg-time mono">${esc(msg.time)}</span>
+                </div>
+              </div>
+              ${target ? `<div class="msg-target-row"><button type="button" class="msg-mention-target" title="点击聚焦 ${esc(targetHandle)}" data-focus-member="${esc(target.id)}">${esc(targetHandle)}</button></div>` : ""}
+              ${replyHtml}
+              ${envHtml}
+              ${bodyHtml}
+              ${deferHtml}
+            </div>
+          </article>
+        `;
+      }).join("");
+
+      return `<div class="chat-feed">${items}</div>`;
+    }
+
+    function renderComposer(ws, instanceId) {
+      const replyMsg = state.replyToMsgId ? ws.messages.find(x => x.id === state.replyToMsgId) : null;
+      const replyTarget = replyMsg && replyMsg.fromMemberId ? getMember(ws, replyMsg.fromMemberId) : null;
+      const replyBar = replyMsg ? `
+        <div class="composer-reply-bar">
+          <span class="composer-reply-text">回复 <strong>${esc(replyTarget ? "@" + mentionHandle(ws, replyTarget) : "消息")}</strong>：${esc(replyMsg.body.slice(0, 32))}</span>
+          <button type="button" class="tc-dismiss-btn" title="取消回复" data-cancel-reply>×</button>
+        </div>
+      ` : "";
+
+      let mentionPopover = "";
+      if (state.mentionOpenFor === instanceId) {
+        const q = state.mentionQuery.toLowerCase();
+        const opts = ws.members.filter(m => {
+          const h = mentionHandle(ws, m).toLowerCase();
+          return !q || h.includes(q) || m.roleLabel.toLowerCase().includes(q);
+        });
+        if (opts.length) {
+          const activeIdx = Math.min(state.mentionActiveIdx, opts.length - 1);
+          mentionPopover = `
+            <div class="mention-popover" role="listbox" aria-label="选择 @工作区-昵称">
+              <div class="mention-pop-title">选择单个收件成员（仅限单人 @ · 安全直发）</div>
+              ${opts.map((m, idx) => {
+                const { family } = resolveModelFamily(m.model, m.cli);
+                const svg = PIXEL_ENGINE.render(family, m.state);
+                return `
+                  <button type="button" class="mention-option ${idx === activeIdx ? "active" : ""}" data-pick-mention="${esc(m.id)}" data-instance="${esc(instanceId)}">
+                    <span class="mention-opt-left">
+                      <span class="px-avatar-btn state-${m.state}" style="--av-sz:22px;pointer-events:none">${svg}</span>
+                      <span class="mention-opt-handle">@${esc(mentionHandle(ws, m))}</span>
+                    </span>
+                    <span class="mention-opt-sub">${esc(m.roleLabel)}${m.hasDraftInput ? " · 输入中" : ""}</span>
+                  </button>
+                `;
+              }).join("")}
+            </div>
+          `;
+        }
+      }
+
+      const canSend = Boolean(state.draftText.trim());
+      return `
+        <div class="tc-composer">
+          ${mentionPopover}
+          ${replyBar}
+          <textarea
+            class="composer-input"
+            rows="2"
+            data-instance="${esc(instanceId)}"
+            placeholder="输入 @工作区-昵称 发指令（Enter 发送，Shift+Enter 换行）"
+            aria-label="安全 @ 群聊输入框"
+          >${esc(state.draftText)}</textarea>
+          ${state.composerHint ? `<div class="composer-hint">${esc(state.composerHint)}</div>` : ""}
+          <div class="composer-footer">
+            <div class="composer-left-tools">
+              <button type="button" class="composer-tool-btn mono" data-open-mention="${esc(instanceId)}">@ 成员</button>
+              <label class="defer-check" title="勾选后将模拟目标终端存在未发送输入，体验原生暂缓投递气泡">
+                <input type="checkbox" data-toggle-busy ${state.simulateBusyTarget ? "checked" : ""} />
+                <span>模拟暂缓</span>
+              </label>
+            </div>
+            <button type="button" class="composer-send-btn" data-send-msg="${esc(instanceId)}" ${canSend ? "" : "disabled"}>发送</button>
+          </div>
+        </div>
+      `;
+    }
+
+    function renderSidebarHeader(ws, instanceId) {
+      const mainWs = getWorkspace(state.mainWsId);
+      const isDropdownOpen = state.wsDropdownOpen === instanceId;
+      const menuHtml = isDropdownOpen ? `
+        <div class="ws-menu" role="menu">
+          ${WORKSPACES.map(item => `
+            <button type="button" class="ws-menu-item ${item.id === ws.id ? "active" : ""}" data-select-ws="${esc(item.id)}">
+              <span class="ws-menu-top">
+                <span class="mono">${esc(item.name)}</span>
+                <span class="ws-kind-chip ${item.isOrcaTeam ? "" : "plain"}">${item.isOrcaTeam ? `orca-team · ${item.worktrees.length} wt` : "普通"}</span>
+              </span>
+              <span class="ws-menu-sub">${item.members.length} 成员 · ${item.isOrcaTeam ? `策略 ${item.pack}` : "通用工作区开箱即用"}</span>
+            </button>
+          `).join("")}
+        </div>
+      ` : "";
+
+      const previewBanner = (state.previewMode && state.sidebarWsId !== state.mainWsId) ? `
+        <div class="preview-banner">
+          <span>仅预览 · 主窗在 <strong class="mono">${esc(mainWs.name)}/${esc(state.mainWtId)}</strong></span>
+          <button type="button" class="preview-sync-btn" data-sync-main-ws>切主窗</button>
+        </div>
+      ` : "";
+
+      const toastHtml = state.focusToast ? `
+        <div class="tc-focus-bar ${state.focusToast.tone}">
+          <div class="tc-focus-text">${esc(state.focusToast.text)}</div>
+          <div class="tc-focus-actions">
+            ${state.focusToast.actionMemberId ? `<button type="button" class="tc-inline-link" data-force-focus="${esc(state.focusToast.actionMemberId)}">${esc(state.focusToast.actionLabel)}</button>` : ""}
+            <button type="button" class="tc-dismiss-btn" title="关闭提示" data-dismiss-toast>×</button>
+          </div>
+        </div>
+      ` : "";
+
+      return `
+        <header class="tc-header">
+          <div class="tc-header-row">
+            <div class="ws-select-wrap">
+              <button type="button" class="ws-trigger" data-toggle-ws-menu="${esc(instanceId)}" aria-expanded="${isDropdownOpen}">
+                <span class="ws-trigger-main">
+                  <span class="ws-trigger-name mono">${esc(ws.name)}</span>
+                  <span class="ws-kind-chip ${ws.isOrcaTeam ? "" : "plain"}">${ws.isOrcaTeam ? `${ws.worktrees.length} wt` : "普通"}</span>
+                </span>
+                <span aria-hidden="true">${isDropdownOpen ? "▴" : "▾"}</span>
+              </button>
+              ${menuHtml}
+            </div>
+            <button type="button" class="preview-toggle ${state.previewMode ? "active" : ""}" data-toggle-preview title="开启后切换聊天室仅预览，不联动切换 Orca 主窗口">
+              <span>${state.previewMode ? "仅预览" : "联动主窗"}</span>
+            </button>
+          </div>
+          ${previewBanner}
+        </header>
+        ${toastHtml}
+      `;
+    }
+
+    function renderHoverIdentityCard(ws, instanceId) {
+      if (!state.hoverCard || state.hoverCard.instanceId !== instanceId) return "";
+      const member = getMember(ws, state.hoverCard.memberId);
+      if (!member) return "";
+      const cli = CLI_META[member.cli] || { code: "AI", label: member.cli, cls: "badge-cli-codex" };
+      const { family, source } = resolveModelFamily(member.model, member.cli);
+      return `
+        <div class="member-hover-card" role="dialog" aria-label="成员身份详情">
+          <div class="org-node-top">
+            <div class="org-node-name-wrap">
+              ${renderPixelAvatar(member, 28, `data-instance="${esc(instanceId)}"`)}
+              <div>
+                <div class="org-node-name mono">@${esc(mentionHandle(ws, member))}</div>
+                <div class="org-node-role">${esc(member.roleLabel)} · ${esc(member.worktree)}</div>
+              </div>
+            </div>
+            <button type="button" class="tc-dismiss-btn" data-close-hover-card title="关闭">×</button>
+          </div>
+          <div class="org-node-meta">
+            <span class="badge ${cli.cls}">${cli.code} ${esc(cli.label)}</span>
+            <span class="badge badge-state-${member.state}">${STATE_LABEL[member.state]}</span>
+            <span class="badge badge-model mono">${esc(member.model)} (${MODEL_PROFILES[family].name} · ${source})</span>
+          </div>
+          <div class="org-node-actions">
+            <button type="button" class="org-quick-btn" data-focus-member="${esc(member.id)}">聚焦主窗面板</button>
+            <button type="button" class="org-quick-btn mono" data-mention-member="${esc(member.id)}" data-instance="${esc(instanceId)}">@TA 发信</button>
+          </div>
+        </div>
+      `;
+    }
+
+    /* =========================================================================
+       6. Three Structurally Distinct Variants (VariantA / VariantB / VariantC)
+       ========================================================================= */
+
+    // Variant A: Top Workspace Bar + Collapsible Org Tree Drawer + Feed + Composer
+    function renderVariantA(ws, instanceId = "A") {
+      const open = state.drawerOpen[instanceId] !== false;
+      const workingCount = ws.members.filter(m => m.state === "working").length;
+      const blockedCount = ws.members.filter(m => m.state === "blocked").length;
+      const summary = `${ws.members.length}人 · ${workingCount}工作${blockedCount ? ` · ${blockedCount}阻塞` : ""}`;
+      return `
+        <section class="tc-pane" data-variant-pane="A">
+          ${renderSidebarHeader(ws, instanceId)}
+          <button type="button" class="drawer-head" data-toggle-drawer="${esc(instanceId)}" aria-expanded="${open}">
+            <span class="drawer-head-left">
+              <span class="drawer-title">组织架构</span>
+              <span class="drawer-summary">${esc(summary)}</span>
+            </span>
+            <span class="drawer-toggle-label">${open ? "收起 ▴" : "展开 ▾"}</span>
+          </button>
+          ${open ? `
+            ${renderWorktreeFilterBar(ws, instanceId)}
+            <div class="drawer-body">${renderOrgTree(ws, instanceId, false)}</div>
+          ` : renderWorktreeFilterBar(ws, instanceId)}
+          ${renderMessageFeed(ws, instanceId, false)}
+          ${renderComposer(ws, instanceId)}
+        </section>
+      `;
+    }
+
+    // Variant B: Top Workspace Bar + Persistent Compact Pixel Strip (Click/Hover Org Overlay) + Max Feed + Composer
+    function renderVariantB(ws, instanceId = "B") {
+      const overlayOpen = Boolean(state.overlayOrgOpen[instanceId]);
+      const list = filteredMembers(ws);
+      const stripParts = [];
+      let lastWt = null;
+      list.forEach(m => {
+        if (lastWt !== null && lastWt !== m.worktree) {
+          stripParts.push(`<div class="strip-sep" aria-hidden="true"></div>`);
+        }
+        lastWt = m.worktree;
+        stripParts.push(`
+          <div class="strip-item">
+            ${renderPixelAvatar(m, Math.min(state.avatarSize, 32), `data-strip-hover="${esc(m.id)}" data-instance="${esc(instanceId)}"`)}
+            <span class="strip-item-cap mono" title="${esc(mentionHandle(ws, m))}">${esc(m.name.replace(/-0\d$/, ""))}</span>
+          </div>
+        `);
+      });
+
+      const overlayHtml = overlayOpen ? `
+        <div class="overlay-org-panel" role="dialog" aria-label="完整组织架构树">
+          <div class="overlay-org-head">
+            <strong style="font-size:12px">完整组织架构 · ${esc(ws.name)} (${ws.members.length})</strong>
+            <button type="button" class="tc-inline-link" data-toggle-overlay-org="${esc(instanceId)}">收起 ▴</button>
+          </div>
+          <div class="overlay-org-scroll">${renderOrgTree(ws, instanceId, true)}</div>
+        </div>
+      ` : "";
+
+      return `
+        <section class="tc-pane" data-variant-pane="B">
+          ${renderSidebarHeader(ws, instanceId)}
+          <div class="strip-bar">
+            <div class="strip-avatars" aria-label="常驻像素头像横条">${stripParts.join("")}</div>
+            <button type="button" class="strip-expand-btn ${overlayOpen ? "active" : ""}" data-toggle-overlay-org="${esc(instanceId)}" title="展开完整组织架构树">
+              <span>架构</span>
+              <span class="mono">${ws.members.length} ${overlayOpen ? "▴" : "▾"}</span>
+            </button>
+          </div>
+          ${renderWorktreeFilterBar(ws, instanceId)}
+          <div class="tc-body-anchor">
+            ${overlayHtml}
+            ${renderHoverIdentityCard(ws, instanceId)}
+            ${renderMessageFeed(ws, instanceId, false)}
+          </div>
+          ${renderComposer(ws, instanceId)}
+        </section>
+      `;
+    }
+
+    // Variant C: Top Workspace Bar + Segmented Tabs (Chat / Org Tree) + Avatar Jump/Inspect + Composer
+    function renderVariantC(ws, instanceId = "C") {
+      const tab = state.cTab[instanceId] || "chat";
+      const msgCount = filteredMessages(ws).length;
+      const memCount = filteredMembers(ws).length;
+      const blockedCount = ws.members.filter(m => m.state === "blocked").length;
+
+      return `
+        <section class="tc-pane" data-variant-pane="C">
+          ${renderSidebarHeader(ws, instanceId)}
+          <div class="tc-tab-bar" role="tablist">
+            <button type="button" class="tc-tab-btn ${tab === "chat" ? "active" : ""}" data-c-tab="chat" data-instance="${esc(instanceId)}" role="tab" aria-selected="${tab === "chat"}">
+              <span>群聊</span>
+              <span class="mono">(${msgCount})</span>
+            </button>
+            <button type="button" class="tc-tab-btn ${tab === "org" ? "active" : ""}" data-c-tab="org" data-instance="${esc(instanceId)}" role="tab" aria-selected="${tab === "org"}">
+              <span>组织架构</span>
+              <span class="mono">(${memCount})</span>
+              ${blockedCount ? `<span class="status-dot blocked" title="${blockedCount} 名成员等待/阻塞"></span>` : ""}
+            </button>
+          </div>
+          ${renderWorktreeFilterBar(ws, instanceId)}
+          <div class="tc-body-anchor">
+            ${renderHoverIdentityCard(ws, instanceId)}
+            ${tab === "chat"
+              ? renderMessageFeed(ws, instanceId, true)
+              : `<div class="tc-org-full">${renderOrgTree(ws, instanceId, true)}</div>`
+            }
+          </div>
+          ${renderComposer(ws, instanceId)}
+        </section>
+      `;
+    }
+
+    /* =========================================================================
+       7. Simulated Orca Host Context (Left Workspace Tree + Center Terminal/Chat)
+       ========================================================================= */
+    function renderSimulatedOrcaLeft() {
+      const mainWs = getWorkspace(state.mainWsId);
+      const wsHtml = WORKSPACES.map(ws => {
+        const isWsActive = ws.id === state.mainWsId;
+        return `
+          <div class="orca-ws-item">
+            <button type="button" class="orca-ws-row ${isWsActive ? "active" : ""}" data-main-ws="${esc(ws.id)}">
+              <span class="mono">${esc(ws.name)}</span>
+              <span style="font-size:11px;color:var(--orca-dim)">${ws.worktrees.length}</span>
+            </button>
+            ${isWsActive ? `
+              <div class="orca-wt-sublist">
+                ${ws.worktrees.map(wt => `
+                  <button type="button" class="orca-wt-row mono ${state.mainWtId === wt.id ? "active" : ""}" data-main-wt="${esc(wt.id)}">
+                    <span>${esc(wt.label)}</span>
+                    <span>${ws.members.filter(m => m.worktree === wt.id).length}</span>
+                  </button>
+                `).join("")}
+              </div>
+            ` : ""}
+          </div>
+        `;
+      }).join("");
+
+      const activeMembers = mainWs.members.filter(m => m.worktree === state.mainWtId);
+      const agentHtml = activeMembers.map(m => `
+        <button type="button" class="orca-agent-item ${state.focusedMemberId === m.id ? "focused" : ""}" data-focus-member="${esc(m.id)}">
+          <span class="mono" style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${esc(m.name)}</span>
+          <span class="status-dot ${m.state}" title="${STATE_LABEL[m.state]}"></span>
+        </button>
+      `).join("");
+
+      return `
+        <aside class="orca-left" aria-label="模拟 Orca 左侧工作区列表">
+          <div class="orca-left-heading">Orca 工作区（模拟宿主）</div>
+          <div class="orca-ws-list">${wsHtml}</div>
+          <div class="orca-left-heading">当前分支面板 · ${esc(state.mainWtId)}</div>
+          <div class="orca-agent-list">${agentHtml}</div>
+        </aside>
+      `;
+    }
+
+    function renderSimulatedOrcaCenter() {
+      const mainWs = getWorkspace(state.mainWsId);
+      const member = getMember(mainWs, state.focusedMemberId) || mainWs.members[0];
+      const cli = member ? (CLI_META[member.cli] || { label: member.cli }) : { label: "CLI" };
+      const isChat = member?.surface === "chat";
+
+      const surfaceHtml = isChat ? `
+        <div class="sim-chat-panel">
+          <div>
+            <div style="font-weight:700;margin-bottom:8px">${esc(member.name)} · ${esc(cli.label)} Chat 面板</div>
+            ${member.termLines.map(l => `<p style="margin:0 0 8px;color:var(--orca-muted);line-height:1.5">${esc(l)}</p>`).join("")}
+          </div>
+          <div class="sim-chat-notice">
+            <strong>Chat 面板聚焦降级演示：</strong>右侧点击头像已自动切至工作区 <span class="mono">${esc(mainWs.name)}/${esc(member.worktree)}</span> 并激活本标签；因 Chat 表面不支持强制聚焦输入框，需由用户点击下方继续对话。
+          </div>
+        </div>
+      ` : `
+        <div class="sim-terminal">
+          <div class="sim-term-lines">
+            <div class="sim-term-muted"># Orca Terminal · ${esc(mainWs.name)} (${esc(member.worktree)}) · ${esc(member.handle)}</div>
+            ${member.termLines.map(line => {
+              const cls = line.includes("✓") || line.includes("PASS") ? "sim-term-done"
+                : line.includes("警告") ? "sim-term-warn"
+                : line.startsWith("$") ? "sim-term-accent"
+                : "";
+              return `<div class="${cls}">${esc(line)}</div>`;
+            }).join("")}
+          </div>
+          <div class="sim-term-prompt">
+            <span class="sim-term-accent">${esc(member.worktree)} ❯</span>
+            ${member.hasDraftInput
+              ? `<span class="sim-term-warn">${esc(member.draftPrompt)}</span><span class="cursor-blink"></span><span class="badge badge-state-blocked">未发送半截输入 · 保护中</span>`
+              : `<span class="sim-term-muted">ready</span><span class="cursor-blink"></span>`
+            }
+          </div>
+        </div>
+      `;
+
+      return `
+        <main class="orca-center" aria-label="模拟 Orca 中间焦点面板">
+          <div class="orca-center-tabs">
+            <div class="orca-center-path">
+              <span class="mono">${esc(mainWs.name)}</span>
+              <span>/</span>
+              <span class="mono">${esc(member.worktree)}</span>
+              <span>/</span>
+              <strong class="mono">${esc(member.name)}</strong>
+            </div>
+            <span class="surface-pill ${isChat ? "chat" : ""}">${isChat ? "Chat 面板" : "CLI 终端"} · ${esc(cli.label)}</span>
+          </div>
+          <div class="orca-center-body">
+            <div class="focus-trace-banner ${state.centerTrace.tone === "warn" ? "warn" : ""}">
+              <div class="focus-trace-title">${esc(state.centerTrace.title)}</div>
+              <div class="focus-trace-detail">${esc(state.centerTrace.detail)}</div>
+            </div>
+            ${surfaceHtml}
+          </div>
+        </main>
+      `;
+    }
+
+    /* =========================================================================
+       8. Pixel Atlas Modal (10 Model Families x 4 States + MIT Attribution)
+       ========================================================================= */
+    function renderAtlasModal() {
+      if (!state.atlasOpen) return "";
+      const families = Object.keys(MODEL_PROFILES);
+      const exprs = ["idle", "working", "blocked", "done"];
+      const cards = families.map(f => {
+        const prof = MODEL_PROFILES[f];
+        return `
+          <div class="atlas-row">
+            <div class="atlas-row-head">
+              <span>${esc(prof.name)}</span>
+              <span class="mono" style="font-size:11px;color:var(--orca-muted)">${esc(f)}</span>
+            </div>
+            <div class="atlas-states">
+              ${exprs.map(ex => `
+                <div class="atlas-cell">
+                  <span class="px-avatar-btn state-${ex}" style="--av-sz:38px;pointer-events:none">${PIXEL_ENGINE.render(f, ex)}</span>
+                  <span>${ex}</span>
+                </div>
+              `).join("")}
+            </div>
+          </div>
+        `;
+      }).join("");
+
+      return `
+        <div class="modal-backdrop" data-close-atlas-bg>
+          <div class="modal-panel" role="dialog" aria-modal="true" aria-label="herdr-lead 10 模型家族 × 4 态像素图鉴">
+            <div class="modal-head">
+              <div>
+                <div class="modal-title">离线像素头像图鉴（10 模型家族 × 4 态表情 + 2px 状态色描边）</div>
+                <div style="font-size:11px;color:var(--orca-muted);margin-top:2px">已知模型按家族正则匹配；未知模型按 Agent CLI 默认回退；仍未知时回退 default (AI)</div>
+              </div>
+              <button type="button" class="proto-action-btn" data-close-atlas>关闭</button>
+            </div>
+            <div class="modal-body">
+              <div class="atlas-grid">${cards}</div>
+            </div>
+            <div class="modal-foot">
+              <span>参考来源：yly6518/herdr-lead (mods/team-board/pixel-avatars.js) · MIT License · Copyright (c) 2026 herdr-lead contributors</span>
+              <span>零外网请求 · 内联 SVG crispEdges</span>
+            </div>
+          </div>
+        </div>
+      `;
+    }
+
+    /* =========================================================================
+       9. Top Harness Bar + Floating Bottom Switcher + Root Render
+       ========================================================================= */
+    function renderTopBar() {
+      return `
+        <div class="proto-bar">
+          <div class="proto-brand">
+            <span class="proto-tag">PROTOTYPE · 02</span>
+            <span class="proto-title">Team Chat 窄右侧边栏对比</span>
+          </div>
+          <div class="proto-controls">
+            <div class="ctrl-group">
+              <span class="ctrl-label">侧栏宽度</span>
+              <div class="seg-row">
+                ${[280, 340, 400].map(w => `
+                  <button type="button" class="seg-btn mono ${state.sidebarWidth === w ? "active" : ""}" data-set-width="${w}">${w}px</button>
+                `).join("")}
+              </div>
+              <input type="range" class="width-range" min="280" max="420" step="2" value="${state.sidebarWidth}" data-width-slider aria-label="自定义侧栏宽度" />
+              <span class="width-readout mono">${state.sidebarWidth}px</span>
+            </div>
+            <div class="ctrl-group">
+              <span class="ctrl-label">头像</span>
+              <div class="seg-row">
+                ${[28, 32, 36].map(sz => `
+                  <button type="button" class="seg-btn mono ${state.avatarSize === sz ? "active" : ""}" data-set-avatar="${sz}">${sz}px</button>
+                `).join("")}
+              </div>
+            </div>
+            <div class="ctrl-group">
+              <span class="ctrl-label">主题</span>
+              <div class="seg-row">
+                <button type="button" class="seg-btn ${state.theme === "dark" ? "active" : ""}" data-set-theme="dark">深色 Orca</button>
+                <button type="button" class="seg-btn ${state.theme === "light" ? "active" : ""}" data-set-theme="light">浅色 Orca</button>
+              </div>
+            </div>
+            <button type="button" class="proto-action-btn" data-open-atlas>10 家族图鉴 (MIT)</button>
+          </div>
+        </div>
+      `;
+    }
+
+    function renderFloatingSwitcher() {
+      const meta = VARIANT_META[state.variant];
+      const isCompare = state.variant === "compare";
+      return `
+        <nav class="floating-switcher" aria-label="原型变体切换器">
+          <button type="button" class="sw-arrow" data-cycle-variant="-1" title="上一个变体 (←)">←</button>
+          <span class="sw-label">${esc(meta.short)}</span>
+          <button type="button" class="sw-arrow" data-cycle-variant="1" title="下一个变体 (→)">→</button>
+          <button type="button" class="sw-quick-compare" data-set-variant="${isCompare ? "A" : "compare"}">
+            ${isCompare ? "返回单窗联动" : "同屏对比 A/B/C"}
+          </button>
+        </nav>
+      `;
+    }
+
+    function render() {
+      document.documentElement.setAttribute("data-theme", state.theme);
+      document.documentElement.style.setProperty("--sidebar-w", state.sidebarWidth + "px");
+      document.documentElement.style.setProperty("--avatar-size", state.avatarSize + "px");
+
+      const ws = getWorkspace(state.sidebarWsId);
+      let stageHtml = "";
+      if (state.variant === "compare") {
+        stageHtml = `
+          <div class="compare-stage">
+            <div class="compare-col">
+              <div class="compare-col-head">
+                <span class="compare-col-title">变体 A · 抽屉组织树</span>
+                <span class="compare-col-note">架构树 + 聊天同屏开合</span>
+              </div>
+              <div class="compare-frame">${renderVariantA(ws, "A")}</div>
+            </div>
+            <div class="compare-col">
+              <div class="compare-col-head">
+                <span class="compare-col-title">变体 B · 常驻像素条</span>
+                <span class="compare-col-note">像素条常驻 · 聊天视野最大</span>
+              </div>
+              <div class="compare-frame">${renderVariantB(ws, "B")}</div>
+            </div>
+            <div class="compare-col">
+              <div class="compare-col-head">
+                <span class="compare-col-title">变体 C · 分段 Tab</span>
+                <span class="compare-col-note">群聊 / 组织架构独立滚动</span>
+              </div>
+              <div class="compare-frame">${renderVariantC(ws, "C")}</div>
+            </div>
+          </div>
+        `;
+      } else {
+        const sidebarHtml = state.variant === "A"
+          ? renderVariantA(ws, "A")
+          : state.variant === "B"
+            ? renderVariantB(ws, "B")
+            : renderVariantC(ws, "C");
+        stageHtml = `
+          <div class="orca-shell">
+            ${renderSimulatedOrcaLeft()}
+            ${renderSimulatedOrcaCenter()}
+            <div class="team-chat-host">${sidebarHtml}</div>
+          </div>
+        `;
+      }
+
+      document.getElementById("app").innerHTML = `
+        ${renderTopBar()}
+        <div class="stage">${stageHtml}</div>
+        ${renderFloatingSwitcher()}
+        ${renderAtlasModal()}
+      `;
+    }
+
+    /* =========================================================================
+       10. Event Delegation & Keyboard Navigation
+       ========================================================================= */
+    const appEl = document.getElementById("app");
+
+    appEl.addEventListener("click", event => {
+      const target = event.target.closest("[data-set-width],[data-set-avatar],[data-set-theme],[data-open-atlas],[data-close-atlas],[data-close-atlas-bg],[data-cycle-variant],[data-set-variant],[data-toggle-ws-menu],[data-select-ws],[data-toggle-preview],[data-sync-main-ws],[data-wt-filter],[data-toggle-drawer],[data-toggle-overlay-org],[data-c-tab],[data-focus-member],[data-force-focus],[data-dismiss-toast],[data-mention-member],[data-toggle-env],[data-toggle-body],[data-release-deferred],[data-reply-msg],[data-cancel-reply],[data-open-mention],[data-pick-mention],[data-send-msg],[data-inspect-member],[data-close-hover-card],[data-main-ws],[data-main-wt]");
+
+      if (!target) {
+        if (state.wsDropdownOpen || state.mentionOpenFor || state.hoverCard) {
+          state.wsDropdownOpen = null;
+          state.mentionOpenFor = null;
+          state.hoverCard = null;
+          render();
+        }
+        return;
+      }
+
+      if (target.hasAttribute("data-close-atlas-bg") && event.target !== target) return;
+
+      if (target.dataset.setWidth) {
+        state.sidebarWidth = Number(target.dataset.setWidth);
+        render();
+      } else if (target.dataset.setAvatar) {
+        state.avatarSize = Number(target.dataset.setAvatar);
+        render();
+      } else if (target.dataset.setTheme) {
+        state.theme = target.dataset.setTheme;
+        render();
+      } else if (target.hasAttribute("data-open-atlas")) {
+        state.atlasOpen = true;
+        render();
+      } else if (target.hasAttribute("data-close-atlas") || target.hasAttribute("data-close-atlas-bg")) {
+        state.atlasOpen = false;
+        render();
+      } else if (target.dataset.cycleVariant) {
+        cycleVariant(Number(target.dataset.cycleVariant));
+      } else if (target.dataset.setVariant) {
+        setVariant(target.dataset.setVariant);
+      } else if (target.dataset.toggleWsMenu) {
+        const inst = target.dataset.toggleWsMenu;
+        state.wsDropdownOpen = state.wsDropdownOpen === inst ? null : inst;
+        render();
+      } else if (target.dataset.selectWs) {
+        selectWorkspace(target.dataset.selectWs);
+      } else if (target.hasAttribute("data-toggle-preview")) {
+        state.previewMode = !state.previewMode;
+        state.focusToast = {
+          tone: state.previewMode ? "warn" : "done",
+          text: state.previewMode
+            ? "已开启「仅预览不切主窗」：切换侧栏工作区不会改变 Orca 主窗口。"
+            : "已恢复「联动主窗」：切换侧栏工作区将同步切换 Orca 主窗口。",
+        };
+        if (!state.previewMode && state.sidebarWsId !== state.mainWsId) {
+          selectWorkspace(state.sidebarWsId);
+          return;
+        }
+        render();
+      } else if (target.hasAttribute("data-sync-main-ws")) {
+        const ws = getWorkspace(state.sidebarWsId);
+        state.mainWsId = ws.id;
+        state.mainWtId = ws.worktrees[0].id;
+        state.focusedMemberId = ws.members[0]?.id || null;
+        state.focusToast = { tone: "done", text: `主窗已手动同步至 ${ws.name} (${state.mainWtId})` };
+        render();
+      } else if (target.dataset.wtFilter) {
+        state.wtFilter = target.dataset.wtFilter;
+        render();
+      } else if (target.dataset.toggleDrawer) {
+        const inst = target.dataset.toggleDrawer;
+        state.drawerOpen[inst] = state.drawerOpen[inst] === false;
+        render();
+      } else if (target.dataset.toggleOverlayOrg) {
+        const inst = target.dataset.toggleOverlayOrg;
+        state.overlayOrgOpen[inst] = !state.overlayOrgOpen[inst];
+        state.hoverCard = null;
+        render();
+      } else if (target.dataset.cTab) {
+        const inst = target.dataset.instance || "C";
+        state.cTab[inst] = target.dataset.cTab;
+        state.hoverCard = null;
+        render();
+      } else if (target.dataset.forceFocus) {
+        focusMember(target.dataset.forceFocus, true);
+      } else if (target.dataset.focusMember) {
+        focusMember(target.dataset.focusMember, false);
+      } else if (target.hasAttribute("data-dismiss-toast")) {
+        state.focusToast = null;
+        render();
+      } else if (target.dataset.mentionMember) {
+        insertMentionForMember(target.dataset.mentionMember, target.dataset.instance);
+      } else if (target.dataset.toggleEnv) {
+        const id = target.dataset.toggleEnv;
+        state.expandedEnvelopes[id] = !state.expandedEnvelopes[id];
+        render();
+      } else if (target.dataset.toggleBody) {
+        const id = target.dataset.toggleBody;
+        state.expandedBodies[id] = !state.expandedBodies[id];
+        render();
+      } else if (target.dataset.releaseDeferred) {
+        releaseDeferredMessage(target.dataset.releaseDeferred);
+      } else if (target.dataset.replyMsg) {
+        const ws = getWorkspace(state.sidebarWsId);
+        const orig = ws.messages.find(x => x.id === target.dataset.replyMsg);
+        state.replyToMsgId = target.dataset.replyMsg;
+        if (orig && orig.fromMemberId) {
+          const sender = getMember(ws, orig.fromMemberId);
+          if (sender && !state.draftText.startsWith("@")) {
+            state.draftText = `@${mentionHandle(ws, sender)} ` + state.draftText;
+          }
+        }
+        render();
+        const inst = target.dataset.instance || state.variant;
+        requestAnimationFrame(() => {
+          const input = document.querySelector(`.composer-input[data-instance="${inst}"]`) || document.querySelector(".composer-input");
+          if (input) {
+            input.focus();
+            input.setSelectionRange(input.value.length, input.value.length);
+          }
+        });
+      } else if (target.hasAttribute("data-cancel-reply")) {
+        state.replyToMsgId = null;
+        render();
+      } else if (target.dataset.openMention) {
+        const inst = target.dataset.openMention;
+        state.mentionOpenFor = state.mentionOpenFor === inst ? null : inst;
+        state.mentionQuery = "";
+        state.mentionActiveIdx = 0;
+        render();
+      } else if (target.dataset.pickMention) {
+        insertMentionForMember(target.dataset.pickMention, target.dataset.instance);
+      } else if (target.dataset.sendMsg) {
+        sendComposerMessage(target.dataset.sendMsg);
+      } else if (target.dataset.inspectMember) {
+        const inst = target.dataset.instance || "C";
+        const memberId = target.dataset.inspectMember;
+        if (state.hoverCard && state.hoverCard.memberId === memberId && state.hoverCard.instanceId === inst) {
+          state.hoverCard = null;
+        } else {
+          state.hoverCard = { instanceId: inst, memberId };
+        }
+        render();
+      } else if (target.hasAttribute("data-close-hover-card")) {
+        state.hoverCard = null;
+        render();
+      } else if (target.dataset.mainWs) {
+        const ws = getWorkspace(target.dataset.mainWs);
+        state.mainWsId = ws.id;
+        state.mainWtId = ws.worktrees[0].id;
+        state.focusedMemberId = ws.members[0]?.id || null;
+        if (!state.previewMode) {
+          state.sidebarWsId = ws.id;
+          state.wtFilter = "all";
+        }
+        render();
+      } else if (target.dataset.mainWt) {
+        const mainWs = getWorkspace(state.mainWsId);
+        state.mainWtId = target.dataset.mainWt;
+        const first = mainWs.members.find(m => m.worktree === state.mainWtId);
+        if (first) state.focusedMemberId = first.id;
+        render();
+      }
+    });
+
+    // Variant B hover on compact pixel strip -> inspect identity card
+    appEl.addEventListener("mouseover", event => {
+      const stripBtn = event.target.closest("[data-strip-hover]");
+      if (!stripBtn) return;
+      const memberId = stripBtn.dataset.stripHover;
+      const inst = stripBtn.dataset.instance || "B";
+      if (state.overlayOrgOpen[inst]) return;
+      if (!state.hoverCard || state.hoverCard.memberId !== memberId || state.hoverCard.instanceId !== inst) {
+        state.hoverCard = { instanceId: inst, memberId };
+        render();
+      }
+    });
+
+    appEl.addEventListener("input", event => {
+      const el = event.target;
+      if (el.hasAttribute("data-width-slider")) {
+        state.sidebarWidth = Number(el.value);
+        document.documentElement.style.setProperty("--sidebar-w", state.sidebarWidth + "px");
+        const readout = document.querySelector(".width-readout");
+        if (readout) readout.textContent = state.sidebarWidth + "px";
+        document.querySelectorAll("[data-set-width]").forEach(btn => {
+          btn.classList.toggle("active", Number(btn.dataset.setWidth) === state.sidebarWidth);
+        });
+        return;
+      }
+
+      if (el.classList.contains("composer-input")) {
+        const inst = el.dataset.instance || state.variant;
+        const pos = el.selectionStart;
+        state.draftText = el.value;
+        state.composerHint = "";
+        const beforeCursor = el.value.slice(0, pos);
+        const match = beforeCursor.match(/(?:^|\s)@([^\s]*)$/);
+        const wasOpen = state.mentionOpenFor === inst;
+        if (match) {
+          state.mentionOpenFor = inst;
+          state.mentionQuery = match[1];
+          state.mentionActiveIdx = 0;
+          render();
+          restoreInputFocus(inst, pos);
+        } else if (wasOpen) {
+          state.mentionOpenFor = null;
+          render();
+          restoreInputFocus(inst, pos);
+        } else {
+          // Keep send button state synced without disrupting IME/focus
+          document.querySelectorAll(".composer-send-btn").forEach(btn => {
+            btn.disabled = !state.draftText.trim();
+          });
+        }
+      }
+    });
+
+    appEl.addEventListener("change", event => {
+      if (event.target.hasAttribute("data-toggle-busy")) {
+        state.simulateBusyTarget = event.target.checked;
+        render();
+      }
+    });
+
+    appEl.addEventListener("keydown", event => {
+      const el = event.target;
+      if (!el.classList.contains("composer-input")) return;
+      const inst = el.dataset.instance || state.variant;
+
+      if (state.mentionOpenFor === inst) {
+        const ws = getWorkspace(state.sidebarWsId);
+        const q = state.mentionQuery.toLowerCase();
+        const opts = ws.members.filter(m => !q || mentionHandle(ws, m).toLowerCase().includes(q) || m.roleLabel.toLowerCase().includes(q));
+        if (event.key === "ArrowDown") {
+          event.preventDefault();
+          if (opts.length) state.mentionActiveIdx = (state.mentionActiveIdx + 1) % opts.length;
+          render();
+          restoreInputFocus(inst, el.selectionStart);
+          return;
+        }
+        if (event.key === "ArrowUp") {
+          event.preventDefault();
+          if (opts.length) state.mentionActiveIdx = (state.mentionActiveIdx - 1 + opts.length) % opts.length;
+          render();
+          restoreInputFocus(inst, el.selectionStart);
+          return;
+        }
+        if ((event.key === "Enter" || event.key === "Tab") && opts.length) {
+          event.preventDefault();
+          const chosen = opts[Math.min(state.mentionActiveIdx, opts.length - 1)];
+          insertMentionForMember(chosen.id, inst);
+          return;
+        }
+        if (event.key === "Escape") {
+          event.preventDefault();
+          state.mentionOpenFor = null;
+          render();
+          restoreInputFocus(inst, el.selectionStart);
+          return;
+        }
+      }
+
+      if (event.key === "Enter" && !event.shiftKey) {
+        event.preventDefault();
+        sendComposerMessage(inst);
+      }
+    });
+
+    function restoreInputFocus(inst, pos) {
+      requestAnimationFrame(() => {
+        const input = document.querySelector(`.composer-input[data-instance="${inst}"]`) || document.querySelector(".composer-input");
+        if (input) {
+          input.focus();
+          const p = Math.min(pos, input.value.length);
+          input.setSelectionRange(p, p);
+        }
+      });
+    }
+
+    // Global keyboard: ← / → cycle variants (never intercept when typing in inputs)
+    window.addEventListener("keydown", event => {
+      if (event.key === "Escape") {
+        if (state.atlasOpen || state.wsDropdownOpen || state.hoverCard || state.overlayOrgOpen.B) {
+          state.atlasOpen = false;
+          state.wsDropdownOpen = null;
+          state.hoverCard = null;
+          state.overlayOrgOpen.B = false;
+          render();
+        }
+        return;
+      }
+      const active = document.activeElement;
+      const isEditable = active && (
+        active.tagName === "INPUT" ||
+        active.tagName === "TEXTAREA" ||
+        active.tagName === "SELECT" ||
+        active.isContentEditable
+      );
+      if (isEditable) return;
+      if (event.key === "ArrowLeft") {
+        event.preventDefault();
+        cycleVariant(-1);
+      } else if (event.key === "ArrowRight") {
+        event.preventDefault();
+        cycleVariant(1);
+      }
+    });
+
+    render();
+  </script>
+</body>
+</html>

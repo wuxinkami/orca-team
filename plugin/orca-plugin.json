@@ -1,0 +1,34 @@
+{
+  "manifestVersion": 2,
+  "id": "team-chat",
+  "name": "Team Chat",
+  "version": "0.1.0",
+  "description": "Workspace chatrooms for your Orca agents.",
+  "license": "MIT",
+  "engines": { "orca": ">=1.4.248" },
+  "execution": "trusted-worker",
+  "pluginApi": 1,
+  "main": "src/worker/index.ts",
+  "capabilities": [
+    { "kind": "workspace:read" },
+    { "kind": "agent:read" },
+    { "kind": "workspace:write" },
+    { "kind": "storage:own" },
+    { "kind": "settings:own" }
+  ],
+  "contributes": {
+    "panels": [
+      { "id": "team-chat", "title": "Team Chat", "entry": "panel/index.html", "ui": "html", "icon": "bot" }
+    ],
+    "events": [
+      { "on": "workspace.changed" },
+      { "on": "workspace.created" },
+      { "on": "workspace.removed" },
+      { "on": "agent.status.changed" }
+    ],
+    "settings": [
+      { "key": "orcaCliPath", "title": "Orca CLI 路径", "type": "string", "default": "", "description": "可选：Orca IDE CLI 的绝对路径。Linux 不使用系统裸 orca 命令。" },
+      { "key": "pollIntervalSec", "title": "刷新间隔（秒）", "type": "integer", "default": 6, "minimum": 3, "maximum": 30 }
+    ]
+  }
+}
