@@ -42,7 +42,7 @@ const commands = {
   "member join": "role address task spec name candidate seat-tier worktree-mode base-branch pack",
   "member leave": "member",
   "member spawn": "role candidate task spec name surface prompt packet-file pre-packet-id retry-launch seat-tier worktree-mode base-branch branch worktree-name target-worktree new-worktree pack",
-  "member close": "member stop-msg-id request-id", "member assign-task": "member task unassign", "member sync-session": "member",
+  "member close": "member stop-msg-id request-id dead discard-readonly reason", "member assign-task": "member task unassign", "member sync-session": "member",
   "packet parse": "file", "packet build": packetOptions + " out",
   "mail send": "packet-file to stage type subject retry-request pack", "mail reply": "packet-file msg-id stage retry-request",
   "mail stage-early-receipt": "msg-id packet-id member-id phase",
@@ -60,7 +60,7 @@ const commands = {
   "worktree create": "repo name branch base-branch no-parent parent-worktree approval-file approval-ref retry-request",
   status: "pack"
 };
-const booleanFlags = new Set("help json main-worktree apply markdown global require-ack no-parent unassign inline-snapshot set-default remove-candidate clear-review clear-dual-review enabled default-active discard-readonly foreground no-open handshake-stdout clean-draft new-worktree delete-branch discard-unmerged force".split(" "));
+const booleanFlags = new Set("help json main-worktree apply markdown global require-ack no-parent unassign inline-snapshot set-default remove-candidate clear-review clear-dual-review enabled default-active dead discard-readonly foreground no-open handshake-stdout clean-draft new-worktree delete-branch discard-unmerged force".split(" "));
 const repeatable = new Set("role candidate path skill add remove target bind participant review-participant dual-review-participant source-packet-id question-id".split(" "));
 
 function spec(names) {
@@ -70,6 +70,11 @@ function spec(names) {
 
 const allOptions = spec([common, ...Object.values(commands)].join(" "));
 export const usage = "orca-team.mjs <command> [options] [--json]\n" + Object.keys(commands).join(", ");
+const memberCloseUsage = [
+  "member close --member <id> [--stop-msg-id <msg>] [--request-id <id>]",
+  "member close --dead --member <id> [--member <id> ...] [--discard-readonly] [--reason <text>]",
+  "--dead 仅清理用户已关闭的受管窗口。确认放弃未完成任务后才加 --discard-readonly。"
+].join("\n");
 
 // Options can precede the command. Locate its words without validating another command's flags.
 function commandWords(tokens) {
@@ -104,7 +109,7 @@ export async function runCommand(argv, { homeDir = os.homedir(), context = null 
   const known = Object.hasOwn(commands, command);
   const baseOptions = group === "setup" && sub === "pack" ? "help json workspace" : common;
   const parsed = parseCliArgs(tokens, known ? spec(baseOptions + " " + commands[command]) : allOptions);
-  if (!tokens.length || parsed.flags.help) return { usage };
+  if (!tokens.length || parsed.flags.help) return { usage: command === "member close" ? memberCloseUsage : usage };
   if (!known) throw new OrcaTeamError("ERR_UNKNOWN_COMMAND", `Unknown command "${command}".`);
   const { positionals } = parsed;
   const arity = length + (command === "setup pack use" ? 1 : 0);

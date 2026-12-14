@@ -347,6 +347,115 @@ test("bad launch preferences never reserve the workspace's single PM or reach th
   assert.equal(team.state.launchCalls.length, 1);
 });
 
+test("member close --dead retires a terminal already closed by the user without closing any window", async t => {
+  const team = boundTeam(t);
+  const { member, seat } = await team.spawn("backend");
+  team.state.terminals = team.state.terminals.filter(term => term.handle !== member.address);
+  assert.deepEqual((await reconcileRoster(team)).marked_unverified, [member.member_id]);
+  const options = { ...team, memberId: member.member_id };
+  await assert.rejects(closeMember(options), { code: "ERR_TARGET_INSTANCE_UNVERIFIED" });
+  await closeMember({ ...options, dead: true });
+  const roster = readRoster(team.runtimeDir);
+  assert.equal(roster.members[member.member_id].status, "retired");
+  assert.equal(roster.seats[seat.seat_id].current_member_id, null);
+  assert.deepEqual(team.state.closeCalls, []);
+  assert.deepEqual(readPendingOps(team.runtimeDir).ops, {});
+});
+
+test("member close --dead recognizes operator_close only for the exact disconnected PTY", async t => {
+  const team = boundTeam(t);
+  const { member } = await team.spawn("pm");
+  const row = team.state.terminals.pop();
+  const close = () => closeMember({ ...team, memberId: member.member_id, dead: true,
+    orcaClient: { ...team.orcaClient, terminalShow: async () => ({ ok: true, result: { terminal: row } }) } });
+  Object.assign(row, { orphaned: true, connected: false, writable: false });
+  await assert.rejects(close(), { code: "ERR_MEMBER_STILL_PRESENT" });
+  row.exitCause = { kind: "operator_close" };
+  row.incarnationId = "different";
+  await assert.rejects(close(), { code: "ERR_MEMBER_STILL_PRESENT" });
+  row.incarnationId = member.incarnation_id;
+  const result = await close();
+  assert.equal(result.member.absence_evidence.terminal_evidence, "operator_close");
+  assert.deepEqual(team.state.closeCalls, []);
+});
+
+test("member close --dead rejects missing or partial host data and a readdressed PTY", async t => {
+  const team = boundTeam(t);
+  const { member } = await team.spawn("backend");
+  const row = team.state.terminals.pop();
+  const before = readRoster(team.runtimeDir);
+  const close = overrides => closeMember({ ...team, memberId: member.member_id, dead: true,
+    orcaClient: { ...team.orcaClient, ...overrides } });
+  for (const overrides of [
+    { terminalShow: async () => ({ ok: false, error: { code: "timeout" } }) },
+    { terminalList: async () => ({ ok: true, result: {} }) },
+    { terminalList: async () => ({ ok: true, result: { terminals: [], truncated: true } }) },
+    { agentList: async () => ({ ok: true, result: { agents: [], hostScope: { hostIds: [], omittedHostIds: ["h1"] } } }) }
+  ]) await assert.rejects(close(overrides), { code: "ERR_HOST_UNAVAILABLE" });
+  const stale = { terminalShow: async () => ({ ok: false, error: { code: "terminal_handle_stale" } }) };
+  team.state.terminals.push({ ...row, handle: "term_readdressed" });
+  await assert.rejects(close(stale), { code: "ERR_MEMBER_STILL_PRESENT" });
+  team.state.terminals.pop();
+  assert.deepEqual(readRoster(team.runtimeDir), before);
+  assert.equal((await close(stale)).member.absence_evidence.terminal_evidence, "terminal_handle_stale");
+});
+
+test("member close --dead protects sleeping chats and uncertain tasks", async t => {
+  const team = boundTeam(t);
+  const { member } = await team.spawn("backend", { candidate: { agent: "codex", surface: "chat" } });
+  const close = () => closeMember({ ...team, memberId: member.member_id, dead: true, standbyCheck: { discardReadonly: true } });
+  const chat = team.state.agents.at(-1);
+  chat.sleeping = true;
+  await reconcileRoster(team);
+  await assert.rejects(close(), { code: "ERR_MEMBER_STILL_PRESENT" });
+  team.state.agents.pop();
+  const roster = readRoster(team.runtimeDir);
+  const target = roster.members[member.member_id];
+  target.forwarded_tasks = [{ forward_id: "fwd_chat", status: "unknown" }];
+  atomicWriteJson(path.join(team.runtimeDir, "roster.json"), roster);
+  await assert.rejects(close(), { code: "ERR_MEMBER_MAIL_IN_FLIGHT" });
+  assert.deepEqual(readRoster(team.runtimeDir), roster);
+  target.forwarded_tasks[0].status = "held";
+  atomicWriteJson(path.join(team.runtimeDir, "roster.json"), roster);
+  const closed = await close();
+  assert.equal(closed.member.status, "retired");
+  assert.deepEqual(closed.discarded_forwarded_task_ids, ["fwd_chat"]);
+  assert.deepEqual(team.state.closeCalls, []);
+});
+
+test("member close --dead respects the controller, joined window and handoff guards", async t => {
+  const team = boundTeam(t);
+  const { member, seat } = await team.spawn("backend");
+  const options = { ...team, memberId: member.member_id, dead: true };
+  team.state.terminals.pop();
+  await assert.rejects(closeMember({ ...options, caller: { address: "term_user_manual" } }), { code: "ERR_NOT_ON_DUTY_SECRETARY" });
+  const roster = readRoster(team.runtimeDir);
+  const file = path.join(team.runtimeDir, "roster.json");
+  roster.seats[seat.seat_id].handoff_id = "ho_active";
+  atomicWriteJson(file, roster);
+  await assert.rejects(closeMember(options), { code: "ERR_HANDOFF_IN_PROGRESS" });
+  roster.seats[seat.seat_id].handoff_id = null;
+  roster.members[member.member_id].origin = "joined";
+  atomicWriteJson(file, roster);
+  await assert.rejects(closeMember(options), { code: "ERR_MEMBER_NOT_CLOSABLE" });
+  assert.deepEqual(readRoster(team.runtimeDir), roster);
+});
+
+test("member close --dead rechecks the member after unlocked host queries", async t => {
+  const team = boundTeam(t);
+  const { member } = await team.spawn("backend");
+  team.state.terminals.pop();
+  const orcaClient = { ...team.orcaClient, agentList: async () => {
+    const roster = readRoster(team.runtimeDir);
+    roster.members[member.member_id].work_epoch++;
+    atomicWriteJson(path.join(team.runtimeDir, "roster.json"), roster);
+    return team.orcaClient.agentList();
+  } };
+  await assert.rejects(closeMember({ ...team, memberId: member.member_id, dead: true, orcaClient }),
+    { code: "ERR_TARGET_INSTANCE_MISMATCH" });
+  assert.equal(readRoster(team.runtimeDir).members[member.member_id].status, "active");
+});
+
 test("reconcile restores a previously active terminal or chat, not a window missing its standby prompt", async t => {
   const team = boundTeam(t);
   const missingPrompt = { ...team.orcaClient, launchAgent: async opts => {

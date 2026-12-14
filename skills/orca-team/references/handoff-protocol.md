@@ -44,6 +44,23 @@ node "$team_cli" handoff complete --workspace "$workspace" --handoff-id "$handof
 
 仅误开且尚未开工时，用 `roster reset` 关闭待命终端并重置确认，重新确认后开窗。聊天成员先回停写证明，绑定当前成员和代，含 `retire_member: <member_id>` 及上述两个停写字段。再用 `member close --member <id> --stop-msg-id <msg>` 退役。
 
+## 清理用户已关闭的窗口
+
+先用 `roster list` 核对席位下的 `current_member.member_id` 和轮次。由有关闭权限的会话执行，可跨轮次重复传 `--member`。只清理 orca-team 开出的终端和 Chat，保留历史记录、当前分工和手开加入的窗口。
+
+```bash
+node "$team_cli" member close --workspace "$workspace" --dead --member "$member_id" --json
+```
+
+命令会重新查询 Orca。仅凭 `unverified`、断连或休眠无法退役。宿主列表不完整、仍有对应会话、正在换代或投递结果不明时，成员会保留。批量执行时逐项检查 `results` 中的 `retired` 和 `blocked`。
+
+有未完成派工或已投递的转发任务时，默认拒绝清理该成员。确认放弃这些任务后，可加 `--discard-readonly` 和 `--reason` 记录取消原因。此操作不向宿主发送关窗指令，也不能证明后台写入已停止。
+
+```bash
+node "$team_cli" member close --workspace "$workspace" --dead --member "$first_id" --member "$second_id" \
+  --discard-readonly --reason '用户已关闭窗口并放弃旧任务' --json
+```
+
 ## 秘书交接
 
 保留原面板。正常交接由原秘书执行第一条，原秘书失联时由用户指定的新秘书执行第二条。

@@ -1,3 +1,4 @@
+import { isDeepStrictEqual } from "node:util";
 import fs from "node:fs";
 import crypto from "node:crypto";
 import path from "node:path";
@@ -5,7 +6,7 @@ import os from "node:os";
 import { OrcaTeamError } from "../errors.mjs";
 import { verifyLaunchReceipt, verifyPositiveStopEvidence, verifyRenameReceipt } from "../orca-cli.mjs";
 import { validateLaunchPreferences } from "../orca/capabilities.mjs";
-import { callerMatchesRecord, computeSessionRef, deriveCanonicalPaneKey, inspectTerminalInstance, isTerminalLive, mailAddressMatchesRecord, rowBelongsToWorkspace, sessionRefsMatch } from "../workspace.mjs";
+import { callerMatchesRecord, computeSessionRef, deriveCanonicalPaneKey, inspectTerminalInstance, isTerminalLive, mailAddressMatchesRecord, rowBelongsToWorkspace, sessionRefsMatch, verifyMemberAbsent } from "../workspace.mjs";
 import { parsePacket } from "../protocol/packet.mjs";
 import { parseStructuredReply } from "../protocol/receipt.mjs";
 import { readImmutablePacketSnapshot } from "../protocol/snapshots.mjs";
@@ -1956,6 +1957,57 @@ function verifyChatStopMessage({ runtimeDir, roster, sec, target, stopMsgId, ver
   return fields;
 }
 
+function resolveCloseTarget(roster, caller, memberId, hasVerifiedStopReceipt) {
+  if (!roster) {
+    throw new OrcaTeamError("ERR_ROSTER_NOT_INITIALIZED", "No roster is initialized for this workspace.");
+  }
+  const target = roster.members?.[memberId];
+  const seat = target?.seat_id ? roster.seats?.[target.seat_id] : null;
+  const ctrl = assertControlCaller(roster, caller, {
+    targetSeat: seat,
+    targetMember: target,
+    hasVerifiedStopReceipt,
+    action: "close"
+  });
+  if ((roster.secretary && memberId === roster.secretary.member_id) || (ctrl.member_id && memberId === ctrl.member_id)) {
+    throw new OrcaTeamError("ERR_CANNOT_CLOSE_SECRETARY", "Controller cannot close its own or the active secretary session.");
+  }
+  if (!target) {
+    throw new OrcaTeamError("ERR_MEMBER_NOT_FOUND", `Member "${memberId}" not found in roster.`, { memberId });
+  }
+  if (!target.managed) {
+    throw new OrcaTeamError("ERR_UNMANAGED_MEMBER", `Member "${memberId}" is unmanaged; cannot close it.`, { memberId });
+  }
+  if (target.status === "retired") {
+    throw new OrcaTeamError("ERR_MEMBER_ALREADY_RETIRED", `Member "${memberId}" is already retired.`);
+  }
+  if (target.status === "closing") {
+    throw new OrcaTeamError(
+      "ERR_MEMBER_CLOSING_IN_PROGRESS",
+      `Member "${memberId}" is already closing; refusing concurrent close.`,
+      { memberId }
+    );
+  }
+  if (target.status === "pending_handoff" || (seat && seat.handoff_id)) {
+    throw new OrcaTeamError(
+      "ERR_HANDOFF_IN_PROGRESS",
+      `Member "${memberId}" belongs to seat "${target.seat_id}" which is in active handoff "${seat?.handoff_id || "pending"}"; use handoff close-old instead of normal member close.`,
+      { memberId, seatId: target.seat_id, handoffId: seat?.handoff_id || null }
+    );
+  }
+  if (target.status !== "active" && target.status !== "unverified") {
+    throw new OrcaTeamError(
+      "ERR_MEMBER_NOT_CLOSABLE",
+      `Member "${memberId}" has status "${target.status}" and cannot be closed via normal member close.`,
+      { memberId, status: target.status }
+    );
+  }
+  if (target.address === ctrl.address || (roster.secretary && target.address === roster.secretary.address)) {
+    throw new OrcaTeamError("ERR_CANNOT_CLOSE_SECRETARY", "Refusing to close the active controller/secretary session.");
+  }
+  return { target, seat, ctrl };
+}
+
 export async function closeMember({
   runtimeDir,
   orcaClient,
@@ -1965,6 +2017,7 @@ export async function closeMember({
   stopMsgId = null,
   verifiedStopMessage = null,
   retireRequestId = null,
+  dead = false,
   standbyCheck = null,
   independentLiveness = null,
   homeDir = null, sessionDir = null,
@@ -1973,7 +2026,24 @@ export async function closeMember({
   let target;
   let prevStatus;
   let opId;
-  let secAddress;
+  let snapshot, absence;
+  if (dead) {
+    if (stopMsgId || verifiedStopMessage || retireRequestId) {
+      throw new OrcaTeamError("ERR_INVALID_ARG", "--dead cannot be combined with a stop receipt or retirement request.");
+    }
+    // Query Orca outside the lock. Revalidate ownership, identity and work before committing.
+    const roster = readRoster(runtimeDir);
+    snapshot = resolveCloseTarget(roster, caller, memberId, false).target;
+    if (snapshot.origin === "joined" || !["terminal", "chat"].includes(snapshot.surface)) {
+      throw new OrcaTeamError("ERR_MEMBER_NOT_CLOSABLE", "--dead only applies to terminals and chats opened by orca-team.");
+    }
+    if (!workspace || workspace.key !== roster.workspace_key) {
+      throw new OrcaTeamError("ERR_TARGET_WRONG_WORKSPACE", "Cannot verify the member's workspace for --dead.");
+    }
+    absence = await verifyMemberAbsent(orcaClient, snapshot, resolveMemberWorkspace(roster, snapshot, workspace));
+    standbyCheck = { requireStandby: true, discardReadonly: standbyCheck?.discardReadonly,
+      reason: standbyCheck?.reason || "window_already_closed" };
+  }
   let discardedReadonlyPackets = [];
   let discardedForwardedIds = [];
   {
@@ -1981,53 +2051,10 @@ export async function closeMember({
     try {
       assertRuntimeConsistent(runtimeDir);
       const roster = readRoster(runtimeDir);
-      if (!roster) {
-        throw new OrcaTeamError("ERR_ROSTER_NOT_INITIALIZED", "No roster is initialized for this workspace.");
-      }
-      target = roster.members?.[memberId];
-      const seat = target?.seat_id ? roster.seats?.[target.seat_id] : null;
-      const ctrl = assertControlCaller(roster, caller, {
-        targetSeat: seat,
-        targetMember: target,
-        hasVerifiedStopReceipt: Boolean(stopMsgId && verifiedStopMessage),
-        action: "close"
-      });
-      secAddress = ctrl.address;
-      if ((roster.secretary && memberId === roster.secretary.member_id) || (ctrl.member_id && memberId === ctrl.member_id)) {
-        throw new OrcaTeamError("ERR_CANNOT_CLOSE_SECRETARY", "Controller cannot close its own or the active secretary session.");
-      }
-      if (!target) {
-        throw new OrcaTeamError("ERR_MEMBER_NOT_FOUND", `Member "${memberId}" not found in roster.`, { memberId });
-      }
-      if (!target.managed) {
-        throw new OrcaTeamError("ERR_UNMANAGED_MEMBER", `Member "${memberId}" is unmanaged; cannot close it.`, { memberId });
-      }
-      if (target.status === "retired") {
-        throw new OrcaTeamError("ERR_MEMBER_ALREADY_RETIRED", `Member "${memberId}" is already retired.`);
-      }
-      if (target.status === "closing") {
-        throw new OrcaTeamError(
-          "ERR_MEMBER_CLOSING_IN_PROGRESS",
-          `Member "${memberId}" is already closing; refusing concurrent close.`,
-          { memberId }
-        );
-      }
-      if (target.status === "pending_handoff" || (seat && seat.handoff_id)) {
-        throw new OrcaTeamError(
-          "ERR_HANDOFF_IN_PROGRESS",
-          `Member "${memberId}" belongs to seat "${target.seat_id}" which is in active handoff "${seat?.handoff_id || "pending"}"; use handoff close-old instead of normal member close.`,
-          { memberId, seatId: target.seat_id, handoffId: seat?.handoff_id || null }
-        );
-      }
-      if (target.status !== "active" && target.status !== "unverified") {
-        throw new OrcaTeamError(
-          "ERR_MEMBER_NOT_CLOSABLE",
-          `Member "${memberId}" has status "${target.status}" and cannot be closed via normal member close.`,
-          { memberId, status: target.status }
-        );
-      }
-      if (target.address === secAddress || (roster.secretary && target.address === roster.secretary.address)) {
-        throw new OrcaTeamError("ERR_CANNOT_CLOSE_SECRETARY", "Refusing to close the active controller/secretary session.");
+      const { target: current, seat, ctrl } = resolveCloseTarget(roster, caller, memberId, Boolean(stopMsgId && verifiedStopMessage));
+      target = current;
+      if (dead && (seat?.current_member_id !== memberId || !isDeepStrictEqual(snapshot, target))) {
+        throw new OrcaTeamError("ERR_TARGET_INSTANCE_MISMATCH", "Member changed during --dead verification. Reconcile and retry.");
       }
       // Refuse closing a member while an outbound mail delivery, unknown formal mail, or uncertain forwarded task is unsettled!
       const inFlightMail = hasInFlightMailForTarget(runtimeDir, {
@@ -2066,7 +2093,7 @@ export async function closeMember({
         if (standbyCheck.discardReadonly && (unfinishedDispatches.length > 0 || activeForwards.length > 0)) {
           const cancelledAt = new Date().toISOString();
           for (const fwd of activeForwards) {
-            fwd.status = "cancelled_by_reset";
+            fwd.status = dead ? "cancelled_by_retirement" : "cancelled_by_reset";
             fwd.cancelled_at = cancelledAt;
             fwd.cancelled_by = ctrl.member_id || ctrl.address;
             fwd.cancel_reason = standbyCheck.reason || "kickoff_reset";
@@ -2082,6 +2109,25 @@ export async function closeMember({
             discarded_forwarded_task_ids: discardedForwardedIds
           });
         }
+      }
+      if (dead) {
+        target.status = "retired";
+        target.retired_at = new Date().toISOString();
+        target.retirement_kind = "window_already_closed";
+        target.retired_by = ctrl.member_id || ctrl.address;
+        target.retirement_reason = standbyCheck.reason;
+        target.absence_evidence = absence;
+        target.exit_evidence = null;
+        delete target.unverified_reason;
+        seat.current_member_id = null;
+        const logRes = saveRosterWithSessionLogs({ runtimeDir, roster, homeDir, sessionDir, roundIds: [target.round_id] });
+        return withSessionLogWarning({
+          member: target,
+          retirement_kind: target.retirement_kind,
+          exit_evidence: null,
+          discarded_readonly_packets: discardedReadonlyPackets,
+          discarded_forwarded_task_ids: discardedForwardedIds
+        }, logRes);
       }
       if (target.origin === "joined") {
         if (!stopMsgId || !verifiedStopMessage) {

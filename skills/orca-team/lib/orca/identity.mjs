@@ -271,3 +271,66 @@ export async function inspectTerminalInstance(orcaClient, handle, workspace = nu
     })
   };
 }
+
+// A failed lookup, a sleeping chat or a disconnected PTY is insufficient for retirement.
+// Require complete host results and check alternate identities after a handle change.
+export async function verifyMemberAbsent(orcaClient, member, workspace) {
+  const hostId = member.host_id || workspace?.hostId;
+  const worktree = workspace?.address?.worktree;
+  const terminal = member.surface === "terminal";
+  const sessionId = (member.orca_session_id || "").replace(/^orca_session_id:/, "");
+  const unavailable = () => new OrcaTeamError("ERR_HOST_UNAVAILABLE",
+    `Cannot confirm absence of "${member.member_id}" from a complete Orca host listing.`);
+  const present = () => new OrcaTeamError("ERR_MEMBER_STILL_PRESENT",
+    `Orca still reports a window or session for "${member.member_id}". Refusing --dead.`);
+  if (!worktree || !hostId || (member.worktree_id && member.worktree_id !== workspace.worktreeId) ||
+      (workspace.hostId && hostId !== workspace.hostId) ||
+      (terminal ? !member.address?.startsWith("term_") : !sessionId || member.address !== `orca_session_id:${sessionId}`)) {
+    throw new OrcaTeamError("ERR_TARGET_INSTANCE_UNVERIFIED", "Missing or inconsistent member identity for --dead.");
+  }
+
+  const options = { worktree, environment: workspace.address.environment || undefined };
+  const completeRows = (response, key) => {
+    const result = response?.result;
+    const rows = result?.[key];
+    const scope = result?.hostScope;
+    if (response?.ok !== true || !Array.isArray(rows) || result.truncated ||
+        result.totalCount > rows.length || scope?.omittedHostIds?.length ||
+        (scope && !scope.hostIds?.includes(hostId))) throw unavailable();
+    return rows;
+  };
+  const paneKey = member.pane_key || deriveCanonicalPaneKey({ tabId: member.tab_id, leafId: member.leaf_id });
+  const samePane = row => paneKey && (deriveCanonicalPaneKey(row) === paneKey || row.recordedPaneKey === paneKey);
+  let terminalEvidence = null;
+  if (terminal) {
+    // Orca may retain the exact exited PTY in terminal show after removing it from terminal list.
+    const operatorClosed = row => row.exitCause?.kind === "operator_close" &&
+      row.connected === false && row.writable === false && !row.sleeping &&
+      row.handle === member.address && member.pty_id && row.ptyId === member.pty_id &&
+      member.incarnation_id && row.incarnationId === member.incarnation_id &&
+      (row.executionHostId || row.hostId) === hostId && rowBelongsToWorkspace(row, workspace);
+    const show = await orcaClient.terminalShow(member.address, { allowErrorEnvelope: true });
+    if (show?.ok === true && show.result?.terminal) {
+      if (!operatorClosed(show.result.terminal)) throw present();
+      terminalEvidence = "operator_close";
+    } else {
+      terminalEvidence = show?.error?.code;
+      if (show?.ok !== false || !["terminal_not_found", "terminal_handle_stale"].includes(terminalEvidence)) throw unavailable();
+      // A stale handle alone cannot identify a session after an Orca restart.
+      if (terminalEvidence === "terminal_handle_stale" && !member.pty_id && !paneKey && !sessionId) throw unavailable();
+    }
+    const terminals = completeRows(await orcaClient.terminalList(options), "terminals");
+    for (const row of terminals) {
+      if (!row?.handle) throw unavailable();
+      if (operatorClosed(row)) continue;
+      if (row.handle === member.address || (member.pty_id && row.ptyId === member.pty_id) || samePane(row)) throw present();
+    }
+  }
+  const agents = completeRows(await orcaClient.agentList(options), "agents");
+  for (const row of agents) {
+    if (!row?.orcaSessionId && (!terminal || (!row?.terminalHandle && !deriveCanonicalPaneKey(row)))) throw unavailable();
+    if ((sessionId && row.orcaSessionId?.replace(/^orca_session_id:/, "") === sessionId) ||
+        (terminal && (row.terminalHandle === member.address || samePane(row)))) throw present();
+  }
+  return { checked_at: new Date().toISOString(), host_id: hostId, worktree, terminal_evidence: terminalEvidence };
+}

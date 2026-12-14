@@ -1178,6 +1178,46 @@ test("Astra P1-1 & P1-2: failed kickoff-confirm --save-scope leaves routing unto
   assert.ok(homeDir);
 });
 
+test("member close --dead handles past rounds and only discards delivered tasks with explicit consent", (t) => {
+  const { wsDir, baseEnv, bind, statePath, logPath } = createCliFixture(t);
+  const runtimeDir = getRuntimeDir(bind.result.workspace_key, { homeDir: baseEnv.HOME });
+  const run = (...args) => runCli([...args, "--workspace", wsDir, "--json"], baseEnv).result;
+  const confirm = () => run("roster", "kickoff-confirm", "--plan-hash", run("roster", "kickoff-plan").plan_hash, "--worktree-choice", "local");
+  confirm();
+  const old = run("secretary", "open", "--role", "pm", "--forward-text", "请先出重构方案").opened[0].member;
+  run("round", "start");
+  confirm();
+  const live = run("secretary", "open", "--role", "backend").opened[0].member;
+  const state = readState(statePath);
+  state.terminals = state.terminals.filter(row => row.handle !== old.address);
+  fs.writeFileSync(statePath, JSON.stringify(state));
+  run("roster", "reconcile");
+  const before = readRoster(runtimeDir);
+  const args = ["member", "close", "--member", old.member_id];
+  const fail = (...extra) => runCli([...args, "--workspace", wsDir, ...extra], baseEnv, { expectOk: false }).error.code;
+  assert.equal(fail("--discard-readonly"), "ERR_INVALID_ARG");
+  assert.equal(fail("--dead", "--stop-msg-id", "msg_1"), "ERR_INVALID_ARG");
+  assert.equal(fail("--dead"), "ERR_MEMBER_ACTIVE_TASK");
+  assert.deepEqual(readRoster(runtimeDir), before);
+
+  const batch = run(...args, "--dead", "--member", live.member_id, "--discard-readonly", "--reason", "用户已关窗");
+  assert.deepEqual(batch.results.map(r => r.outcome), ["retired", "blocked"]);
+  assert.equal(batch.results[1].code, "ERR_MEMBER_STILL_PRESENT");
+  const after = readRoster(runtimeDir);
+  const retired = after.members[old.member_id];
+  assert.equal(retired.status, "retired");
+  assert.equal(retired.retired_by, before.secretary.member_id);
+  assert.equal(retired.retirement_reason, "用户已关窗");
+  assert.equal(retired.exit_evidence, null);
+  assert.equal(retired.forwarded_tasks[0].status, "cancelled_by_retirement");
+  assert.equal(retired.forwarded_tasks[0].cancel_reason, "用户已关窗");
+  assert.deepEqual(retired.discarded_tasks_audit[0].discarded_forwarded_task_ids, [retired.forwarded_tasks[0].forward_id]);
+  assert.match(fs.readFileSync(after.rounds[old.round_id].session_log_path, "utf8"), /retired/);
+  assert.deepEqual(after.members[live.member_id], before.members[live.member_id]);
+  assert.deepEqual(after.kickoff_confirmation, before.kickoff_confirmation);
+  assert.doesNotMatch(fs.readFileSync(logPath, "utf8"), /"terminal","close"/);
+});
+
 test("Astra P1-3: roster reset protects terminals that already received a forwarded user task until explicitly discarded with audit record", (t) => {
   const { wsDir, baseEnv, bind } = createCliFixture(t);
   const runtimeDir = getRuntimeDir(bind.result.workspace_key, { homeDir: baseEnv.HOME });

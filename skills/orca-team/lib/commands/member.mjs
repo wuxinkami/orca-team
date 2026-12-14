@@ -83,6 +83,16 @@ export async function memberCommand({ sub, flags, multi, homeDir, context }) {
       forward: firstTask, structured: Boolean(flags["packet-file"] && firstTask?.startsWith("schema: orca-team/packet/v1")) });
     result = opened.opened[0];
   } else if (sub === "close") {
+    const memberIds = [...new Set(multi.member || [])];
+    if (!memberIds.length || memberIds.some(id => !id.trim())) {
+      throw new OrcaTeamError("ERR_MISSING_ARG", "member close requires --member <member_id>.");
+    }
+    if (!flags.dead && (memberIds.length > 1 || flags["discard-readonly"] || flags.reason !== undefined)) {
+      throw new OrcaTeamError("ERR_INVALID_ARG", "Multiple members, --discard-readonly and --reason require --dead.");
+    }
+    if (flags.dead && (flags["stop-msg-id"] !== undefined || flags["request-id"] !== undefined)) {
+      throw new OrcaTeamError("ERR_INVALID_ARG", "--dead cannot be combined with --stop-msg-id or --request-id.");
+    }
     let verifiedStopMessage = null;
     if (flags["stop-msg-id"]) {
       verifiedStopMessage = await fetchInboundMessageById({
@@ -92,17 +102,31 @@ export async function memberCommand({ sub, flags, multi, homeDir, context }) {
         msgId: flags["stop-msg-id"]
       });
     }
-    result = await closeMember({
+    const close = memberId => closeMember({
       homeDir,
       runtimeDir: ctx.runtimeDir,
       orcaClient: ctx.orcaClient,
       workspace: ctx.workspace,
       caller: ctx.caller,
-      memberId: flags.member,
+      memberId,
+      dead: flags.dead,
+      standbyCheck: flags.dead ? { discardReadonly: flags["discard-readonly"], reason: flags.reason?.trim() } : null,
       stopMsgId: flags["stop-msg-id"] || null,
       verifiedStopMessage,
       retireRequestId: flags["request-id"] || null
     });
+    if (memberIds.length === 1) return close(memberIds[0]);
+    const results = [];
+    for (const member_id of memberIds) {
+      try {
+        const { member, ...receipt } = await close(member_id);
+        results.push({ member_id, outcome: member.status, ...receipt });
+      } catch (err) {
+        if (!(err instanceof OrcaTeamError)) throw err;
+        results.push({ member_id, outcome: "blocked", ...err.toJSON().error });
+      }
+    }
+    return { results };
   } else if (sub === "assign-task") {
     result = assignPmTask({
       runtimeDir: ctx.runtimeDir,

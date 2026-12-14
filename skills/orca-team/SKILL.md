@@ -59,3 +59,4 @@ node "$team_cli" member open --workspace "$workspace" --role "$role" --json
 - [审查登记、汇总与翻译](references/dual-review-and-translator.md)
 - [换代、误开重置与秘书交接](references/handoff-protocol.md)
 - 查成员用 `roster list`，核对实际会话用 `roster reconcile`。关闭用 `member close`，按提示核验在途任务、停写或退出证据。
+- 用户已关掉受管终端或 Chat 时，用 [`member close --dead --member <member_id>`](references/handoff-protocol.md#清理用户已关闭的窗口) 清理名册。可重复指定成员。仅在确认放弃剩余任务后加 `--discard-readonly`。
