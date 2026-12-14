@@ -9,13 +9,13 @@ import { packetCommand } from "./packet.mjs";
 import { reviewCommand } from "./review.mjs";
 import { rosterCommand } from "./roster.mjs";
 import { roundCommand } from "./round.mjs";
-import { secretaryCommand } from "./secretary.mjs";
+import { routerCommand } from "./router-control.mjs";
 import { setupCommand } from "./setup.mjs";
 import { statusCommand } from "./team.mjs";
 import { translatorCommand } from "./translator.mjs";
 import { worktreeCommand } from "./worktree.mjs";
 
-const handlers = { setup: setupCommand, secretary: secretaryCommand, roster: rosterCommand, member: memberCommand,
+const handlers = { setup: setupCommand, router: routerCommand, roster: rosterCommand, member: memberCommand,
   packet: packetCommand, mail: mailCommand, handoff: handoffCommand, review: reviewCommand,
   translator: translatorCommand, worktree: worktreeCommand, dispatch: dispatchCommand, status: statusCommand, round: roundCommand };
 
@@ -32,8 +32,8 @@ const commands = {
   "setup pack list": "global", "setup pack use": "global scope",
   "setup pack publish": "scope draft from-json apply",
   "round start": "pack title", "round list": "",
-  "secretary bind": "pack title", "secretary takeover": "approval-ref", "secretary transfer": "to-address handoff-id approval-ref",
-  "secretary open": "role candidate count lead task forward-text forward-file pack surface worktree-mode base-branch branch worktree-name target-worktree new-worktree",
+  "router bind": "pack title", "router takeover": "approval-ref", "router transfer": "to-address handoff-id approval-ref",
+  "router open": "role candidate count lead task forward-text forward-file pack surface worktree-mode base-branch branch worktree-name target-worktree new-worktree",
   "roster list": "role task spec pack", "roster label-unmanaged": "address role task note", "roster reconcile": "",
   "roster kickoff-plan": "markdown pack",
   "roster kickoff-confirm": "plan-hash schedule-json from-json phase note user-reply save-scope pack worktree-choice base-branch",
@@ -103,6 +103,7 @@ export async function runCommand(argv, { homeDir = os.homedir(), context = null 
     } else tokens.push(token);
   }
   const words = commandWords(tokens);
+  if (words[0] === "secretary") words[0] = "router";
   const [group, sub] = words;
   const length = group === "setup" && sub === "pack" ? 3 : ["dispatch", "status"].includes(group) ? 1 : 2;
   const command = words.slice(0, length).join(" ");

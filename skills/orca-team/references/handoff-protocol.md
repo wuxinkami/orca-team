@@ -1,6 +1,6 @@
-# 换代与秘书交接
+# 换代与 router 交接
 
-上下文将满或收到交接要求时，旧成员立即停写并停止后台写入进程，再自行核对邮件头要求的技能。秘书只办理交接。
+上下文将满或收到交接要求时，旧成员立即停写并停止后台写入进程，再自行核对邮件头要求的技能。router 只办理交接。
 
 ## 换代顺序
 
@@ -27,7 +27,7 @@ node "$team_cli" handoff complete --workspace "$workspace" --handoff-id "$handof
 
 按[原信回执格式](dispatch-and-skills.md#回执)分别回复交接请求和核验信。各用新单号，`phase: completed`，加同一 `handoff_id`。以下控制字段每行一个，空行后写正文。
 
-- 旧成员加 `writes_frozen: true` 和 `detached_writers_stopped: true`。正文按下列六节填写，空项写“无”。
+- 旧成员加 `writes_frozen: true` 和 `detached_writers_stopped: true`。正文按下列六节填写，空项写“无”。PM 在「已完成」列明用户决定与授权范围，在「未完成」标出待答问题和提问窗口。
 - 继任者加 `handoff_verified: true`、具体的 `pending_item` 和 `next_step`。要求核验技能时加 `skills_verified: true`。
 - 任一封要求技能证据时，用 `skill_evidence` 提交单行 JSON 数组，每项含 `skill`、`source`、`rule`。
 
@@ -61,11 +61,11 @@ node "$team_cli" member close --workspace "$workspace" --dead --member "$first_i
   --discard-readonly --reason '用户已关闭窗口并放弃旧任务' --json
 ```
 
-## 秘书交接
+## router 交接
 
-保留原面板。正常交接由原秘书执行第一条，原秘书失联时由用户指定的新秘书执行第二条。
+保留原面板。正常交接由原 router 执行第一条，原 router 失联时由用户指定的新 router 执行第二条。
 
 ```bash
-node "$team_cli" secretary transfer --workspace "$workspace" --to-address "$new_address" --handoff-id "$handoff_id" --approval-ref "$approval_ref"
-node "$team_cli" secretary takeover --workspace "$workspace" --approval-ref "$approval_ref"
+node "$team_cli" router transfer --workspace "$workspace" --to-address "$new_address" --handoff-id "$handoff_id" --approval-ref "$approval_ref"
+node "$team_cli" router takeover --workspace "$workspace" --approval-ref "$approval_ref"
 ```

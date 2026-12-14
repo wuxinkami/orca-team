@@ -60,7 +60,7 @@ function summarizeOpen(result, forwarded, label) {
 
 export async function openConfiguredMembers({ ctx, homeDir, role, requested = [], count, lead,
   taskId, specPath, displayName, surface, forward, structured = false, seatTier,
-  preAllocatedPacketId, retryLaunch, secretaryOpen = false, packId = null,
+  preAllocatedPacketId, retryLaunch, routerOpen = false, packId = null,
   worktreeMode = null, baseBranch = null, branch = null, worktreeName = null, targetWorktree = null, newWorktree = false }) {
   const effective = workspaceConfig(ctx, homeDir, packId);
   const pack = effective.pack;
@@ -157,7 +157,7 @@ export async function openConfiguredMembers({ ctx, homeDir, role, requested = []
   }
 
   // ADR 0007 & ADR 0009: Resolve task ID (auto-minting short t01/t02... when needed), PM task worktree policy,
-  // pure Home Workspace isolation under "new" mode (only secretary + PM stay on Home; all other roles land in
+  // pure Home Workspace isolation under "new" mode (only router + PM stay on Home; all other roles land in
   // Managed Task Worktrees), and 1-PM-to-N child worktree targeting (--target-worktree / --new-worktree).
   const prePackConf = getPackKickoffConfirmation(storedRoster, pack.pack_id);
   const roundWtChoice = prePackConf?.worktree_choice || (effective.task_worktree?.mode === "auto" ? "new" : "local");
@@ -222,7 +222,7 @@ export async function openConfiguredMembers({ ctx, homeDir, role, requested = []
       if (normalizedWtMode === "local" && (roundWtChoice === "new" || existingTask?.worktree_mode === "new")) {
         throw new OrcaTeamError(
           "ERR_HOME_WORKSPACE_ROLE_FORBIDDEN",
-          `Role "${name}" cannot open on the Git Home Workspace (--worktree-mode local) while worktree isolation ("new") is active; only secretary and PM stay on the Home Workspace.`,
+          `Role "${name}" cannot open on the Git Home Workspace (--worktree-mode local) while worktree isolation ("new") is active; only router and PM stay on the Home Workspace.`,
           { packId: pack.pack_id, role: name, taskId: resolvedTaskId, worktreeChoice: roundWtChoice }
         );
       }
@@ -289,7 +289,7 @@ export async function openConfiguredMembers({ ctx, homeDir, role, requested = []
       opened[index] = { ...launch, delivery_status: "not_requested" };
     } catch (err) {
       const status = err.code === "ERR_LAUNCH_PROMPT_FAILED" ? "unverified" : err.details?.launch_status;
-      if (!secretaryOpen || (!status && !opened.length)) throw err;
+      if (!routerOpen || (!status && !opened.length)) throw err;
       const problem = { candidate: candidate.candidate_id, code: err.code, message: err.message, details: err.details };
       if (status === "unverified") unverified.push(problem);
       else if (status === "unknown") unknown.push(problem);
@@ -374,7 +374,7 @@ export async function openConfiguredMembers({ ctx, homeDir, role, requested = []
             subject,
             body: envelopeBody,
             type: "question",
-            verbatimUserTask: secretaryOpen
+            verbatimUserTask: routerOpen
           });
         } catch (sendErr) {
           try {

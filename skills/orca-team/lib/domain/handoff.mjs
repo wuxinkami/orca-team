@@ -1,3 +1,4 @@
+import { normalizeController } from "../runtime/roster-store.mjs";
 import crypto from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
@@ -19,7 +20,7 @@ import {
 } from "../lock.mjs";
 import {
   assertControlCaller,
-  assertOnDutySecretary,
+  assertOnDutyRouter,
   composeLaunchPrompt,
   getRosterPath,
   findUnfinishedDispatchesForMember,
@@ -110,7 +111,9 @@ function getHandoffSnapshotPath(runtimeDir, handoffId) {
 }
 
 export function readHandoffState(runtimeDir, handoffId) {
-  return readJsonIfExists(getHandoffStatePath(runtimeDir, handoffId), null);
+  const state = readJsonIfExists(getHandoffStatePath(runtimeDir, handoffId), null);
+  normalizeController(state?.handler);
+  return state;
 }
 
 function findHandoffByRequestId(runtimeDir, seatId, requestId) {
@@ -149,7 +152,7 @@ export function prepareHandoff({
       throw new OrcaTeamError("ERR_SEAT_NOT_FOUND", `Seat "${seatId}" not found in roster.`, { seatId });
     }
     const preOldMember = roster.members?.[seat.current_member_id] || null;
-    const sec = assertControlCaller(roster, caller, { targetSeat: seat, targetMember: preOldMember, action: "handoff" });
+    const controller = assertControlCaller(roster, caller, { targetSeat: seat, targetMember: preOldMember, action: "handoff" });
     if (requestId) {
       const priorByReq = findHandoffByRequestId(runtimeDir, seatId, requestId);
       if (priorByReq) {
@@ -291,7 +294,7 @@ export function prepareHandoff({
       kind: "handoff_prepare",
       handoff_id: handoffId,
       seat_id: seatId,
-      tenure_id: sec.tenure_id
+      tenure_id: controller.tenure_id
     });
 
     seat.handoff_id = handoffId;
@@ -305,14 +308,14 @@ export function prepareHandoff({
       seat_id: seatId,
       task_id: seat.task_id || null,
       handler: {
-        member_id: sec.member_id || null,
-        role: sec.role || "workspace_session",
-        address: sec.address,
-        terminal_handle: sec.terminal_handle || null,
-        mail_sender_address: sec.mail_sender_address || sec.address,
-        orca_session_id: sec.orca_session_id || null,
-        session_ref: sec.session_ref || null,
-        tenure_id: sec.tenure_id || null
+        member_id: controller.member_id || null,
+        role: controller.role || "workspace_session",
+        address: controller.address,
+        terminal_handle: controller.terminal_handle || null,
+        mail_sender_address: controller.mail_sender_address || controller.address,
+        orca_session_id: controller.orca_session_id || null,
+        session_ref: controller.session_ref || null,
+        tenure_id: controller.tenure_id || null
       },
       old_member_id: oldMember.member_id,
       old_gen: oldMember.gen,
@@ -403,7 +406,7 @@ export function saveHandoffSnapshot({
       }
     } else {
       const seat = roster.seats?.[ho.seat_id] || null;
-      const sec = assertControlCaller(roster, caller, {
+      const controller = assertControlCaller(roster, caller, {
         targetSeat: seat,
         targetMember: oldMem,
         handoffState: ho,
@@ -414,7 +417,7 @@ export function saveHandoffSnapshot({
       if (!verifiedSourceMessage || typeof verifiedSourceMessage !== "object") {
         throw new OrcaTeamError(
           "ERR_HANDOFF_MISSING_SOURCE_MAIL",
-          "Secretary cannot save a handoff snapshot without a verified inbound message from the old member (no emergency fabrication)."
+          "Router cannot save a handoff snapshot without a verified inbound message from the old member (no emergency fabrication)."
         );
       }
       if (oldSurface === "terminal" && liveOldInstance && oldMem) {
@@ -435,10 +438,10 @@ export function saveHandoffSnapshot({
           `Handoff snapshot mail "${verifiedSourceMessage.id}" was sent by "${verifiedSourceMessage.from}", not old member "${ho.old_address}".`
         );
       }
-      if (!mailAddressMatchesRecord(verifiedSourceMessage.to, sec)) {
+      if (!mailAddressMatchesRecord(verifiedSourceMessage.to, controller)) {
         throw new OrcaTeamError(
           "ERR_HANDOFF_WRONG_RECIPIENT",
-          `Handoff snapshot mail "${verifiedSourceMessage.id}" was addressed to "${verifiedSourceMessage.to || "missing"}", not on-duty secretary "${sec.address}".`
+          `Handoff snapshot mail "${verifiedSourceMessage.id}" was addressed to "${verifiedSourceMessage.to || "missing"}", not on-duty router "${controller.address}".`
         );
       }
       if (sourceMsgId && verifiedSourceMessage.id !== sourceMsgId) {
@@ -463,7 +466,7 @@ export function saveHandoffSnapshot({
     }
 
     // Generic action-skill evidence verification (decoupled from immediate stop-write):
-    // Runs for BOTH secretary-relayed AND old-member-direct snapshot saves against the sealed stop packet's declared skill_entries.
+    // Runs for BOTH router-relayed AND old-member-direct snapshot saves against the sealed stop packet's declared skill_entries.
     // A reserved stop_packet_id whose snapshot was not yet sealed MUST NOT be treated as "no skill requirements".
     if (ho.stop_packet_id && parsedSourceFields) {
       const stopSnap = readImmutablePacketSnapshot(runtimeDir, ho.stop_packet_id);
@@ -543,7 +546,7 @@ export function saveHandoffSnapshot({
   }
 }
 
-function verifyStopReceiptMessage({ ho, stopMsgId, verifiedStopMessage, secretaryRecord = null }) {
+function verifyStopReceiptMessage({ ho, stopMsgId, verifiedStopMessage, routerRecord = null }) {
   if (!verifiedStopMessage || typeof verifiedStopMessage !== "object") {
     throw new OrcaTeamError(
       "ERR_HANDOFF_MISSING_STOP_RECEIPT",
@@ -567,10 +570,10 @@ function verifyStopReceiptMessage({ ho, stopMsgId, verifiedStopMessage, secretar
       `Stop receipt "${stopMsgId}" came from "${verifiedStopMessage.from}", not old member "${ho.old_address}".`
     );
   }
-  if (secretaryRecord && !mailAddressMatchesRecord(verifiedStopMessage.to, secretaryRecord)) {
+  if (routerRecord && !mailAddressMatchesRecord(verifiedStopMessage.to, routerRecord)) {
     throw new OrcaTeamError(
       "ERR_HANDOFF_WRONG_RECIPIENT",
-      `Stop receipt "${stopMsgId}" was addressed to "${verifiedStopMessage.to || "missing"}", not on-duty secretary "${secretaryRecord.address}".`
+      `Stop receipt "${stopMsgId}" was addressed to "${verifiedStopMessage.to || "missing"}", not on-duty router "${routerRecord.address}".`
     );
   }
   // Require the unique handoff stop control packet to have been reserved AND delivered before accepting any stop receipt!
@@ -647,7 +650,7 @@ export async function closeOldMember({
   let pinLog;
   let prevStage;
   let opId;
-  let secAddress;
+  let controllerAddress;
   {
     const lock = acquireWorkspaceLock(runtimeDir, lockOptions);
     try {
@@ -657,14 +660,14 @@ export async function closeOldMember({
       if (!ho) throw new OrcaTeamError("ERR_HANDOFF_NOT_FOUND", `Handoff "${handoffId}" not found.`);
       const preSeat = roster?.seats?.[ho.seat_id] || null;
       const preOldMem = roster?.members?.[ho.old_member_id] || null;
-      const sec = assertControlCaller(roster, caller, {
+      const controller = assertControlCaller(roster, caller, {
         targetSeat: preSeat,
         targetMember: preOldMem,
         handoffState: ho,
         hasVerifiedStopReceipt: Boolean(stopMsgId && verifiedStopMessage),
         action: "handoff"
       });
-      secAddress = sec.address;
+      controllerAddress = controller.address;
       // Idempotent replay: if old member retirement was ALREADY confirmed, NEVER regress stage back to closing_old!
       if ((ho.stage === "closed_old" || ho.stage === "spawning_successor" || ho.stage === "verifying_new" || ho.stage === "completed") && isOldMemberRetired(ho)) {
         return ho;
@@ -690,8 +693,8 @@ export async function closeOldMember({
           { handoffId }
         );
       }
-      if (ho.old_address === secAddress) {
-        throw new OrcaTeamError("ERR_CANNOT_CLOSE_SECRETARY", "Secretary cannot close its own session via handoff close-old.");
+      if (ho.old_address === controllerAddress) {
+        throw new OrcaTeamError("ERR_CANNOT_CLOSE_ROUTER", "Router cannot close its own session via handoff close-old.");
       }
 
       const oldMem = roster.members?.[ho.old_member_id] || null;
@@ -709,7 +712,7 @@ export async function closeOldMember({
         }
       }
 
-      verifyStopReceiptMessage({ ho, stopMsgId: stopMsgId.trim(), verifiedStopMessage, secretaryRecord: sec });
+      verifyStopReceiptMessage({ ho, stopMsgId: stopMsgId.trim(), verifiedStopMessage, routerRecord: controller });
 
       if (oldSurface === "chat" || oldOrigin === "joined") {
         const now = new Date().toISOString();
@@ -753,7 +756,7 @@ export async function closeOldMember({
         kind: "handoff_close_old",
         handoff_id: handoffId,
         address: ho.old_address,
-        tenure_id: sec.tenure_id
+        tenure_id: controller.tenure_id
       });
     } catch (err) {
       if (pinLog?.session_log_error) err.details = withSessionLogWarning(err.details, pinLog);
@@ -932,12 +935,12 @@ function buildVerificationMail({ ho, roster, seat, member, handler = null, pack 
       "缺少必需技能时请回 phase: blocked，不要确认交接。");
   }
   if (ho.inline_snapshot) body.push("", fs.readFileSync(ho.snapshot_path, "utf8"));
-  const senderRec = handler || ho.handler || roster.secretary || { role: "workspace_session", member_id: null, address: null };
-  const senderRole = senderRec.role === "secretary" || (!senderRec.role && roster.secretary) ? "secretary" : (senderRec.role || "workspace_session");
+  const senderRec = handler || ho.handler || roster.router || { role: "workspace_session", member_id: null, address: null };
+  const senderRole = senderRec.role === "router" || (!senderRec.role && roster.router) ? "router" : (senderRec.role || "workspace_session");
   const wrappedBody = composeMailEnvelope({
     sender: {
       role: senderRole,
-      display_name: senderRole === "secretary" ? "当值秘书" : senderRole,
+      display_name: senderRole,
       member_id: senderRec.member_id || null,
       address: senderRec.address || null
     },
@@ -1111,7 +1114,7 @@ export async function spawnSuccessor({
       ho = readHandoffState(runtimeDir, handoffId);
       if (!ho) throw new OrcaTeamError("ERR_HANDOFF_NOT_FOUND", `Handoff "${handoffId}" not found.`);
       seat = roster?.seats?.[ho.seat_id];
-      const sec = assertControlCaller(roster, caller, { targetSeat: seat, handoffState: ho, action: "handoff" });
+      const controller = assertControlCaller(roster, caller, { targetSeat: seat, handoffState: ho, action: "handoff" });
       if (!ho.snapshot_path || !fs.existsSync(ho.snapshot_path)) {
         throw new OrcaTeamError("ERR_HANDOFF_MISSING_SNAPSHOT", "Handoff snapshot missing; cannot spawn successor.");
       }
@@ -1189,7 +1192,7 @@ export async function spawnSuccessor({
         verify_packet_id: verifyPacketId,
         launch_params: launchParams,
         recovery_operation_id: retryLaunch || recoveredOp?.recovery_operation_id || null,
-        tenure_id: sec.tenure_id,
+        tenure_id: controller.tenure_id,
         status: retryLaunch ? "retrying_launch" : "launching"
       });
       atomicWriteJson(getRosterPath(runtimeDir), roster);
@@ -1429,7 +1432,7 @@ function parsePerSkillEvidence(rawValue) {
   return map;
 }
 
-function verifySuccessorMessage({ ho, newMember, verifyMsgId, verifiedVerifyMessage, secretaryRecord = null }) {
+function verifySuccessorMessage({ ho, newMember, verifyMsgId, verifiedVerifyMessage, routerRecord = null }) {
   if (!verifiedVerifyMessage || typeof verifiedVerifyMessage !== "object") {
     throw new OrcaTeamError(
       "ERR_HANDOFF_MISSING_VERIFY_RECEIPT",
@@ -1445,10 +1448,10 @@ function verifySuccessorMessage({ ho, newMember, verifyMsgId, verifiedVerifyMess
       `Verification reply "${verifyMsgId}" came from "${verifiedVerifyMessage.from}", not successor "${newMember.address}".`
     );
   }
-  if (secretaryRecord && !mailAddressMatchesRecord(verifiedVerifyMessage.to, secretaryRecord)) {
+  if (routerRecord && !mailAddressMatchesRecord(verifiedVerifyMessage.to, routerRecord)) {
     throw new OrcaTeamError(
       "ERR_HANDOFF_WRONG_RECIPIENT",
-      `Verification reply "${verifyMsgId}" was addressed to "${verifiedVerifyMessage.to || "missing"}", not on-duty secretary "${secretaryRecord.address}".`
+      `Verification reply "${verifyMsgId}" was addressed to "${verifiedVerifyMessage.to || "missing"}", not on-duty router "${routerRecord.address}".`
     );
   }
 
@@ -1549,7 +1552,7 @@ export function completeHandoff({
     const ho = readHandoffState(runtimeDir, handoffId);
     if (!ho) throw new OrcaTeamError("ERR_HANDOFF_NOT_FOUND", `Handoff "${handoffId}" not found.`);
     const seat = roster?.seats?.[ho.seat_id];
-    const sec = assertControlCaller(roster, caller, { targetSeat: seat, handoffState: ho, action: "handoff" });
+    const controller = assertControlCaller(roster, caller, { targetSeat: seat, handoffState: ho, action: "handoff" });
     if (!seat || seat.handoff_id !== ho.handoff_id) {
       throw new OrcaTeamError("ERR_HANDOFF_SEAT_MISMATCH", `Seat "${ho.seat_id}" is not actively bound to handoff "${handoffId}".`);
     }
@@ -1627,7 +1630,7 @@ export function completeHandoff({
       newMember,
       verifyMsgId: verifyMsgId.trim(),
       verifiedVerifyMessage,
-      secretaryRecord: sec
+      routerRecord: controller
     });
 
     const opId = `op_ho_complete_${crypto.randomBytes(4).toString("hex")}`;
@@ -1637,7 +1640,7 @@ export function completeHandoff({
       handoff_id: handoffId,
       seat_id: ho.seat_id,
       new_member_id: newMember.member_id,
-      tenure_id: sec.tenure_id
+      tenure_id: controller.tenure_id
     });
 
     const now = new Date().toISOString();

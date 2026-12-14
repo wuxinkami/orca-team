@@ -16,7 +16,7 @@ import {
   normalizeTaskWorktreeConfig
 } from "../packs/registry.mjs";
 
-export const CORE_ROLES = Object.freeze(["secretary", "pm", "frontend", "backend", "reviewer", "merge"]);
+export const CORE_ROLES = Object.freeze(["router", "pm", "frontend", "backend", "reviewer", "merge"]);
 export const OPTIONAL_ROLES = Object.freeze(["searcher", "designer", "translator"]);
 export const IGNORED_ORCHESTRATION_FILES = new Set(["readme.md", "skill.md"]);
 
@@ -56,7 +56,7 @@ export function normalizeRoleKey(role, pack = null) {
   if (!clean || clean.includes("/") || clean.includes("\\") || clean.includes("..")) {
     throw new OrcaTeamError("ERR_INVALID_ROLE", `Invalid role name: "${role}"`, { role });
   }
-  return clean === "router" ? "secretary" : clean;
+  return clean === "secretary" ? "router" : clean;
 }
 
 export { safeRealpath } from "../core/paths.mjs";
@@ -263,6 +263,10 @@ export function readRoutingFile(filePath, layer, boundaryRoot, { expectedPackId 
     );
   }
   validateRoleAliases(raw.roles || {}, { file: filePath, layer });
+  if (raw.roles && Object.hasOwn(raw.roles, "secretary")) {
+    raw.roles.router = raw.roles.secretary;
+    delete raw.roles.secretary;
+  }
   if (raw.disabled_orchestrations !== undefined && !Array.isArray(raw.disabled_orchestrations)) {
     throw new OrcaTeamError(
       "ERR_CONFIG_INVALID_SCHEMA",
@@ -284,8 +288,8 @@ export function readRoutingFile(filePath, layer, boundaryRoot, { expectedPackId 
 }
 
 export function validateRoleAliases(roles, source, pack = null) {
-  if (Object.hasOwn(roles, "secretary") && Object.hasOwn(roles, "router")) {
-    throw new OrcaTeamError("ERR_ROLE_ALIAS_CONFLICT", 'The same layer defines both "secretary" and its alias "router".', source);
+  if (Object.hasOwn(roles, "router") && Object.hasOwn(roles, "secretary")) {
+    throw new OrcaTeamError("ERR_ROLE_ALIAS_CONFLICT", 'The same layer defines both "router" and its alias "secretary".', source);
   }
   if (!pack) return;
   const spellings = new Map();

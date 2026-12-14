@@ -412,7 +412,7 @@ export function confirmKickoffSchedule({
 
     let rollbackSave = null;
     if (typeof onValidatedBeforeWrite === "function") {
-      const saveOutcome = onValidatedBeforeWrite({ canonical, confirmedPhases, roster, sec: ctrl });
+      const saveOutcome = onValidatedBeforeWrite({ canonical, confirmedPhases, roster, controller: ctrl });
       const postSaveEffective = saveOutcome?.postSaveEffective ?? saveOutcome ?? null;
       rollbackSave = typeof saveOutcome?.rollback === "function" ? saveOutcome.rollback : null;
       if (postSaveEffective) {
@@ -428,7 +428,7 @@ export function confirmKickoffSchedule({
     const now = new Date().toISOString();
     const record = {
       confirmation_id: `kcf_${Date.now().toString(36)}_${crypto.randomBytes(3).toString("hex")}`,
-      recorded_by: ctrl.is_secretary ? "secretary_record" : "workspace_session",
+      recorded_by: ctrl.is_router ? "router_record" : "workspace_session",
       recorded_by_address: ctrl.address || null,
       recorded_by_role: ctrl.role || null,
       workspace_key: roster.workspace_key,
@@ -501,7 +501,7 @@ export function assertKickoffApprovedForLaunch({
   effective = null
 } = {}) {
   const canonicalRole = pack?.manifest?.role_aliases ? normalizeRoleKey(role, pack) : normalizeRoleKey(role);
-  if (canonicalRole === "secretary") return { approved: true };
+  if (canonicalRole === "router") return { approved: true };
 
   if (effective && effective.pack_configured === false) {
     throw new OrcaTeamError(

@@ -113,6 +113,8 @@ export function validatePackManifest(manifest, expectedId = manifest?.pack_id) {
   check(manifest.roles_dir === "roles", "roles_dir", "expected roles");
 
   record(manifest.roles, "roles");
+  const isRouter = name => name === "router" || name === "secretary";
+  check(!(manifest.roles.router && manifest.roles.secretary), "roles", "duplicate router role");
   const roleEntries = Object.entries(manifest.roles);
   check(roleEntries.length > 0, "roles", "expected at least one role");
   const knownRole = role => isRoleName(role) && Object.hasOwn(manifest.roles, role);
@@ -149,7 +151,7 @@ export function validatePackManifest(manifest, expectedId = manifest?.pack_id) {
     nameList(manifest.user_entry_roles, "user_entry_roles", knownRole);
     userEntryRoles = [...manifest.user_entry_roles];
   } else {
-    const facing = Object.keys(normalizedRoles).filter(r => r !== "secretary" && normalizedRoles[r].user_facing);
+    const facing = Object.keys(normalizedRoles).filter(r => !isRouter(r) && normalizedRoles[r].user_facing);
     userEntryRoles = facing.length > 0 ? facing : [Object.keys(normalizedRoles)[0]];
   }
 
@@ -166,6 +168,7 @@ export function validatePackManifest(manifest, expectedId = manifest?.pack_id) {
     record(manifest.role_aliases, "role_aliases");
     for (const [alias, target] of Object.entries(manifest.role_aliases)) {
       check(isRoleName(alias) && !knownRole(alias) && knownRole(target), `role_aliases.${alias}`, "invalid or ambiguous alias");
+      check(!isRouter(alias) || isRouter(target), `role_aliases.${alias}`, "reserved router alias");
       roleAliases[alias] = target;
     }
   }
@@ -184,6 +187,8 @@ export function validatePackManifest(manifest, expectedId = manifest?.pack_id) {
   const pmRole = resolveRole("pm_role", legacy?.dev_phase_issuer_role, "pm");
   const designLead = resolveRole("design_lead_role", legacy?.design_phase_issuer_role, "grill");
 
+  check(!isRouter(pmRole), "pm_role", "router cannot act as PM");
+  check(!isRouter(designLead), "design_lead_role", "router cannot lead design");
   const allowMultiPm = manifest.allow_multi_pm !== undefined ? manifest.allow_multi_pm : false;
   if (manifest.allow_multi_pm !== undefined) bool(manifest.allow_multi_pm, "allow_multi_pm");
   const expectedSingleScope = (!allowMultiPm && pmRole) ? "workspace" : null;
@@ -232,6 +237,7 @@ export function validatePackManifest(manifest, expectedId = manifest?.pack_id) {
   }
   if (manifest.worker_roles !== undefined) {
     optionalNameList(manifest.worker_roles, "worker_roles", knownRole);
+    check(!manifest.worker_roles.some(isRouter), "worker_roles", "router cannot execute business tasks");
   }
   const taskWorktree = manifest.task_worktree !== undefined
     ? normalizeTaskWorktreeConfig(manifest.task_worktree, { field: "task_worktree", errorCode: "ERR_INVALID_PACK_MANIFEST" })
@@ -267,10 +273,9 @@ export function getPackActionSkillSpec(pack, actionId) {
 export function getPackWorkerRoles(pack) {
   if (Array.isArray(pack?.manifest?.worker_roles)) return new Set(pack.manifest.worker_roles);
   const excluded = new Set([
-    "secretary",
+    "router",
     "translator",
-    pack?.manifest?.pm_role,
-    pack?.manifest?.design_lead_role
+    pack?.manifest?.pm_role
   ].filter(Boolean));
   return new Set(Object.keys(pack?.manifest?.roles || {}).filter((role) => !excluded.has(role)));
 }
@@ -289,7 +294,7 @@ export function getRolePhase(pack, roleName) {
 /**
  * Determines whether a role runs in the Home Workspace ("home") or inside a
  * Managed Task Worktree ("task") when worktree isolation ("new") is active (ADR 0009).
- * Only "secretary" and the PM role (e.g. "pm", primary + deputy) default
+ * Only "router" and the PM role (e.g. "pm", primary + deputy) default
  * to "home"; every other role (including grill, research, prototype, designer, translator,
  * frontend, backend, blackbox, reviewer, merger) defaults to "task" unless a custom pack
  * explicitly declares role.worktree_placement = "home".
@@ -299,7 +304,7 @@ export function getRoleWorktreePlacement(pack, roleName) {
   if (explicit === "home" || explicit === "task") return explicit;
   if (!roleName) return "home";
   const devRole = pack?.manifest?.pm_role || null;
-  if (roleName === "secretary" || (devRole && roleName === devRole)) {
+  if (roleName === "router" || (devRole && roleName === devRole)) {
     return "home";
   }
   return "task";

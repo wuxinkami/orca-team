@@ -4,9 +4,9 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import {
-  secretaryBind,
-  secretaryTransfer,
-  secretaryTakeover,
+  routerBind,
+  routerTransfer,
+  routerTakeover,
   assignPmTask,
   spawnMember,
   closeMember,
@@ -207,7 +207,7 @@ function boundTeam(t, packId = "default", withLog = false) {
   if (withLog) env.homeDir = path.join(env.root, "home");
   const caller = { address: "term_sec_1", surface: "terminal", agent: "claude", sessionRef: "pty:pty_sec:inc_sec" };
   const pack = loadBuiltinPack(packId);
-  secretaryBind({ ...env, caller, orchestration: { id: packId } });
+  routerBind({ ...env, caller, orchestration: { id: packId } });
   approveSchedule({ runtimeDir: env.runtimeDir, caller, pack, homeDir: env.homeDir || null });
   const spawn = (role, options = {}) => {
     const targetPack = options.pack || pack;
@@ -428,7 +428,7 @@ test("member close --dead respects the controller, joined window and handoff gua
   const { member, seat } = await team.spawn("backend");
   const options = { ...team, memberId: member.member_id, dead: true };
   team.state.terminals.pop();
-  await assert.rejects(closeMember({ ...options, caller: { address: "term_user_manual" } }), { code: "ERR_NOT_ON_DUTY_SECRETARY" });
+  await assert.rejects(closeMember({ ...options, caller: { address: "term_user_manual" } }), { code: "ERR_NOT_ON_DUTY_ROUTER" });
   const roster = readRoster(team.runtimeDir);
   const file = path.join(team.runtimeDir, "roster.json");
   roster.seats[seat.seat_id].handoff_id = "ho_active";
@@ -531,7 +531,7 @@ function sendHandoffStop(team, { seat, member }, handoffId) {
   const { runtimeDir, workspace, caller } = team;
   const packetId = "pkt_stop_" + handoffId;
   const stop = formatPacket({ kind: "handoff", packet_id: packetId, workspace_key: workspace.key,
-    handoff_id: handoffId, seat_id: seat.seat_id, from_role: "secretary", from_address: caller.address,
+    handoff_id: handoffId, seat_id: seat.seat_id, from_role: "router", from_address: caller.address,
     to_role: member.role, to_member: member.member_id, to_gen: member.gen, to_address: member.address, body: "Stop editing." });
   saveImmutablePacketSnapshot(runtimeDir, { packet_id: packetId, kind: "handoff", raw_packet: stop });
   const gate = beginLockedMailDelivery({ runtimeDir, workspaceRoot: team.wsRoot, caller: caller.address,
@@ -709,11 +709,30 @@ async function spawnTaskPm({ runtimeDir, orcaClient, workspace, caller, taskId }
   return { address: member.address, terminalHandle: member.address, sessionRef: member.session_ref };
 }
 
-test("secretary bind rejects hermes chat, discovers unmanaged workspace agents (real kind:chat + terminal), detects /clear session change, and blocks closing unmanaged/chat/secretary", async () => {
+test("old roster retains the same router, confirmation and tenure without rewriting stored evidence", async t => {
+  const team = boundTeam(t);
+  const file = path.join(team.runtimeDir, "roster.json");
+  const current = readRoster(team.runtimeDir);
+  const legacy = JSON.parse(JSON.stringify(current).replaceAll('"router', '"secretary'));
+  legacy.kickoff_confirmation.note = "secretary is quoted user text";
+  atomicWriteJson(file, legacy);
+  const before = fs.readFileSync(file, "utf8");
+  const loaded = readRoster(team.runtimeDir);
+  assert.deepEqual(loaded.router, current.router);
+  assert.equal(loaded.members[current.router.member_id].role, "router");
+  assert.deepEqual(loaded.rounds, current.rounds);
+  assert.equal(loaded.kickoff_confirmation.note, legacy.kickoff_confirmation.note);
+  assert.equal(loaded.kickoff_confirmation.recorded_by, "router_record");
+  assert.equal((await listRoster(team)).router_status, "active");
+  assert.throws(() => routerBind(team), { code: "ERR_ROUTER_ALREADY_BOUND" });
+  assert.equal(fs.readFileSync(file, "utf8"), before);
+});
+
+test("router bind rejects hermes chat, discovers unmanaged workspace agents (real kind:chat + terminal), detects /clear session change, and blocks closing unmanaged/chat/router", async () => {
   const { runtimeDir, state, orcaClient, workspace } = makeFakeEnv();
 
   assert.throws(
-    () => secretaryBind({
+    () => routerBind({
       runtimeDir,
       workspace,
       caller: { address: "orca_session_id:sess_hermes", surface: "chat", agent: "hermes", sessionRef: "sess:sess_hermes" }
@@ -722,8 +741,8 @@ test("secretary bind rejects hermes chat, discovers unmanaged workspace agents (
   );
 
   const secCaller = { address: "term_sec_1", surface: "terminal", agent: "claude", ptyId: "pty_sec", incarnationId: "inc_sec", sessionRef: "pty:pty_sec:inc_sec" };
-  const bound = secretaryBind({ runtimeDir, workspace, caller: secCaller });
-  assert.equal(bound.secretary.address, "term_sec_1");
+  const bound = routerBind({ runtimeDir, workspace, caller: secCaller });
+  assert.equal(bound.router.address, "term_sec_1");
   approveSchedule({
     runtimeDir,
     caller: secCaller,
@@ -773,15 +792,15 @@ test("secretary bind rejects hermes chat, discovers unmanaged workspace agents (
   );
 
   await assert.rejects(
-    () => closeMember({ runtimeDir, orcaClient, workspace, caller: secCaller, memberId: bound.secretary.member_id }),
-    (err) => err.code === "ERR_CANNOT_CLOSE_SECRETARY"
+    () => closeMember({ runtimeDir, orcaClient, workspace, caller: secCaller, memberId: bound.router.member_id }),
+    (err) => err.code === "ERR_CANNOT_CLOSE_ROUTER"
   );
 });
 
 test("full handoff lifecycle verifies real inbound messages, enforces exclusive successor spawn (no 5th terminal), and handles writable & read-only transfers", async () => {
   const { runtimeDir, wsRoot, state, orcaClient, workspace } = makeFakeEnv();
   const secCaller = { address: "term_sec_1", surface: "terminal", agent: "claude", ptyId: "pty_sec", incarnationId: "inc_sec", sessionRef: "pty:pty_sec:inc_sec" };
-  secretaryBind({ runtimeDir, workspace, caller: secCaller });
+  routerBind({ runtimeDir, workspace, caller: secCaller });
   approveSchedule({
     runtimeDir,
     caller: secCaller,
@@ -900,7 +919,7 @@ test("full handoff lifecycle verifies real inbound messages, enforces exclusive 
     workspace_key: workspace.key,
     seat_id: fe.seat.seat_id,
     handoff_id: ho.handoff_id,
-    from_role: "secretary",
+    from_role: "router",
     from_address: secCaller.address,
     to_role: "frontend",
     to_member: fe.member.member_id,
@@ -925,7 +944,7 @@ test("full handoff lifecycle verifies real inbound messages, enforces exclusive 
     workspace_key: workspace.key,
     seat_id: fe.seat.seat_id,
     handoff_id: ho.handoff_id,
-    from_role: "secretary",
+    from_role: "router",
     from_address: secCaller.address,
     to_role: "frontend",
     to_member: fe.member.member_id,
@@ -996,7 +1015,7 @@ test("full handoff lifecycle verifies real inbound messages, enforces exclusive 
     body: `handoff_id: ${ho.handoff_id}\nin_reply_to_packet: pkt_ho_stop_fe\nphase: blocked\nwrites_frozen: false\ndetached_writers_stopped: false\n\n仍在写代码，后台写者仍在运行。`
   };
 
-  // Secretary trying to fabricate snapshot without old member's inbound message -> blocked!
+  // Router trying to fabricate snapshot without old member's inbound message -> blocked!
   assert.throws(
     () => saveHandoffSnapshot({ runtimeDir, caller: secCaller, handoffId: ho.handoff_id, body: VALID_SNAPSHOT_BODY }),
     (err) => err.code === "ERR_HANDOFF_MISSING_SOURCE_MAIL"
@@ -1222,7 +1241,7 @@ test("full handoff lifecycle verifies real inbound messages, enforces exclusive 
     workspace_key: workspace.key,
     seat_id: rev.seat.seat_id,
     handoff_id: hoRev.handoff_id,
-    from_role: "secretary",
+    from_role: "router",
     from_address: secCaller.address,
     to_role: "reviewer",
     to_member: rev.member.member_id,
@@ -1334,7 +1353,7 @@ test("full handoff lifecycle verifies real inbound messages, enforces exclusive 
 test("dropped launch reply retains recovery operationId, freezes unrelated mutations, and recovers exact original seat/member via --retry-launch without duplicate launch", async () => {
   const { runtimeDir, state, orcaClient, workspace } = makeFakeEnv();
   const secCaller = { address: "term_sec_1", surface: "terminal", agent: "claude", ptyId: "pty_sec", incarnationId: "inc_sec", sessionRef: "pty:pty_sec:inc_sec" };
-  secretaryBind({ runtimeDir, workspace, caller: secCaller });
+  routerBind({ runtimeDir, workspace, caller: secCaller });
   approveSchedule({
     runtimeDir,
     caller: secCaller,
@@ -1440,7 +1459,7 @@ test("dropped launch reply retains recovery operationId, freezes unrelated mutat
 test("in-flight normal mail blocks prepareHandoff and closeMember; injected session ID pins generation and detects same-PTY /clear", async () => {
   const { runtimeDir, wsRoot, state, orcaClient, workspace } = makeFakeEnv();
   const secCaller = { address: "term_sec_1", terminalHandle: "term_sec_1", surface: "terminal", agent: "claude", ptyId: "pty_sec", incarnationId: "inc_sec", sessionRef: "pty:pty_sec:inc_sec" };
-  secretaryBind({ runtimeDir, workspace, caller: secCaller });
+  routerBind({ runtimeDir, workspace, caller: secCaller });
   approveSchedule({
     runtimeDir,
     caller: secCaller,
@@ -1507,7 +1526,7 @@ test("in-flight normal mail blocks prepareHandoff and closeMember; injected sess
     packet_id: "pkt_ro_inflight",
     workspace_key: workspace.key,
     seat_id: ro.seat.seat_id,
-    from_role: "secretary",
+    from_role: "router",
     from_address: secCaller.address,
     to_role: "searcher",
     to_member: ro.member.member_id,
@@ -1530,7 +1549,7 @@ test("in-flight normal mail blocks prepareHandoff and closeMember; injected sess
   finishLockedMailDelivery({ runtimeDir, packetId: "pkt_ro_inflight", stage: "dispatch", caller: secCaller.address, opId: roGate.opId, msgId: "msg_ro_1", status: "sent" });
   finishLockedMailDelivery({ runtimeDir, packetId: "pkt_inj_1", stage: "dispatch", caller: pmCaller.address, opId: inFlightGate.opId, msgId: "msg_inj_1", status: "sent" });
 
-  // 2. Managed terminal caller WITH newly-appeared ORCA_AGENT_SESSION_ID BEFORE secretary sync:
+  // 2. Managed terminal caller WITH newly-appeared ORCA_AGENT_SESSION_ID BEFORE router sync:
   //    assertSessionIdentity MUST refuse silent unpinned inheritance (ERR_SESSION_SYNC_REQUIRED) AND stay 100% READ-ONLY!
   const rosterPath = path.join(runtimeDir, "roster.json");
   const rosterBeforeCheck = fs.readFileSync(rosterPath, "utf8");
@@ -1553,7 +1572,7 @@ test("in-flight normal mail blocks prepareHandoff and closeMember; injected sess
   );
   assert.equal(fs.readFileSync(rosterPath, "utf8"), rosterBeforeCheck, "session check MUST NOT write roster.json");
 
-  // 3. ONLY on-duty secretary pins first observed host orcaSessionId onto the generation via syncMemberSessionFromHost!
+  // 3. ONLY on-duty router pins first observed host orcaSessionId onto the generation via syncMemberSessionFromHost!
   const termRow = state.terminals.find((t) => t.handle === be.member.address);
   state.agents.push({
     kind: "terminal",
@@ -1600,7 +1619,7 @@ test("in-flight normal mail blocks prepareHandoff and closeMember; injected sess
 test("handoff complete pins successor's first host orcaSessionId without manual reconcile and freezes if already-pinned session swaps via /clear", async () => {
   const { runtimeDir, wsRoot, state, orcaClient, workspace } = makeFakeEnv();
   const secCaller = { address: "term_sec_1", terminalHandle: "term_sec_1", surface: "terminal", agent: "claude", ptyId: "pty_sec", incarnationId: "inc_sec", sessionRef: "pty:pty_sec:inc_sec" };
-  secretaryBind({ runtimeDir, workspace, caller: secCaller });
+  routerBind({ runtimeDir, workspace, caller: secCaller });
   approveSchedule({
     runtimeDir,
     caller: secCaller,
@@ -1625,7 +1644,7 @@ test("handoff complete pins successor's first host orcaSessionId without manual 
     workspace_key: workspace.key,
     seat_id: dev.seat.seat_id,
     handoff_id: ho.handoff_id,
-    from_role: "secretary",
+    from_role: "router",
     from_address: secCaller.address,
     to_role: "backend",
     to_member: dev.member.member_id,
@@ -1722,28 +1741,28 @@ test("handoff complete pins successor's first host orcaSessionId without manual 
   assert.equal(done.new_member.orca_session_id, "sess_first_ok");
 });
 
-test("secretary takeover and transfer retire the previous tenure in every round it served", async t => {
+test("router takeover and transfer retire the previous tenure in every round it served", async t => {
   const { root, runtimeDir, state, orcaClient, workspace } = makeFakeEnv();
   t.after(() => fs.rmSync(root, { recursive: true, force: true }));
   const homeDir = path.join(root, "home");
   const sec1 = { address: "term_sec_1", surface: "terminal", agent: "claude", ptyId: "pty_sec", incarnationId: "inc_sec", sessionRef: "pty:pty_sec:inc_sec" };
   const sec2 = { address: "term_sec_2", surface: "terminal", agent: "claude", ptyId: "pty_sec2", incarnationId: "inc_sec2", sessionRef: "pty:pty_sec2:inc_sec2" };
 
-  const b = secretaryBind({ runtimeDir, workspace, caller: sec1, homeDir });
-  const oldTenure = b.secretary.tenure_id;
+  const b = routerBind({ runtimeDir, workspace, caller: sec1, homeDir });
+  const oldTenure = b.router.tenure_id;
   const firstFile = b.rounds[b.active_round_id].session_log_path;
   const second = startRound({ runtimeDir, caller: sec1, homeDir, title: "second" });
 
   // While sec1 is still live & connected -> takeover MUST be rejected!
   await assert.rejects(
-    () => secretaryTakeover({
+    () => routerTakeover({
       runtimeDir,
       orcaClient,
       workspace,
       caller: sec2,
       approvalRef: "user-takeover-premature"
     }),
-    (err) => err.code === "ERR_OLD_SECRETARY_STILL_LIVE"
+    (err) => err.code === "ERR_OLD_ROUTER_STILL_LIVE"
   );
 
   // Even when still-connected sec1 later reports its FIRST orcaSessionId on host (session_ref enriched from pty:...:... to pty:...:...|sess:sec1_first),
@@ -1759,33 +1778,33 @@ test("secretary takeover and transfer retire the previous tenure in every round 
     orcaSessionId: "sec1_first"
   });
   await assert.rejects(
-    () => secretaryTakeover({
+    () => routerTakeover({
       runtimeDir,
       orcaClient,
       workspace,
       caller: sec2,
       approvalRef: "user-takeover-while-enriched"
     }),
-    (err) => err.code === "ERR_OLD_SECRETARY_STILL_LIVE"
+    (err) => err.code === "ERR_OLD_ROUTER_STILL_LIVE"
   );
   state.agents = state.agents.filter((a) => a.orcaSessionId !== "sec1_first");
 
   // Now sec1 drops offline -> sec2 takeover succeeds!
   state.terminals = state.terminals.filter((t) => t.handle !== "term_sec_1");
-  const taken = await secretaryTakeover({
+  const taken = await routerTakeover({
     runtimeDir,
     orcaClient,
     workspace,
     caller: sec2,
     approvalRef: "user-explicit-takeover-001", homeDir
   });
-  assert.notEqual(taken.secretary.tenure_id, oldTenure);
-  assert.equal(taken.secretary.address, "term_sec_2");
+  assert.notEqual(taken.router.tenure_id, oldTenure);
+  assert.equal(taken.router.address, "term_sec_2");
   assert.match(fs.readFileSync(firstFile, "utf8"), /term_sec_1 \| retired \|/);
   assert.doesNotMatch(fs.readFileSync(firstFile, "utf8"), /term_sec_2/);
   assert.match(fs.readFileSync(second.session_log_path, "utf8"), /term_sec_2 \| active \|/);
 
-  // Old secretary's late management command MUST fail!
+  // Old router's late management command MUST fail!
   await assert.rejects(
     () => spawnMember({
       runtimeDir,
@@ -1795,18 +1814,18 @@ test("secretary takeover and transfer retire the previous tenure in every round 
       role: "backend",
       candidate: { candidate_id: "c1", agent: "codex", surface: "terminal" }
     }),
-    (err) => err.code === "ERR_NOT_ON_DUTY_SECRETARY"
+    (err) => err.code === "ERR_NOT_ON_DUTY_ROUTER"
   );
 
   const third = startRound({ runtimeDir, caller: sec2, homeDir, title: "third" });
-  const transferred = secretaryTransfer({
+  const transferred = routerTransfer({
     runtimeDir,
     caller: sec2,
     toSession: sec1,
     handoffId: "ho_sec_01",
     approvalRef: "user-explicit-transfer-002", homeDir
   });
-  assert.equal(transferred.secretary.address, "term_sec_1");
+  assert.equal(transferred.router.address, "term_sec_1");
   assert.match(fs.readFileSync(second.session_log_path, "utf8"), /term_sec_2 \| retired \|/);
   const activeLog = fs.readFileSync(third.session_log_path, "utf8");
   assert.match(activeLog, /term_sec_2 \| retired \|/);
@@ -1817,7 +1836,7 @@ test("mattpocock reserves its single PM before calling Orca, retains it across r
   const { runtimeDir, workspace, wsRoot, state, orcaClient } = makeFakeEnv();
   const caller = { address: "term_sec_1", surface: "terminal", agent: "claude", sessionRef: "pty:pty_sec:inc_sec" };
   const pack = { pack_id: "mattpocock", manifest: { allow_multi_pm: false } };
-  secretaryBind({ runtimeDir, workspace, caller, orchestration: { id: pack.pack_id } });
+  routerBind({ runtimeDir, workspace, caller, orchestration: { id: pack.pack_id } });
   approveSchedule({ runtimeDir, caller, pack });
   let allowResponse;
   const delayedResponse = new Promise(resolve => { allowResponse = resolve; });
@@ -1847,7 +1866,7 @@ test("mattpocock reserves its single PM before calling Orca, retains it across r
 
   const ho = prepareHandoff({ runtimeDir, caller, seatId: original.seat.seat_id, reason: "context" });
   const stop = formatPacket({ kind: "handoff", packet_id: "pkt_single_stop", workspace_key: workspace.key,
-    handoff_id: ho.handoff_id, seat_id: original.seat.seat_id, from_role: "secretary", from_address: caller.address,
+    handoff_id: ho.handoff_id, seat_id: original.seat.seat_id, from_role: "router", from_address: caller.address,
     to_role: "pm", to_member: original.member.member_id, to_gen: 1, to_address: original.member.address, body: "Stop editing." });
   saveImmutablePacketSnapshot(runtimeDir, { packet_id: "pkt_single_stop", kind: "handoff", raw_packet: stop });
   const gate = beginLockedMailDelivery({ runtimeDir, workspaceRoot: wsRoot, caller: caller.address, callerInfo: caller, verifySend: { rawText: stop } });
@@ -1878,40 +1897,40 @@ test("mattpocock reserves its single PM before calling Orca, retains it across r
   assert.ok(!state.launchCalls[1].prompt.includes("kind: handoff_verify"));
 });
 
-test("a secretary bound before the first host session report can pin the active tenure as well as its member", async () => {
+test("a router bound before the first host session report can pin the active tenure as well as its member", async () => {
   const { runtimeDir, workspace, state, orcaClient } = makeFakeEnv();
   const caller = { address: "term_sec_1", terminalHandle: "term_sec_1", surface: "terminal", sessionRef: "pty:pty_sec:inc_sec" };
-  const roster = secretaryBind({ runtimeDir, workspace, caller });
+  const roster = routerBind({ runtimeDir, workspace, caller });
   const terminal = state.terminals.find(row => row.handle === caller.address);
   state.agents.push({ kind: "terminal", agent: "claude", orcaSessionId: "reported", terminalHandle: terminal.handle,
     worktreeId: terminal.worktreeId, paneKey: terminal.paneKey });
   const liveCaller = { ...caller, orcaSessionId: "reported", sessionRef: caller.sessionRef + "|sess:reported" };
-  const result = await syncMemberSessionFromHost({ runtimeDir, workspace, caller: liveCaller, orcaClient, memberId: roster.secretary.member_id });
+  const result = await syncMemberSessionFromHost({ runtimeDir, workspace, caller: liveCaller, orcaClient, memberId: roster.router.member_id });
   assert.equal(result.pinned, true);
   const updated = JSON.parse(fs.readFileSync(path.join(runtimeDir, "roster.json"), "utf8"));
-  assert.equal(updated.secretary.orca_session_id, "reported");
-  assert.equal(updated.secretary.session_ref, updated.members[roster.secretary.member_id].session_ref);
+  assert.equal(updated.router.orca_session_id, "reported");
+  assert.equal(updated.router.session_ref, updated.members[roster.router.member_id].session_ref);
 });
 
-test("roster reconcile pins the first terminal session of the unmanaged on-duty secretary", async t => {
+test("roster reconcile pins the first terminal session of the unmanaged on-duty router", async t => {
   const team = boundTeam(t);
   const before = readRoster(team.runtimeDir);
-  const memberId = before.secretary.member_id;
+  const memberId = before.router.member_id;
   assert.equal(before.members[memberId].managed, false);
-  assert.equal(before.secretary.orca_session_id, null);
+  assert.equal(before.router.orca_session_id, null);
   const terminal = team.state.terminals.find(row => row.handle === team.caller.address);
   team.state.agents.push({ kind: "terminal", terminalHandle: terminal.handle, paneKey: terminal.paneKey,
-    orcaSessionId: "secretary_first", worktreeId: terminal.worktreeId });
-  const caller = { ...team.caller, orcaSessionId: "secretary_first", sessionRef: team.caller.sessionRef + "|sess:secretary_first" };
+    orcaSessionId: "router_first", worktreeId: terminal.worktreeId });
+  const caller = { ...team.caller, orcaSessionId: "router_first", sessionRef: team.caller.sessionRef + "|sess:router_first" };
   await reconcileRoster({ ...team, caller });
   const updated = readRoster(team.runtimeDir);
-  for (const record of [updated.secretary, updated.members[memberId]]) {
+  for (const record of [updated.router, updated.members[memberId]]) {
     assert.equal(record.orca_session_id, caller.orcaSessionId);
     assert.equal(record.session_ref, caller.sessionRef);
-    assert.equal(record.mail_sender_address, "orca_session_id:secretary_first");
+    assert.equal(record.mail_sender_address, "orca_session_id:router_first");
   }
   assert.equal(updated.members[memberId].managed, false);
-  assert.equal(updated.secretary.tenure_id, before.secretary.tenure_id);
+  assert.equal(updated.router.tenure_id, before.router.tenure_id);
 });
 
 test("spawn registers the actual chat or terminal selected by Orca, including an undelivered standby prompt", async t => {
@@ -1987,7 +2006,7 @@ test("the ledger follows a seat through sync, close and handoff in its original 
   assert.equal(path.dirname(firstFile), fs.realpathSync(getSessionLogDir(homeDir)));
   assert.match(path.basename(firstFile), /^\d{8}-\d{6}-ws\.md$/);
   assert.match(read(firstFile), /\| 身份 \| 模式 \| 显示名 \| Agent \| 模型 \| 思考等级 \| 载体 \| 会话 ID \| 地址 \| 状态 \|/);
-  assert.match(row(firstFile, team.caller.address), /secretary .*CLI 默认 .*默认 /);
+  assert.match(row(firstFile, team.caller.address), /router .*CLI 默认 .*默认 /);
   assert.deepEqual(resolveWorkspacePackId({ runtimeDir }), { packId: null, source: "config" });
 
   const backend = await team.spawn("backend", { candidate: { agent: "codex", model: "m", effort: "high" },
@@ -2160,7 +2179,7 @@ test("v2.1 close-old refreshes the first session pin before asking the host to c
   const { handoff_id: handoffId } = prepareHandoff({ ...team, seatId: seat.seat_id });
   const packetId = "close_old_pin";
   const stop = formatPacket({ kind: "handoff", packet_id: packetId, workspace_key: team.workspace.key,
-    handoff_id: handoffId, seat_id: seat.seat_id, from_role: "secretary", from_address: team.caller.address,
+    handoff_id: handoffId, seat_id: seat.seat_id, from_role: "router", from_address: team.caller.address,
     to_role: member.role, to_member: member.member_id, to_gen: member.gen, to_address: member.address, body: "Stop editing." });
   saveImmutablePacketSnapshot(team.runtimeDir, { packet_id: packetId, kind: "handoff", raw_packet: stop });
   const gate = beginLockedMailDelivery({ ...team, workspaceRoot: team.wsRoot, caller: team.caller.address,
@@ -2238,7 +2257,7 @@ test("session ledger warnings accompany committed round, member and roster chang
   assert.equal(Object.hasOwn(await reconcileRoster(team), "session_log_error"), false);
 });
 
-test("session ledger warnings stay out of stored secretary and handoff records", async t => {
+test("session ledger warnings stay out of stored router and handoff records", async t => {
   const env = makeFakeEnv();
   t.after(() => fs.rmSync(env.root, { recursive: true, force: true }));
   const homeDir = path.join(env.root, "home");
@@ -2246,12 +2265,12 @@ test("session ledger warnings stay out of stored secretary and handoff records",
   const caller = { address: "term_sec_1", surface: "terminal", agent: "claude", sessionRef: "pty:pty_sec:inc_sec" };
   const peer = { address: "term_sec_2", surface: "terminal", agent: "claude", sessionRef: "pty:pty_sec2:inc_sec2" };
   const team = { ...env, homeDir, caller };
-  const bound = secretaryBind(team);
+  const bound = routerBind(team);
   assertSessionLogWarning(bound);
-  const transfer = secretaryTransfer({ ...team, toSession: peer, handoffId: "sec_transfer", approvalRef: "authorized" });
+  const transfer = routerTransfer({ ...team, toSession: peer, handoffId: "sec_transfer", approvalRef: "authorized" });
   assertSessionLogWarning(transfer);
   env.state.terminals = env.state.terminals.filter(term => term.handle !== peer.address);
-  const taken = await secretaryTakeover({ ...team, approvalRef: "authorized" });
+  const taken = await routerTakeover({ ...team, approvalRef: "authorized" });
   assertSessionLogWarning(taken);
   const kcf = approveSchedule({ runtimeDir: env.runtimeDir, caller, homeDir });
   assertSessionLogWarning(kcf);
@@ -2382,15 +2401,15 @@ test("background orphaned-but-connected terminals stay deliverable in roster, re
   assert.deepEqual(rec.marked_unverified, []);
   assert.equal(readRoster(team.runtimeDir).members[member.member_id].status, "active");
 
-  // Background secretary terminal with connected:true + orphaned:true still blocks hostile takeover
+  // Background router terminal with connected:true + orphaned:true still blocks hostile takeover
   const secTerm = team.state.terminals.find(entry => entry.handle === team.caller.address);
   secTerm.connected = true;
   secTerm.writable = true;
   secTerm.orphaned = true;
   const challenger = { address: "term_sec_2", terminalHandle: "term_sec_2", surface: "terminal", agent: "claude", sessionRef: "pty:p2:i2" };
   await assert.rejects(
-    () => secretaryTakeover({ ...team, caller: challenger, approvalRef: "user_ok" }),
-    { code: "ERR_OLD_SECRETARY_STILL_LIVE" }
+    () => routerTakeover({ ...team, caller: challenger, approvalRef: "user_ok" }),
+    { code: "ERR_OLD_ROUTER_STILL_LIVE" }
   );
 
   // Handoff completion accepts a connected background successor tab, still rejects disconnected/unwritable ones

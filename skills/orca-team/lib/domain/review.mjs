@@ -459,11 +459,11 @@ export async function bindTranslator({
   // binding the host's FRESH `live_session_ref` (including `|sess:<id>`!) rather than stale spawn-time roster ref!
   const rosterSnapshot = await listRoster({ runtimeDir, orcaClient, workspace });
   const currentByAddr = new Map();
-  if (rosterSnapshot.secretary?.address && (!rosterSnapshot.host_verified || rosterSnapshot.secretary.live_on_host)) {
-    currentByAddr.set(rosterSnapshot.secretary.address, {
-      address: rosterSnapshot.secretary.address,
-      sessionRef: rosterSnapshot.secretary.live_session_ref || rosterSnapshot.secretary.session_ref || null,
-      memberId: rosterSnapshot.secretary.member_id || null
+  if (rosterSnapshot.router?.address && (!rosterSnapshot.host_verified || rosterSnapshot.router.live_on_host)) {
+    currentByAddr.set(rosterSnapshot.router.address, {
+      address: rosterSnapshot.router.address,
+      sessionRef: rosterSnapshot.router.live_session_ref || rosterSnapshot.router.session_ref || null,
+      memberId: rosterSnapshot.router.member_id || null
     });
   }
   for (const s of rosterSnapshot.seats || []) {
@@ -545,7 +545,7 @@ export function resolveTranslatorRelay({
   if (active.length === 0) {
     throw new OrcaTeamError(
       "ERR_TRANSLATOR_UNBOUND",
-      `No active translator binding found for "${translatorAddress}"${roundId ? ` round "${roundId}"` : ""}; notify secretary instead of broadcasting.`,
+      `No active translator binding found for "${translatorAddress}"${roundId ? ` round "${roundId}"` : ""}; notify router instead of broadcasting.`,
       { translatorAddress, roundId }
     );
   }
@@ -580,7 +580,7 @@ export function resolveTranslatorRelay({
     }
     if (liveRosterSnapshot?.host_verified) {
       const liveTr =
-        (liveRosterSnapshot.secretary?.member_id === binding.translator_member_id ? liveRosterSnapshot.secretary : null) ||
+        (liveRosterSnapshot.router?.member_id === binding.translator_member_id ? liveRosterSnapshot.router : null) ||
         (liveRosterSnapshot.seats || []).find((s) => s.current_member?.member_id === binding.translator_member_id)?.current_member ||
         null;
       if (!liveTr || liveTr.live_on_host !== true || (binding.translator_session_ref && liveTr.live_session_ref && !sessionRefsMatch(binding.translator_session_ref, liveTr.live_session_ref))) {
@@ -592,7 +592,7 @@ export function resolveTranslatorRelay({
     }
   } else if (liveRosterSnapshot) {
     const liveTr =
-      (liveRosterSnapshot.secretary?.address === binding.translator_address ? liveRosterSnapshot.secretary : null) ||
+      (liveRosterSnapshot.router?.address === binding.translator_address ? liveRosterSnapshot.router : null) ||
       (liveRosterSnapshot.unmanaged || []).find((u) => u.address === binding.translator_address && u.deliverable) ||
       null;
     if (!liveTr || (binding.translator_session_ref && !sessionRefsMatch(binding.translator_session_ref, liveTr.session_ref))) {
@@ -621,7 +621,7 @@ export function resolveTranslatorRelay({
     }
     if (liveRosterSnapshot?.host_verified) {
       const liveSp =
-        (liveRosterSnapshot.secretary?.member_id === binding.speaker_member_id ? liveRosterSnapshot.secretary : null) ||
+        (liveRosterSnapshot.router?.member_id === binding.speaker_member_id ? liveRosterSnapshot.router : null) ||
         (liveRosterSnapshot.seats || []).find((s) => s.current_member?.member_id === binding.speaker_member_id)?.current_member ||
         null;
       if (!liveSp || liveSp.live_on_host !== true || (binding.speaker_session_ref && liveSp.live_session_ref && !sessionRefsMatch(binding.speaker_session_ref, liveSp.live_session_ref))) {

@@ -25,7 +25,7 @@ function addRound(roster, { packId, packSource, title, now }) {
   const id = "rnd_" + crypto.randomUUID();
   const round = { round_id: id, title: title || null, pack_id: packId, pack_source: packSource,
     started_at: now, updated_at: now, ended_at: null, session_log_path: null,
-    secretary_member_ids: roster.secretary ? [roster.secretary.member_id] : [] };
+    router_member_ids: roster.router ? [roster.router.member_id] : [] };
   roster.rounds ??= {};
   roster.rounds[id] = round;
   roster.active_round_id = id;
@@ -33,7 +33,7 @@ function addRound(roster, { packId, packSource, title, now }) {
 }
 
 /**
- * Cold-start helper (call while holding workspace lock): creates a secretary-optional
+ * Cold-start helper (call while holding workspace lock): creates a router-optional
  * roster when none exists yet, recording the verified caller without granting
  * destructive privileges.
  */
@@ -64,7 +64,7 @@ export function buildColdStartRoster({ workspace, caller, pack = null, packId = 
       source: pack?.source || "global",
       sha256: pack?.orchestration_sha256 || null
     },
-    secretary: null,
+    router: null,
     initialized_by: {
       address: deliverable,
       terminal_handle: surface === "terminal" ? deliverable : null,
@@ -93,9 +93,9 @@ export function ensureActiveRoundInRoster(roster, { packId = null, packSource = 
     for (const member of Object.values(roster.members || {})) member.round_id ??= round.round_id;
     for (const label of Object.values(roster.unmanaged_labels || {})) label.round_id ??= round.round_id;
   }
-  round.secretary_member_ids ??= roster.secretary ? [roster.secretary.member_id] : [];
-  if (roster.secretary && !round.secretary_member_ids.includes(roster.secretary.member_id)) {
-    round.secretary_member_ids.push(roster.secretary.member_id);
+  round.router_member_ids ??= roster.router ? [roster.router.member_id] : [];
+  if (roster.router && !round.router_member_ids.includes(roster.router.member_id)) {
+    round.router_member_ids.push(roster.router.member_id);
   }
   ensureLogPath(roster, round, homeDir, sessionDir);
   return round;
@@ -107,9 +107,9 @@ export function syncRosterSessionLog({ roster, roundId = null, homeDir = null, s
 }
 
 export function memberRoundIds(roster, member) {
-  if (member?.role !== "secretary") return [member?.round_id || roster.active_round_id];
+  if (member?.role !== "router") return [member?.round_id || roster.active_round_id];
   return Object.values(roster.rounds || {}).filter(round =>
-    round.secretary_member_ids?.includes(member.member_id) || round.round_id === member.round_id).map(round => round.round_id);
+    round.router_member_ids?.includes(member.member_id) || round.round_id === member.round_id).map(round => round.round_id);
 }
 
 export function withSessionLogWarning(result, ...saves) {

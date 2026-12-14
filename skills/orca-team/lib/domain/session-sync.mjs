@@ -11,7 +11,7 @@ import { memberRoundIds, saveRosterWithSessionLogs, withSessionLogWarning } from
 import { resolveMemberWorkspace } from "./worktrees.mjs";
 
 /**
- * Secretary-only in-lock helper: corroborates a live host terminal instance against a managed
+ * Router-only in-lock helper: corroborates a live host terminal instance against a managed
  * member's locked PTY/pane identity, pins the member's FIRST observed `orcaSessionId` (when null),
  * and hard-rejects if an already-pinned `orcaSessionId` was replaced on the same PTY (e.g. `/clear`).
  * Mutates the roster in memory. The caller commits under the same lock.
@@ -96,7 +96,7 @@ export function verifyAndPinMemberLiveInstance({ member, liveInst, workspace = n
 }
 
 /**
- * Secretary-only command helper: explicitly pins a newly-reported host `orcaSessionId`
+ * Router-only command helper: explicitly pins a newly-reported host `orcaSessionId`
  * for a managed member (e.g. `active` or `pending_verification` or `pending_handoff`).
  */
 export async function syncMemberSessionFromHost({
@@ -129,10 +129,10 @@ export async function syncMemberSessionFromHost({
     const mem = roster.members?.[memberId];
     if (!mem) throw new OrcaTeamError("ERR_MEMBER_NOT_FOUND", `Member "${memberId}" not found.`);
     const res = verifyAndPinMemberLiveInstance({ member: mem, liveInst, workspace: memWs });
-    // The current tenure has its own identity record. A secretary bound
+    // The current tenure has its own identity record. A router bound
     // before its first session report must be able to sync that record too.
-    const tenurePinned = Boolean(roster.secretary && roster.secretary.member_id === memberId) &&
-      verifyAndPinMemberLiveInstance({ member: roster.secretary, liveInst, workspace }).pinned;
+    const tenurePinned = Boolean(roster.router && roster.router.member_id === memberId) &&
+      verifyAndPinMemberLiveInstance({ member: roster.router, liveInst, workspace }).pinned;
     const reviewUpdates = [];
     const reviewsDir = path.join(runtimeDir, "reviews");
     if (mem.session_ref?.includes("|sess:") && fs.existsSync(reviewsDir)) {

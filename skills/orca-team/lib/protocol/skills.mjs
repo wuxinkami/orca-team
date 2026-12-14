@@ -5,7 +5,7 @@ import { OrcaTeamError } from "../core/errors.mjs";
 import { safeRealpath } from "../core/paths.mjs";
 import { resolveActiveSkills } from "./packet.mjs";
 
-export const SECRETARY_ALLOWED_SKILLS = Object.freeze(new Set(["orca-team", "orca-team-setup"]));
+export const ROUTER_ALLOWED_SKILLS = Object.freeze(new Set(["orca-team", "orca-team-setup"]));
 
 const SAFE_SKILL_NAME_RE = /^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/;
 
@@ -92,7 +92,7 @@ function locateSkillForRecipient(skillName, searchDirs) {
 
 /**
  * Resolves effective skills for a specific recipient and action purely from metadata
- * (never reading SKILL.md bodies into the caller/secretary context).
+ * (never reading SKILL.md bodies into the caller/router context).
  */
 export function resolveRecipientSkills({
   agent = null,
@@ -111,17 +111,17 @@ export function resolveRecipientSkills({
   const requiredSet = new Set(required);
   const actionSkillSet = new Set([...recommended, ...required]);
 
-  if (recipientRole === "secretary") {
+  if (recipientRole === "router") {
     const requested = resolveActiveSkills({
-      defaultSkills: (roleDefaults || []).filter((s) => SECRETARY_ALLOWED_SKILLS.has(s)),
+      defaultSkills: (roleDefaults || []).filter((s) => ROUTER_ALLOWED_SKILLS.has(s)),
       mode,
       skills: extraSkills
     });
-    const forbidden = requested.filter((s) => !SECRETARY_ALLOWED_SKILLS.has(s));
+    const forbidden = requested.filter((s) => !ROUTER_ALLOWED_SKILLS.has(s));
     if (forbidden.length > 0) {
       throw new OrcaTeamError(
-        "ERR_SECRETARY_SKILL_FORBIDDEN",
-        `Secretary may only load explicit Orca team skills (${Array.from(SECRETARY_ALLOWED_SKILLS).join(", ")}); refused: ${forbidden.join(", ")}.`,
+        "ERR_ROUTER_SKILL_FORBIDDEN",
+        `Router may only load explicit Orca team skills (${Array.from(ROUTER_ALLOWED_SKILLS).join(", ")}); refused: ${forbidden.join(", ")}.`,
         { forbidden }
       );
     }

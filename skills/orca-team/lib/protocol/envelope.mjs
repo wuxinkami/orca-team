@@ -91,13 +91,22 @@ export function composeMailEnvelope({
   if (roleDoc) docParts.push(`岗位：${roleDoc}`);
   if (docParts.length) lines.push(`- 规则文档（首次办事必读）：${docParts.join("；")}`);
 
+  if (recipientRole === "router") {
+    lines.push("- 只管窗口和原样转发，不代批。PM 请你代问业务、Git 或发布授权时退回 PM，只有用户明确指定本窗口才逐字转达，不重复提问。");
+  } else if (recipientRole && recipientRole === (pack?.manifest?.pm_role ?? "pm")) {
+    lines.push("- 业务、Git 和发布授权由主 PM 直接问用户，沿用已有决定，只问未决部分。仅用户指定时通过 router 转达。同一问题只在一个窗口问一次。");
+    if (kind === "handoff" || kind === "handoff_verify") {
+      lines.push("- 交接时核对用户决定、授权范围和待答问题所在窗口，不重新征询。");
+    }
+  }
+
   const skillText = formatSkillsLine(skillEntries);
   const skillSuffix = skillEntries?.length ? "（请由收件方自行加载并遵守，发件方不代读）" : "";
   lines.push(`- 本单激活技能：${skillText}${skillSuffix}`);
 
   if (shouldShowWorkerPolicy({ freshWorkerPerTask, recipientRole, pack })) {
     lines.push(
-      "- 执行者复用策略：不复用模式（fresh_worker_per_task=true）— 前后端等执行成员单次任务完工后即关闭/退役，下个任务须新开成员保持上下文干净，禁止向已完工执行成员派发新任务。"
+      "- 执行者复用策略：不复用模式（fresh_worker_per_task=true）— 访谈、调研、原型、前后端、测试、审查等成员单次任务完工后即关闭/退役，下个任务须新开成员保持上下文干净，禁止向已完工成员派发新任务。"
     );
   }
 
@@ -108,7 +117,7 @@ export function composeMailEnvelope({
       );
     } else if (taskWorktree.worktree_mode === "new") {
       lines.push(
-        `- 任务工作树策略：隔离模式（new，默认基线：${taskWorktree.base_branch || "未指定"}；主控工作区仅保留秘书与 PM，开启 grill/开发/测试/审查/合入/翻译等任何非秘书/非 PM 成员时均自动创建或进入子 Worktree；单个 PM 可按切片用 --new-worktree 并行开多棵子 Worktree，用 --target-worktree 定向派人）`
+        `- 任务工作树策略：隔离模式（new，默认基线：${taskWorktree.base_branch || "未指定"}；主控工作区仅保留 router 与 PM，开启 grill/原型/调研/开发/测试/审查/合入/翻译等任何非 router/非 PM 成员时均自动创建或进入子 Worktree；单个 PM 可按切片用 --new-worktree 并行开多棵子 Worktree，用 --target-worktree 定向派人）`
       );
     }
   }
@@ -137,15 +146,15 @@ export function composeMailEnvelope({
 
 export function resolveSenderActor(roster, caller) {
   if (!caller) return null;
-  // Strictly use callerMatchesRecord (same session-identity predicate as assertOnDutySecretary)
-  // so a terminal that swapped sessions via /clear NEVER gets mislabeled as the old secretary or old PM!
-  if (roster?.secretary && callerMatchesRecord(caller, roster.secretary, { allowUnpinnedSession: true })) {
-    const sec = roster.secretary;
+  // Strictly use callerMatchesRecord (same session-identity predicate as assertOnDutyRouter)
+  // so a terminal that swapped sessions via /clear NEVER gets mislabeled as the old router or old PM!
+  if (roster?.router && callerMatchesRecord(caller, roster.router, { allowUnpinnedSession: true })) {
+    const router = roster.router;
     return {
-      role: "secretary",
-      display_name: "当值秘书",
-      member_id: sec.member_id,
-      address: sec.address
+      role: "router",
+      display_name: "router",
+      member_id: router.member_id,
+      address: router.address
     };
   }
   for (const member of Object.values(roster?.members || {})) {

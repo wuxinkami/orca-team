@@ -22,7 +22,7 @@ function mailPack(ctx, homeDir, explicitPackId, roster, selector) {
     return loadEffectiveConfig({ homeDir, workspaceRoot: ctx.workspace.workspaceRoot, allowUninitialized: true }).pack;
   } catch (error) {
     // A sealed address or an exact roster ID needs no role alias. The send still verifies liveness.
-    const members = [roster.secretary, ...roster.seats.map(seat => seat.current_member), ...roster.unmanaged];
+    const members = [roster.router, ...roster.seats.map(seat => seat.current_member), ...roster.unmanaged];
     const exact = selector == null || members.some(member => member && (selector === member.member_id ||
       selector === member.seat_id || mailAddressMatchesRecord(selector, member)));
     if (exact) return null;
@@ -47,10 +47,10 @@ export async function mailCommand({ sub, flags, multi = {}, homeDir, context }) 
     const recipient = resolveMailTarget(liveRoster, flags.to, pack);
     const storedRoster = readRoster(ctx.runtimeDir);
     const senderActor = resolveSenderActor(storedRoster, ctx.caller);
-    const recipientIsSecretary = Boolean(
-      storedRoster?.secretary && mailAddressMatchesRecord(recipient.address, storedRoster.secretary)
+    const recipientIsRouter = Boolean(
+      storedRoster?.router && mailAddressMatchesRecord(recipient.address, storedRoster.router)
     );
-    const verifiedRecipientRole = recipientIsSecretary ? "secretary" : (recipient.role || null);
+    const verifiedRecipientRole = recipientIsRouter ? "router" : (recipient.role || null);
     const extraSkills = multi.skill || [];
     const skillResolution = extraSkills.length > 0
       ? resolveRecipientSkills({
@@ -89,7 +89,7 @@ export async function mailCommand({ sub, flags, multi = {}, homeDir, context }) 
       sender: senderActor,
       recipient: {
         role: verifiedRecipientRole || "unmanaged",
-        display_name: recipientIsSecretary ? "当值秘书" : (recipient.display_name || recipient.role || "未受管会话"),
+        display_name: recipientIsRouter ? "router" : (recipient.display_name || recipient.role || "未受管会话"),
         member_id: recipient.member_id || null,
         gen: recipient.gen ?? null,
         address: recipient.address

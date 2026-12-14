@@ -16,18 +16,18 @@ import { loadPackForPreview, normalizePackRole } from "../packs/registry.mjs";
 import { parsePacket } from "../protocol/packet.mjs";
 import { readImmutablePacketSnapshot } from "../protocol/snapshots.mjs";
 import { requiredSkillsForVerification, verifySkillEvidenceReceipt } from "../protocol/skills.mjs";
-import { getRosterPath } from "../runtime/roster-store.mjs";
-import { assertFreshWorkerPolicyAllowed } from "./policy.mjs";
+import { getRosterPath, readRoster } from "../runtime/roster-store.mjs";
+import { assertFreshWorkerPolicyAllowed, assertRouterRecipient } from "./policy.mjs";
 
 /**
- * Derives a stable, mailbox-spelling-independent deduplication key for a caller's member generation or secretary tenure.
+ * Derives a stable, mailbox-spelling-independent deduplication key for a caller's member generation or router tenure.
  * Prevents the same terminal from bypassing idempotency/unknown-retry gates when switching between `term_...` and `orca_session_id:...`.
  */
 export function deriveDeliveryCallerKey({ roster = null, callerInfo = null, fallbackCaller = null } = {}) {
   const effectiveCaller = callerInfo || (fallbackCaller ? { address: fallbackCaller } : null);
   if (roster && effectiveCaller) {
-    if (roster.secretary && callerMatchesRecord(effectiveCaller, roster.secretary, { allowUnpinnedSession: true })) {
-      return `tenure:${roster.secretary.tenure_id}`;
+    if (roster.router && callerMatchesRecord(effectiveCaller, roster.router, { allowUnpinnedSession: true })) {
+      return `tenure:${roster.router.tenure_id}`;
     }
     const mem = Object.values(roster.members || {}).find(
       (m) => m.status !== "retired" && callerMatchesRecord(effectiveCaller, m, { allowUnpinnedSession: true })
@@ -42,9 +42,9 @@ export function deriveDeliveryCallerKey({ roster = null, callerInfo = null, fall
   return `addr:${effectiveCaller?.address || fallbackCaller || "unknown"}`;
 }
 
-function isVerifiedOnDutySecretary(roster, caller) {
-  if (!roster?.secretary || !caller) return false;
-  return callerMatchesRecord(caller, roster.secretary, { allowUnpinnedSession: true });
+function isVerifiedOnDutyRouter(roster, caller) {
+  if (!roster?.router || !caller) return false;
+  return callerMatchesRecord(caller, roster.router, { allowUnpinnedSession: true });
 }
 
 export function verifyPacketBeforeSend({
@@ -99,11 +99,14 @@ export function verifyPacketBeforeSend({
     throw new OrcaTeamError("ERR_MISSING_RECIPIENT", `Packet "${h.packet_id}" has no recipient address.`);
   }
 
+  if (roster?.router && mailAddressMatchesRecord(targetAddr, roster.router)) {
+    assertRouterRecipient(h.kind, "router");
+  }
   let handoffControlId = null;
   let resolvedTargetMember = null;
 
   // Special strictly-scoped control-mail allowance:
-  // ONLY the on-duty secretary may send a `kind: handoff` control packet to the frozen
+  // ONLY the on-duty router may send a `kind: handoff` control packet to the frozen
   // `pending_handoff` old generation matching the active `handoff_id` while stage === "freezing".
   const resolveTargetMember = () => {
     if (!roster) return null;
@@ -121,10 +124,10 @@ export function verifyPacketBeforeSend({
   const targetMember = resolveTargetMember();
 
   if (h.kind === "handoff") {
-    if (!isVerifiedOnDutySecretary(roster, caller)) {
+    if (!isVerifiedOnDutyRouter(roster, caller)) {
       throw new OrcaTeamError(
         "ERR_UNAUTHORIZED",
-        "Only the on-duty secretary may send a handoff stop/snapshot control packet."
+        "Only the on-duty router may send a handoff stop/snapshot control packet."
       );
     }
     if (!h.handoff_id) {
@@ -225,7 +228,7 @@ export function beginLockedMailDelivery({
   const lock = acquireWorkspaceLock(runtimeDir, lockOptions);
   try {
     assertRuntimeConsistent(runtimeDir);
-    const roster = readJsonIfExists(path.join(runtimeDir, "roster.json"), null);
+    const roster = readRoster(runtimeDir);
 
     let verified = null;
     if (verifySend) {
@@ -405,7 +408,7 @@ export function finishLockedMailDelivery({
 } = {}) {
   const lock = acquireWorkspaceLock(runtimeDir, lockOptions);
   try {
-    const roster = readJsonIfExists(path.join(runtimeDir, "roster.json"), null);
+    const roster = readRoster(runtimeDir);
     const effectiveKey = callerKey || deriveDeliveryCallerKey({ roster, callerInfo, fallbackCaller: caller });
     const data = readPacketDelivery(runtimeDir, packetId);
     const key = `${stage}:${effectiveKey}`;
@@ -510,8 +513,8 @@ export async function fetchInboundMessageById({ orcaClient, callerAddress, calle
 
 function liveRecipients(view) {
   const entries = [];
-  if (view.secretary && view.secretary.live_on_host !== false) {
-    entries.push({ ...view.secretary, role: "secretary" });
+  if (view.router && view.router.live_on_host !== false) {
+    entries.push({ ...view.router, role: "router" });
   }
   for (const seat of view.seats || []) {
     const member = seat.current_member;

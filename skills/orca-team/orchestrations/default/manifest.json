@@ -34,10 +34,10 @@
     }
   },
   "roles": {
-    "secretary": {
-      "file": "secretary.md",
-      "title": "当值秘书",
-      "summary": "当值秘书：只负责开/关/换代成员窗口与原样转发任务，不读业务源码",
+    "router": {
+      "file": "router.md",
+      "title": "router",
+      "summary": "只管窗口和原样转发，不派工、不代问授权、不审批",
       "headed_only": true,
       "multi_candidate_lead_mode": false,
       "user_facing": true

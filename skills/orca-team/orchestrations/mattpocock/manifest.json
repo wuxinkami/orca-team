@@ -19,6 +19,7 @@
   "pm_role": "pm",
   "design_lead_role": "grill",
   "worker_roles": [
+    "grill",
     "frontend",
     "backend",
     "designer",
@@ -58,10 +59,10 @@
     }
   },
   "roles": {
-    "secretary": {
-      "file": "secretary.md",
-      "title": "当值秘书",
-      "summary": "当值秘书：只负责开/关/换代成员窗口与原样转发任务，不读业务源码",
+    "router": {
+      "file": "router.md",
+      "title": "router",
+      "summary": "只管窗口和原样转发，不派工、不代问授权、不审批",
       "headed_only": true,
       "multi_candidate_lead_mode": false,
       "user_facing": true
@@ -69,7 +70,7 @@
     "grill": {
       "file": "grill.md",
       "title": "需求访谈",
-      "summary": "需求访谈：澄清需求与设计取舍，整理术语、决策记录、规格和工单",
+      "summary": "需求访谈：澄清需求与设计取舍，整理术语、决策记录、规格和工单；每项访谈任务使用全新干净上下文（使用决策地图时，建图、每张决策票与最终规格/拆单各开独立访谈会话，完工即关闭）",
       "primary_deputy_mode": true,
       "headed_only": true,
       "multi_candidate_lead_mode": true,

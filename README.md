@@ -1,11 +1,11 @@
 # orca-team
 
-在 Orca 工作区里组织一个可见、可自定义调度策略的多 Agent 团队。技能自带的策略仅作为出厂预装模板，配置或新建完整编排策略落盘到 `.agents/orca-team/orchestrations/<策略>/` 后即可运行；支持无秘书冷启动与后补秘书，成员仅在被开窗时待命，写者在改文件前先核对可改路径。
+在 Orca 工作区组织可见的多 Agent 团队。将模板或自定义策略保存到 `.agents/orca-team/orchestrations/<策略>/` 后即可开工。可选的 `router` 只管窗口和原样转发。主 PM 直接向用户确认未决事项，同一问题只问一次。
 
 本仓库提供两个配套技能：
 
 - **`orca-team-setup`**：首次配置、创作与调整策略用。在会话里调用它，即可在无倒计时临时本地网页配置台（或对话表格）中初始化出厂模板、新建自定义蜂群策略、编辑 `orchestration.md` 与各岗位 `roles/*.md`，并为各岗位配置本机 Agent、模型、思考等级、载体（聊天或终端）和默认技能，经 Agent 核查补全与用户审核后落盘到全局或项目的 `.agents/orca-team/orchestrations/<策略>/`。
-- **`orca-team`**：日常协作用。作为薄入口按当前生效策略目录（项目同名优先、其次全局）驱动协作；支持无秘书直接开工与后补秘书，每轮的唯一会话分工表（Session Schedule）与成员记录自动保存到 `~/.agents/orca-team/session/`。
+- **`orca-team`**：日常协作用。作为薄入口按当前生效策略目录（项目同名优先、其次全局）驱动协作；支持无 router 直接开工与后补 router，每轮的唯一会话分工表（Session Schedule）与成员记录自动保存到 `~/.agents/orca-team/session/`。
 
 ## 安装
 

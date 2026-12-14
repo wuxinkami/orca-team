@@ -407,13 +407,13 @@ test("configured chat and CLI launches override host preferences; omitted and au
   assert.ok(form.roles.every(role => role.default_active === false));
   assert.match(form.markdown_form, /跟随 Orca/);
 
-  run(["secretary", "bind"]);
+  run(["router", "bind"]);
   run(["roster", "kickoff-confirm", "--phase=all", "--worktree-choice=local"]);
-  const chat = run(["secretary", "open", "--role=backend"]).opened[0];
+  const chat = run(["router", "open", "--role=backend"]).opened[0];
   const cli = run(["member", "spawn", "--role=frontend"]);
   const inherited = run(["member", "spawn", "--role=reviewer", "--candidate=codex"]);
   run(["roster", "kickoff-confirm", "--schedule-json", JSON.stringify({ frontend: { candidate: "codex", agent: "codex", surface: "auto" } })]);
-  const reset = run(["secretary", "open", "--role=frontend", "--surface=auto"]).opened[0];
+  const reset = run(["router", "open", "--role=frontend", "--surface=auto"]).opened[0];
   const launched = [chat, cli, inherited, reset];
   assert.deepEqual(launched.map(item => item.member.surface), ["chat", "terminal", "chat", "chat"]);
   for (const item of [chat, inherited, reset]) {
@@ -444,7 +444,7 @@ test("a round records its members and surfaces in the temporary home without cha
     "--model=gpt-6.2-astra", "--effort=high", "--surface=chat", "--apply"]);
   const file = path.join(wsDir, ".agents", "orca-team", "orchestrations", "mattpocock", "routing.json");
   const routing = fs.readFileSync(file, "utf8");
-  run(["secretary", "bind", "--title=准备轮"]);
+  run(["router", "bind", "--title=准备轮"]);
   run(["roster", "kickoff-confirm", "--phase=all", "--worktree-choice=local"]);
   const before = run(["member", "spawn", "--role=backend", "--name=准备员"]);
   const next = run(["round", "start", "--pack=mattpocock", "--title=访谈轮"]);
@@ -460,7 +460,7 @@ test("a round records its members and surfaces in the temporary home without cha
   assert.match(initial, /\| 身份 \| 模式 \| 显示名 \| Agent \| 模型 \| 思考等级 \| 载体 \| 会话 ID \| 地址 \| 状态 \|/);
 
   run(["roster", "kickoff-confirm", "--pack=mattpocock", "--phase=design", "--worktree-choice=local"]);
-  const opened = run(["secretary", "open", "--role=grill"]);
+  const opened = run(["router", "open", "--role=grill"]);
   const member = opened.opened[0].member;
   assert.equal(opened.round_id, roundId);
   assert.equal(opened.session_log_path, log);
@@ -494,16 +494,16 @@ test("a PM dispatches a writer, the successor verifies native handoff mail, and 
 
   // Bare ORCA_TERMINAL_HANDLE without ORCA_PANE_KEY MUST be rejected by CLI!
   assert.throws(() =>
-    execFileSync(process.execPath, [CLI_SCRIPT, "secretary", "bind", "--workspace", wsDir], {
+    execFileSync(process.execPath, [CLI_SCRIPT, "router", "bind", "--workspace", wsDir], {
       env: { ...childEnv, HOME: homeDir, ORCA_CLI_COMMAND: binPath, ORCA_TERMINAL_HANDLE: "term_sec_1" },
       stdio: "pipe"
     })
   );
 
-  // 2. Secretary self-binds with cross-verified ORCA_PANE_KEY and confirms kickoff table
-  const bindRes = runCli(["secretary", "bind", "--workspace", wsDir], secEnv);
+  // 2. Router self-binds with cross-verified ORCA_PANE_KEY and confirms kickoff table
+  const bindRes = runCli(["router", "bind", "--workspace", wsDir], secEnv);
   runCli(["roster", "kickoff-confirm", "--workspace", wsDir, "--phase=all", "--worktree-choice=local"], secEnv);
-  assert.equal(bindRes.result.secretary.address, "term_sec_1");
+  assert.equal(bindRes.result.router.address, "term_sec_1");
 
   // 3. Spawn seat A (codex) & seat B (antigravity) under same role `backend`
   const spawnA = runCli(["member", "spawn", "--workspace", wsDir, "--role", "backend", "--candidate", "codex", "--task", "task_demo", "--name", "后端-A"], secEnv);
@@ -613,7 +613,7 @@ test("a PM dispatches a writer, the successor verifies native handoff mail, and 
     })
   );
 
-  // Secretary builds and sends the documented `kind: handoff` control packet to pending_handoff A -> SUCCEEDS!
+  // Router builds and sends the documented `kind: handoff` control packet to pending_handoff A -> SUCCEEDS!
   const hoCtrlPkt = path.join(root, "handoff-ctrl.txt");
   runCli([
     "packet", "build", "--workspace", wsDir,
@@ -640,7 +640,7 @@ test("a PM dispatches a writer, the successor verifies native handoff mail, and 
   const aReply = runCli(["mail", "reply", "--workspace", wsDir, "--msg-id", hoCtrlMsgId, "--packet-file", snapPkt], envA);
   const aMsgId = aReply.result.messageId;
 
-  // Secretary saves verified snapshot, closes A (and verifies idempotent retry!), spawns gen=2
+  // Router saves verified snapshot, closes A (and verifies idempotent retry!), spawns gen=2
   runCli(["handoff", "save-snapshot", "--workspace", wsDir, "--handoff-id", hoId, "--source-msg-id", aMsgId], secEnv);
   runCli(["handoff", "close-old", "--workspace", wsDir, "--handoff-id", hoId, "--stop-msg-id", aMsgId], secEnv);
   const closeRetry = runCli(["handoff", "close-old", "--workspace", wsDir, "--handoff-id", hoId, "--stop-msg-id", aMsgId], secEnv);
@@ -705,7 +705,7 @@ test("a PM dispatches a writer, the successor verifies native handoff mail, and 
   );
   const g2VerifyMsgId = nativeMail(binPath, envGen2, ["reply", "--id", verifyMail.id, "--body-file", vBodyFile]).messageId;
 
-  // Secretary runs `handoff complete` WITHOUT manual reconcile -> inspects live gen=2 host instance,
+  // Router runs `handoff complete` WITHOUT manual reconcile -> inspects live gen=2 host instance,
   // Confirm the successor session and the original task identity.
   const doneHo = runCli([
     "handoff", "complete", "--workspace", wsDir,
@@ -840,12 +840,12 @@ test("a PM dispatches a writer, the successor verifies native handoff mail, and 
   assert.equal(sendCalls.length, 4);
 });
 
-test("one secretary command opens two standby PMs and reports the count when only one window opens", t => {
+test("one router command opens two standby PMs and reports the count when only one window opens", t => {
   const fixture = createFixture(t);
   const { wsDir, secEnv, logPath, statePath } = fixture;
-  runCli(["secretary", "bind", "--workspace", wsDir], secEnv);
+  runCli(["router", "bind", "--workspace", wsDir], secEnv);
   runCli(["roster", "kickoff-confirm", "--workspace", wsDir, "--phase=all", "--worktree-choice=local"], secEnv);
-  const request = ["secretary", "open", "--workspace", wsDir, "--role", "pm", "--count", "2", "--candidate", "codex"];
+  const request = ["router", "open", "--workspace", wsDir, "--role", "pm", "--count", "2", "--candidate", "codex"];
   assert.equal(cliOutput([...request, "--task", "launch_both"], secEnv).trimEnd(), "2个PM开启成功");
   const seats = runCli(["status", "--workspace", wsDir], secEnv).result.seats;
   const launches = hostCalls(logPath).filter(args => args[0] === "agent" && args[1] === "launch");
@@ -872,14 +872,14 @@ test("one secretary command opens two standby PMs and reports the count when onl
   assert.ok(live.some(term => term.handle === partial.opened[0].member.address));
 });
 
-test("secretary open launches a standby grill and forwards the user's original text in a separate native message", t => {
+test("router open launches a standby grill and forwards the user's original text in a separate native message", t => {
   const { wsDir, secEnv, binPath, logPath } = createFixture(t);
   runCli(["setup", "init", "--scope", "workspace", "--workspace", wsDir, "--pack", "mattpocock", "--apply"], secEnv);
   runCli(["setup", "pack", "use", "mattpocock", "--workspace", wsDir], secEnv);
-  runCli(["secretary", "bind", "--workspace", wsDir], secEnv);
+  runCli(["router", "bind", "--workspace", wsDir], secEnv);
   runCli(["roster", "kickoff-confirm", "--workspace", wsDir, "--phase=design", "--worktree-choice=local"], secEnv);
   const original = "  先确认原型的范围。\r\n\n第二行保留 \"A:B\" 和结尾空格。  \n";
-  const result = runCli(["secretary", "open", "--workspace", wsDir, "--role", "grill", "--candidate", "codex",
+  const result = runCli(["router", "open", "--workspace", wsDir, "--role", "grill", "--candidate", "codex",
     "--forward-text", original, "--json"], secEnv).result;
   assert.equal(result.summary, "已开启并已投递");
   assert.equal(result.opened_count, 1);
@@ -903,7 +903,7 @@ test("secretary open launches a standby grill and forwards the user's original t
 test("roster finds the same merger seat by both names after a pack switch without rebinding", t => {
   const { wsDir, secEnv } = createFixture(t);
   const run = args => runCli([...args, "--workspace", wsDir, "--json"], secEnv).result;
-  run(["secretary", "bind"]);
+  run(["router", "bind"]);
   run(["roster", "kickoff-confirm", "--phase=all", "--worktree-choice=local"]);
   const seat = run(["member", "spawn", "--role", "merge"]).seat;
   run(["setup", "init", "--scope=workspace", "--pack=mattpocock", "--apply"]);
@@ -932,7 +932,7 @@ test("ordinary and sealed mail resolve a third pack's alias, and exact addresses
     { encoding: "utf8", stdio: "pipe", env: { ...childEnv, ...secEnv } })).result;
   const send = (target, ...options) => run(["mail", "quick-send", "--to", target, "--subject=Review", "--body=Read the brief", ...options]);
   run(["setup", "init", "--scope=workspace", "--pack=editing", "--apply"]);
-  run(["secretary", "bind", "--pack=editing"]);
+  run(["router", "bind", "--pack=editing"]);
   run(["roster", "kickoff-confirm", "--pack=editing", "--phase=all", "--worktree-choice=local"]);
   const { member } = run(["member", "spawn", "--role=backend"]);
   assert.equal(send("scribe").to, member.address);
@@ -965,10 +965,10 @@ test("mattpocock CLI moves from lead-grill design work to single-PM implementati
   run(["setup", "init", "--scope", "workspace", "--pack", "mattpocock", "--apply"]);
   assert.equal(run(["setup", "pack", "use", "mattpocock"]).active_pack, "mattpocock");
   run(["setup", "set-role", "--scope", "workspace", "--pack", "mattpocock", "--role", "grill", "--candidate", "second", "--agent", "claude", "--apply"]);
-  const { workspace_key: key } = run(["secretary", "bind"]);
+  const { workspace_key: key } = run(["router", "bind"]);
   run(["roster", "kickoff-confirm", "--phase=design", "--worktree-choice=local"]);
   const task = "task_delivery";
-  const interviews = ["secretary", "open", "--role", "grill", "--task", task, "--candidate", "codex", "--candidate", "second"];
+  const interviews = ["router", "open", "--role", "grill", "--task", task, "--candidate", "codex", "--candidate", "second"];
   rejects(interviews, secEnv, "ERR_MISSING_LEAD");
   const { opened } = run([...interviews, "--lead", "second"]);
   assert.equal(opened.length, 2);
@@ -1004,7 +1004,7 @@ test("mattpocock CLI moves from lead-grill design work to single-PM implementati
   receiveAndComplete(designPacket, writer, lead, "docs/spec.md", "确认订单后发送通知。\n");
 
   // The searcher alias resolves to the research role.
-  const researcherOpen = run(["secretary", "open", "--role", "searcher", "--task", task]);
+  const researcherOpen = run(["router", "open", "--role", "searcher", "--task", task]);
   assert.equal(researcherOpen.opened.length, 1);
   assert.equal(researcherOpen.opened[0].seat.role, "research");
   const researcher = researcherOpen.opened[0].member;
@@ -1014,7 +1014,7 @@ test("mattpocock CLI moves from lead-grill design work to single-PM implementati
   ], leadEnv);
   receiveAndComplete(researchPacket, researcher, lead, "research/api-notes.md", "# API 调研结论\n");
 
-  const pmOpen = ["secretary", "open", "--role", "pm", "--task", task];
+  const pmOpen = ["router", "open", "--role", "pm", "--task", task];
   // Entering implementation phase in mattpocock must require explicit implementation confirmation!
   rejects(pmOpen, secEnv, "ERR_KICKOFF_PHASE_CONFIRMATION_REQUIRED");
   run(["roster", "kickoff-confirm", "--phase=implementation"]);
@@ -1023,7 +1023,7 @@ test("mattpocock CLI moves from lead-grill design work to single-PM implementati
   rejects(pmOpen, secEnv, "ERR_SINGLE_PM_ONLY");
   const launchesAfter = hostCalls(logPath).filter(args => args[0] === "agent" && args[1] === "launch").length;
   assert.equal(launchesAfter, launchesBefore);
-  const developer = run(["secretary", "open", "--role", "backend", "--task", task]).opened[0].member;
+  const developer = run(["router", "open", "--role", "backend", "--task", task]).opened[0].member;
   const pmEnv = memberEnv(secEnv, pm);
   const delivery = run(["dispatch", "--packet-id", "pkt_implementation", "--task", task, "--to", developer.member_id,
     "--path", "src/notify.mjs", "--body", "实现通知功能。"], pmEnv);

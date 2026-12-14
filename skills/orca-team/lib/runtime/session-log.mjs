@@ -41,12 +41,12 @@ export function allocateSessionLogPath({ homeDir, sessionDir, workspaceRoot, wor
 export function roundParticipants(roster, roundId) {
   const round = roster.rounds?.[roundId];
   if (!round) return [];
-  const secretaries = new Set(round.secretary_member_ids || []);
-  if (roster.active_round_id === roundId && roster.secretary) secretaries.add(roster.secretary.member_id);
+  const routers = new Set(round.router_member_ids || []);
+  if (roster.active_round_id === roundId && roster.router) routers.add(roster.router.member_id);
   const members = Object.values(roster.members || {}).filter(member =>
-    member.round_id === roundId || secretaries.has(member.member_id));
-  if (secretaries.has(roster.secretary?.member_id) && !roster.members?.[roster.secretary.member_id]) {
-    members.unshift({ ...roster.secretary, role: "secretary", status: "active" });
+    member.round_id === roundId || routers.has(member.member_id));
+  if (routers.has(roster.router?.member_id) && !roster.members?.[roster.router.member_id]) {
+    members.unshift({ ...roster.router, role: "router", status: "active" });
   }
   const labels = { ...round.unmanaged_labels };
   for (const label of Object.values(roster.unmanaged_labels || {})) {
@@ -81,9 +81,9 @@ export function writeRoundSessionLog({ roster, roundId, sessionDir = null, homeD
     const reuseLabel = conf.fresh_worker_per_task
       ? "不复用（fresh_worker_per_task=true，执行成员完工后关闭/退役，下个任务新开）"
       : "默认复用（fresh_worker_per_task=false，如后端-01持续复用）";
-    const recordedLabel = conf.recorded_by === "secretary_record"
-      ? "秘书记录的确认"
-      : (conf.recorded_by === "workspace_session" ? "工作区会话记录的确认（无秘书冷启动）" : (conf.recorded_by || "已记录的确认"));
+    const recordedLabel = conf.recorded_by === "router_record"
+      ? "router 记录的确认"
+      : (conf.recorded_by === "workspace_session" ? "工作区会话记录的确认（无 router 冷启动）" : (conf.recorded_by || "已记录的确认"));
     lines.push(
       "",
       "## 本轮已确认会话分工表（Session Schedule）",
@@ -102,7 +102,7 @@ export function writeRoundSessionLog({ roster, roundId, sessionDir = null, homeD
       "| --- | --- | --- | --- | --- | --- | --- |"
     );
     for (const [roleName, roleSpec] of Object.entries(conf.approved_schedule.roles)) {
-      if (roleName === "secretary" || !roleSpec?.enabled) continue;
+      if (roleName === "router" || !roleSpec?.enabled) continue;
       const cands = Object.values(roleSpec.candidates || {}).filter((c) => c.enabled);
       if (cands.length === 0) continue;
       const skillsText = roleSpec.default_skills?.length ? roleSpec.default_skills.join(", ") : "无";
@@ -134,7 +134,7 @@ export function writeRoundSessionLog({ roster, roundId, sessionDir = null, homeD
     if (roleTags.length) role += " (" + roleTags.join(", ") + ")";
     const surface = member.surface || (member.address?.startsWith("orca_session_id:") ? "chat" : "terminal");
     const session = member.orca_session_id || (surface === "chat" ? member.address?.replace(/^orca_session_id:/, "") : null);
-    const mode = member.role === "secretary" ? round.pack_id : member.pack_id || seat?.pack_id || round.pack_id;
+    const mode = member.role === "router" ? round.pack_id : member.pack_id || seat?.pack_id || round.pack_id;
     const values = [role, mode, member.display_name || seat?.display_name || member.role || "手开成员",
       member.agent || "未核实", member.model || "CLI 默认", member.effort || "默认", surface,
       session || "未核实", member.address, member.status || "手开"];

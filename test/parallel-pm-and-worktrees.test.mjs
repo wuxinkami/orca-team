@@ -72,6 +72,7 @@ if (g === "worktree" && s === "create") {
   const name = flag("--name") || "wt";
   const branch = flag("--branch") || ("orca-team/" + name);
   const baseBranch = flag("--base-branch") || "dev";
+  const parentWorktree = flag("--parent-worktree") || null;
   const wtRoot = path.join(state.worktreesDir, name);
   if (state.gitRepoRoot) {
     execFileSync("git", ["-C", state.gitRepoRoot, "worktree", "add", "-b", branch, wtRoot, baseBranch], { stdio: "pipe" });
@@ -88,6 +89,7 @@ if (g === "worktree" && s === "create") {
     hostId: "host_local",
     path: realWtRoot,
     branch: "refs/heads/" + branch,
+    parentWorktree,
     address: { environment: "local", worktree: "id:" + wtId }
   };
   state.worktrees.push(row);
@@ -359,12 +361,12 @@ test("ADR 0007: PM Group (primary+deputy) works under allow_multi_pm:false while
   runCli(["setup", "init", "--scope", "workspace", "--workspace", homeWsPath, "--pack", "mattpocock", "--apply"], secEnv);
   runCli(["setup", "pack", "use", "mattpocock", "--scope", "workspace", "--workspace", homeWsPath], secEnv);
   runCli(["setup", "set-role", "--scope", "workspace", "--workspace", homeWsPath, "--pack", "mattpocock", "--role", "pm", "--candidate", "deputy", "--agent", "claude", "--apply"], secEnv);
-  runCli(["secretary", "bind", "--workspace", homeWsPath], secEnv);
+  runCli(["router", "bind", "--workspace", homeWsPath], secEnv);
   runCli(["roster", "kickoff-confirm", "--workspace", homeWsPath, "--pack", "mattpocock", "--phase", "implementation", "--worktree-choice", "local"], secEnv);
 
   // 1. Opening a PM Group (primary + deputy via --lead) succeeds even though allow_multi_pm=false!
   const pmGroup = runCli([
-    "secretary", "open", "--workspace", homeWsPath, "--pack", "mattpocock",
+    "router", "open", "--workspace", homeWsPath, "--pack", "mattpocock",
     "--role", "pm", "--task", "task_one", "--candidate", "codex", "--candidate", "deputy", "--lead", "codex"
   ], secEnv).result;
   assert.equal(pmGroup.opened_count, 2);
@@ -374,13 +376,13 @@ test("ADR 0007: PM Group (primary+deputy) works under allow_multi_pm:false while
 
   // 2. Opening a 2nd standalone PM for another task STILL fails with ERR_SINGLE_PM_ONLY!
   const secondPmErr = runCli([
-    "secretary", "open", "--workspace", homeWsPath, "--pack", "mattpocock",
+    "router", "open", "--workspace", homeWsPath, "--pack", "mattpocock",
     "--role", "pm", "--task", "task_two"
   ], secEnv, { expectOk: false });
   assert.equal(secondPmErr.error.code, "ERR_SINGLE_PM_ONLY");
 
   // Both PMs can send work on the same file.
-  const be = runCli(["secretary", "open", "--workspace", homeWsPath, "--pack", "mattpocock", "--role", "backend", "--task", "task_one"], secEnv).result.opened[0].member;
+  const be = runCli(["router", "open", "--workspace", homeWsPath, "--pack", "mattpocock", "--role", "backend", "--task", "task_one"], secEnv).result.opened[0].member;
   const deputyDispatch = runCli([
     "dispatch", "--body", "更新文件", "--workspace", homeWsPath, "--packet-id", "pkt_co", "--to", be.member_id, "--task", "task_one", "--path", "src/a.js"
   ], envForMember(deputyPm)).result;
@@ -391,10 +393,10 @@ test("ADR 0007: PM Group (primary+deputy) works under allow_multi_pm:false while
   assert.equal(primaryDispatch.packet_id, "pkt_pri");
 
   // Independent interviews can proceed while PMs are active.
-  const g1 = runCli(["secretary", "open", "--workspace", homeWsPath, "--pack", "mattpocock", "--role", "grill", "--task", "idea_1"], secEnv).result.opened[0].member;
-  const g2 = runCli(["secretary", "open", "--workspace", homeWsPath, "--pack", "mattpocock", "--role", "grill", "--task", "idea_2"], secEnv).result.opened[0].member;
-  const r1 = runCli(["secretary", "open", "--workspace", homeWsPath, "--pack", "mattpocock", "--role", "research", "--task", "idea_1"], secEnv).result.opened[0].member;
-  const r2 = runCli(["secretary", "open", "--workspace", homeWsPath, "--pack", "mattpocock", "--role", "research", "--task", "idea_2"], secEnv).result.opened[0].member;
+  const g1 = runCli(["router", "open", "--workspace", homeWsPath, "--pack", "mattpocock", "--role", "grill", "--task", "idea_1"], secEnv).result.opened[0].member;
+  const g2 = runCli(["router", "open", "--workspace", homeWsPath, "--pack", "mattpocock", "--role", "grill", "--task", "idea_2"], secEnv).result.opened[0].member;
+  const r1 = runCli(["router", "open", "--workspace", homeWsPath, "--pack", "mattpocock", "--role", "research", "--task", "idea_1"], secEnv).result.opened[0].member;
+  const r2 = runCli(["router", "open", "--workspace", homeWsPath, "--pack", "mattpocock", "--role", "research", "--task", "idea_2"], secEnv).result.opened[0].member;
   const c1 = runCli([
     "dispatch", "--body", "更新文件", "--workspace", homeWsPath, "--packet-id", "pkt_g1", "--to", r1.member_id, "--task", "idea_1", "--path", "research/idea-1.md"
   ], envForMember(g1)).result;
@@ -409,7 +411,7 @@ test("ADR 0007: kickoff-plan surfaces mandatory worktree choice on Git worktrees
   // 1. Git worktree under default task_worktree.mode = "ask"
   const { homeWsPath, secEnv } = createGitFixture(t);
   runCli(["setup", "init", "--scope", "workspace", "--workspace", homeWsPath, "--pack", "default", "--apply"], secEnv);
-  runCli(["secretary", "bind", "--workspace", homeWsPath], secEnv);
+  runCli(["router", "bind", "--workspace", homeWsPath], secEnv);
 
   const plan = runCli(["roster", "kickoff-plan", "--workspace", homeWsPath], secEnv).result;
   assert.equal(plan.worktree_choice_required, true);
@@ -438,29 +440,29 @@ test("ADR 0007: kickoff-plan surfaces mandatory worktree choice on Git worktrees
   detachedState.worktrees[0].branch = "HEAD";
   fs.writeFileSync(detached.statePath, JSON.stringify(detachedState, null, 2));
   runCli(["setup", "init", "--scope", "workspace", "--workspace", detached.homeWsPath, "--pack", "default", "--apply"], detached.secEnv);
-  runCli(["secretary", "bind", "--workspace", detached.homeWsPath], detached.secEnv);
+  runCli(["router", "bind", "--workspace", detached.homeWsPath], detached.secEnv);
   const missingBase = runCli(["roster", "kickoff-confirm", "--workspace", detached.homeWsPath, "--worktree-choice", "new"], detached.secEnv, { expectOk: false });
   assert.equal(missingBase.error.code, "ERR_BASE_BRANCH_REQUIRED");
 
   // Confirm with per_task -> opening PM without --worktree-mode is blocked until agent passes user's choice!
   const perTaskConf = runCli(["roster", "kickoff-confirm", "--workspace", homeWsPath, "--worktree-choice", "per_task"], secEnv).result;
   assert.equal(perTaskConf.worktree_choice, "per_task");
-  const pmMissing = runCli(["secretary", "open", "--workspace", homeWsPath, "--role", "pm"], secEnv, { expectOk: false });
+  const pmMissing = runCli(["router", "open", "--workspace", homeWsPath, "--role", "pm"], secEnv, { expectOk: false });
   assert.equal(pmMissing.error.code, "ERR_WORKTREE_CHOICE_REQUIRED");
-  const pmOk = runCli(["secretary", "open", "--workspace", homeWsPath, "--role", "pm", "--worktree-mode", "local"], secEnv).result;
+  const pmOk = runCli(["router", "open", "--workspace", homeWsPath, "--role", "pm", "--worktree-mode", "local"], secEnv).result;
   assert.equal(pmOk.opened_count, 1);
 
   // 2. Plain non-Git folder workspace skips worktree choice automatically
   const folder = createGitFixture(t, { folderOnly: true });
   runCli(["setup", "init", "--scope", "workspace", "--workspace", folder.homeWsPath, "--pack", "default", "--apply"], folder.secEnv);
-  runCli(["secretary", "bind", "--workspace", folder.homeWsPath], folder.secEnv);
+  runCli(["router", "bind", "--workspace", folder.homeWsPath], folder.secEnv);
   const folderPlan = runCli(["roster", "kickoff-plan", "--workspace", folder.homeWsPath], folder.secEnv).result;
   assert.equal(folderPlan.worktree_choice_required, false);
   const folderConf = runCli(["roster", "kickoff-confirm", "--workspace", folder.homeWsPath, "--plan-hash", folderPlan.plan_hash], folder.secEnv).result;
   assert.equal(folderConf.worktree_choice, "local");
 });
 
-test("ADR 0007 E2E: 1 Secretary in debug Home Workspace + parallel auto-numbered PMs (t01/t02) + lazy Managed Task Worktrees from dev + overlapping dispatches + pure-Git merge + worktree close", (t) => {
+test("ADR 0007 E2E: 1 Router in debug Home Workspace + parallel auto-numbered PMs (t01/t02) + lazy Managed Task Worktrees from dev + overlapping dispatches + pure-Git merge + worktree close", (t) => {
   const { homeDir, gitRepoRoot, homeWsPath, statePath, secEnv, envForMember } = createGitFixture(t);
 
   // Project-level mattpocock override: enable allow_multi_pm + default base_branch=dev (mode stays ask)
@@ -473,8 +475,8 @@ test("ADR 0007 E2E: 1 Secretary in debug Home Workspace + parallel auto-numbered
   assert.equal(pol.allow_multi_pm, true);
   assert.deepEqual(pol.task_worktree, { mode: "ask", base_branch: "dev" });
 
-  // Bind 1 Secretary in debug Home Workspace & confirm kickoff with worktree-choice=new (inherits base_branch=dev!)
-  runCli(["secretary", "bind", "--workspace", homeWsPath], secEnv);
+  // Bind 1 Router in debug Home Workspace & confirm kickoff with worktree-choice=new (inherits base_branch=dev!)
+  runCli(["router", "bind", "--workspace", homeWsPath], secEnv);
   const conf = runCli([
     "roster", "kickoff-confirm", "--workspace", homeWsPath, "--pack", "mattpocock",
     "--phase", "implementation", "--worktree-choice", "new"
@@ -484,11 +486,11 @@ test("ADR 0007 E2E: 1 Secretary in debug Home Workspace + parallel auto-numbered
 
   // 1. Open PM-1 and PM-2 WITHOUT --task -> auto-mint t01 and t02, BOTH stay on debug Home Workspace, ZERO child worktrees created yet (lazy!)
   const pm1Res = runCli([
-    "secretary", "open", "--workspace", homeWsPath, "--role", "pm",
+    "router", "open", "--workspace", homeWsPath, "--role", "pm",
     "--forward-text", "修一下登录接口偶发 500 错误"
   ], secEnv).result;
   const pm2Res = runCli([
-    "secretary", "open", "--workspace", homeWsPath, "--role", "pm",
+    "router", "open", "--workspace", homeWsPath, "--role", "pm",
     "--forward-text", "修一下导出 CSV 中文表头乱码"
   ], secEnv).result;
   assert.equal(pm1Res.task_id, "t01");
@@ -497,15 +499,15 @@ test("ADR 0007 E2E: 1 Secretary in debug Home Workspace + parallel auto-numbered
   assert.equal(pm2Res.opened[0].member.worktree_path, homeWsPath);
   assert.equal(JSON.parse(fs.readFileSync(statePath, "utf8")).worktrees.length, 1, "PM open must NOT eagerly create temp worktrees");
 
-  // 2. ADR 0009: Under "new" mode, ONLY secretary + PM stay on Home Workspace!
+  // 2. ADR 0009: Under "new" mode, ONLY router + PM stay on Home Workspace!
   // Opening grill for t01 immediately creates wt-t01 from `dev` (NOT `debug`), keeping Home Workspace pure,
   // and attempting --worktree-mode local for grill under "new" mode is hard-blocked!
   const grillLocalErr = runCli([
-    "secretary", "open", "--workspace", homeWsPath, "--role", "grill", "--task", "t01", "--worktree-mode", "local"
+    "router", "open", "--workspace", homeWsPath, "--role", "grill", "--task", "t01", "--worktree-mode", "local"
   ], secEnv, { expectOk: false });
   assert.equal(grillLocalErr.error.code, "ERR_HOME_WORKSPACE_ROLE_FORBIDDEN");
 
-  const grillRes = runCli(["secretary", "open", "--workspace", homeWsPath, "--role", "grill", "--task", "t01"], secEnv).result;
+  const grillRes = runCli(["router", "open", "--workspace", homeWsPath, "--role", "grill", "--task", "t01"], secEnv).result;
   assert.ok(grillRes.task_worktree, "Under new mode, grill MUST create/enter Managed Task Worktree");
   const wt1 = grillRes.task_worktree;
   assert.equal(wt1.base_branch, "dev");
@@ -516,17 +518,17 @@ test("ADR 0007 E2E: 1 Secretary in debug Home Workspace + parallel auto-numbered
   assert.equal(JSON.parse(fs.readFileSync(statePath, "utf8")).worktrees.length, 2);
 
   // 3. First code-execution role for t01 (backend) REUSES wt-t01 seamlessly!
-  const be1Res = runCli(["secretary", "open", "--workspace", homeWsPath, "--role", "backend", "--task", "t01"], secEnv).result;
+  const be1Res = runCli(["router", "open", "--workspace", homeWsPath, "--role", "backend", "--task", "t01"], secEnv).result;
   assert.equal(be1Res.task_worktree.worktree_id, wt1.worktree_id);
   assert.equal(be1Res.opened[0].member.worktree_id, wt1.worktree_id);
 
   // 4. Second execution role for t01 (frontend) REUSES the SAME wt-t01!
-  const fe1Res = runCli(["secretary", "open", "--workspace", homeWsPath, "--role", "frontend", "--task", "t01"], secEnv).result;
+  const fe1Res = runCli(["router", "open", "--workspace", homeWsPath, "--role", "frontend", "--task", "t01"], secEnv).result;
   assert.equal(fe1Res.task_worktree.worktree_id, wt1.worktree_id);
   assert.equal(JSON.parse(fs.readFileSync(statePath, "utf8")).worktrees.length, 2, "t01 frontend reuses wt-t01");
 
   // 5. Execution role for t02 (backend) lazy-creates its OWN separate wt-t02!
-  const be2Res = runCli(["secretary", "open", "--workspace", homeWsPath, "--role", "backend", "--task", "t02"], secEnv).result;
+  const be2Res = runCli(["router", "open", "--workspace", homeWsPath, "--role", "backend", "--task", "t02"], secEnv).result;
   const wt2 = be2Res.task_worktree;
   assert.notEqual(wt2.worktree_id, wt1.worktree_id);
   assert.equal(wt2.branch, "orca-team/t02");
@@ -633,14 +635,14 @@ test("ADR 0007: worktree close rejects dirty working tree, supports explicit --d
   runCli(["setup", "set-policy", "--scope", "workspace", "--workspace", homeWsPath, "--pack", "mattpocock", "--allow-multi-pm", "true", "--worktree-mode", "auto", "--base-branch", "dev", "--apply"], secEnv);
 
   // 1. Test dirty check + explicit --discard-unmerged on worktree close
-  runCli(["secretary", "bind", "--workspace", homeWsPath], secEnv);
+  runCli(["router", "bind", "--workspace", homeWsPath], secEnv);
   // mode=auto with configured base_branch=dev automatically confirms worktree_choice=new without extra flag
   const autoConf = runCli(["roster", "kickoff-confirm", "--workspace", homeWsPath, "--pack", "mattpocock", "--phase", "implementation"], secEnv).result;
   assert.equal(autoConf.worktree_choice, "new");
   assert.equal(autoConf.base_branch, "dev");
 
-  const pmRes = runCli(["secretary", "open", "--workspace", homeWsPath, "--role", "pm"], secEnv).result;
-  const beRes = runCli(["secretary", "open", "--workspace", homeWsPath, "--role", "backend", "--task", pmRes.task_id], secEnv).result;
+  const pmRes = runCli(["router", "open", "--workspace", homeWsPath, "--role", "pm"], secEnv).result;
+  const beRes = runCli(["router", "open", "--workspace", homeWsPath, "--role", "backend", "--task", pmRes.task_id], secEnv).result;
   const wt = beRes.task_worktree;
   fs.writeFileSync(path.join(wt.path, "dirty.tmp"), "uncommitted\n");
   runCli(["member", "close", "--workspace", homeWsPath, "--member", beRes.opened[0].member.member_id], secEnv);
@@ -700,7 +702,7 @@ test("ADR 0007: worktree close rejects dirty working tree, supports explicit --d
   assert.deepEqual(inspected.strategy_specs.mattpocock.routing.task_worktree, { mode: "ask", base_branch: "dev" });
 });
 
-test("ADR 0009 E2E: Pure Home Workspace (only secretary + PMs under new), grill/translator child worktrees, grill->PM single-wt takeover, 1-PM-to-N child worktrees with --target-worktree & ERR_WORKTREE_AMBIGUOUS, and serial landing into root branch", (t) => {
+test("ADR 0009 E2E: Pure Home Workspace (only router + PMs under new), grill/translator child worktrees, grill->PM single-wt takeover, 1-PM-to-N child worktrees with --target-worktree & ERR_WORKTREE_AMBIGUOUS, and serial landing into root branch", (t) => {
   const { gitRepoRoot, homeWsPath, statePath, secEnv, envForMember } = createGitFixture(t);
 
   // Use gitRepoRoot (branch "dev")? Here homeWsPath is on "debug" and dev is at gitRepoRoot.
@@ -711,7 +713,7 @@ test("ADR 0009 E2E: Pure Home Workspace (only secretary + PMs under new), grill/
     "setup", "set-policy", "--scope", "workspace", "--workspace", homeWsPath, "--pack", "mattpocock",
     "--allow-multi-pm", "true", "--worktree-mode", "ask", "--apply"
   ], secEnv);
-  runCli(["secretary", "bind", "--workspace", homeWsPath], secEnv);
+  runCli(["router", "bind", "--workspace", homeWsPath], secEnv);
   const conf = runCli([
     "roster", "kickoff-confirm", "--workspace", homeWsPath, "--pack", "mattpocock",
     "--phase", "implementation", "--worktree-choice", "new"
@@ -720,39 +722,39 @@ test("ADR 0009 E2E: Pure Home Workspace (only secretary + PMs under new), grill/
   assert.equal(conf.base_branch, "debug", "Unset base_branch must default to Home Workspace current branch (debug)");
 
   // 1. Opening grill BEFORE any PM immediately creates child wt (auto-minted t01), and same-task research/translator share it!
-  const g1 = runCli(["secretary", "open", "--workspace", homeWsPath, "--role", "grill", "--forward-text", "澄清登录方案"], secEnv).result;
+  const g1 = runCli(["router", "open", "--workspace", homeWsPath, "--role", "grill", "--forward-text", "澄清登录方案"], secEnv).result;
   assert.equal(g1.task_id, "t01");
   assert.ok(g1.task_worktree?.worktree_id);
   assert.notEqual(g1.opened[0].member.worktree_id, JSON.parse(fs.readFileSync(statePath, "utf8")).worktrees[0].worktreeId);
   assert.equal(g1.task_worktree.base_branch, "debug");
 
-  const r1 = runCli(["secretary", "open", "--workspace", homeWsPath, "--role", "research", "--task", "t01"], secEnv).result;
-  const tr1 = runCli(["secretary", "open", "--workspace", homeWsPath, "--role", "translator", "--task", "t01"], secEnv).result;
+  const r1 = runCli(["router", "open", "--workspace", homeWsPath, "--role", "research", "--task", "t01"], secEnv).result;
+  const tr1 = runCli(["router", "open", "--workspace", homeWsPath, "--role", "translator", "--task", "t01"], secEnv).result;
   assert.equal(r1.opened[0].member.worktree_id, g1.task_worktree.worktree_id);
   assert.equal(tr1.opened[0].member.worktree_id, g1.task_worktree.worktree_id);
 
   // 2. Flexible grill -> PM takeover (Q12 A): PM opens on Home Workspace for t01 and inherits grill's wt-t01!
-  const pm1Res = runCli(["secretary", "open", "--workspace", homeWsPath, "--role", "pm", "--task", "t01", "--forward-text", "接手 t01 规格实施"], secEnv).result;
+  const pm1Res = runCli(["router", "open", "--workspace", homeWsPath, "--role", "pm", "--task", "t01", "--forward-text", "接手 t01 规格实施"], secEnv).result;
   const pm1 = pm1Res.opened[0].member;
   assert.equal(pm1.worktree_path, homeWsPath, "PM MUST stay on Home Workspace");
-  const be1Res = runCli(["secretary", "open", "--workspace", homeWsPath, "--role", "backend", "--task", "t01"], secEnv).result;
+  const be1Res = runCli(["router", "open", "--workspace", homeWsPath, "--role", "backend", "--task", "t01"], secEnv).result;
   assert.equal(be1Res.opened[0].member.worktree_id, g1.task_worktree.worktree_id, "PM's backend reuses grill's child wt directly");
 
   // 3. Translator for a Home Workspace PM that has NO child wt yet creates a temporary child wt (Home Workspace stays pure!)
-  const pmTrRes = runCli(["secretary", "open", "--workspace", homeWsPath, "--role", "pm", "--task", "t_pure"], secEnv).result;
+  const pmTrRes = runCli(["router", "open", "--workspace", homeWsPath, "--role", "pm", "--task", "t_pure"], secEnv).result;
   assert.equal(pmTrRes.opened[0].member.worktree_path, homeWsPath);
-  const trPm = runCli(["secretary", "open", "--workspace", homeWsPath, "--role", "translator", "--task", "t_pure"], secEnv).result;
+  const trPm = runCli(["router", "open", "--workspace", homeWsPath, "--role", "translator", "--task", "t_pure"], secEnv).result;
   assert.ok(trPm.task_worktree?.worktree_id);
   assert.notEqual(trPm.opened[0].member.worktree_path, homeWsPath, "translator must NEVER sit on Home Workspace under new mode");
 
   // 4. 1 PM : N Child Worktrees (Q10): PM-2 opens 3 parallel slices (slice-a, slice-b, slice-c) under the SAME PM/task!
-  const pm2Res = runCli(["secretary", "open", "--workspace", homeWsPath, "--role", "pm", "--task", "multi_wt"], secEnv).result;
+  const pm2Res = runCli(["router", "open", "--workspace", homeWsPath, "--role", "pm", "--task", "multi_wt"], secEnv).result;
   const pm2 = pm2Res.opened[0].member;
   assert.equal(pm2.worktree_path, homeWsPath);
 
-  const sliceA = runCli(["secretary", "open", "--workspace", homeWsPath, "--role", "backend", "--task", "multi_wt", "--worktree-name", "slice-a"], secEnv).result;
-  const sliceB = runCli(["secretary", "open", "--workspace", homeWsPath, "--role", "backend", "--task", "multi_wt", "--new-worktree", "--worktree-name", "slice-b"], secEnv).result;
-  const sliceC = runCli(["secretary", "open", "--workspace", homeWsPath, "--role", "frontend", "--task", "multi_wt", "--new-worktree", "--worktree-name", "slice-c"], secEnv).result;
+  const sliceA = runCli(["router", "open", "--workspace", homeWsPath, "--role", "backend", "--task", "multi_wt", "--worktree-name", "slice-a"], secEnv).result;
+  const sliceB = runCli(["router", "open", "--workspace", homeWsPath, "--role", "backend", "--task", "multi_wt", "--new-worktree", "--worktree-name", "slice-b"], secEnv).result;
+  const sliceC = runCli(["router", "open", "--workspace", homeWsPath, "--role", "frontend", "--task", "multi_wt", "--new-worktree", "--worktree-name", "slice-c"], secEnv).result;
   assert.equal(sliceA.task_worktree.branch, "orca-team/slice-a");
   assert.equal(sliceB.task_worktree.branch, "orca-team/slice-b");
   assert.equal(sliceC.task_worktree.branch, "orca-team/slice-c");
@@ -773,15 +775,15 @@ test("ADR 0009 E2E: Pure Home Workspace (only secretary + PMs under new), grill/
   assert.equal(dispatchB.packet_id, "pkt_slice_b");
 
   // 6. Ambiguity guardrail: opening reviewer for multi_wt WITHOUT --target-worktree or --new-worktree MUST fail with ERR_WORKTREE_AMBIGUOUS!
-  const ambigErr = runCli(["secretary", "open", "--workspace", homeWsPath, "--role", "reviewer", "--task", "multi_wt"], secEnv, { expectOk: false });
+  const ambigErr = runCli(["router", "open", "--workspace", homeWsPath, "--role", "reviewer", "--task", "multi_wt"], secEnv, { expectOk: false });
   assert.equal(ambigErr.error.code, "ERR_WORKTREE_AMBIGUOUS");
 
   // Passing --target-worktree slice-b puts reviewer cleanly into slice-b (and passing --target-worktree without --task inherits multi_wt!)
-  const revB = runCli(["secretary", "open", "--workspace", homeWsPath, "--role", "reviewer", "--target-worktree", "slice-b"], secEnv).result;
+  const revB = runCli(["router", "open", "--workspace", homeWsPath, "--role", "reviewer", "--target-worktree", "slice-b"], secEnv).result;
   assert.equal(revB.task_id, "multi_wt");
   assert.equal(revB.opened[0].member.worktree_id, sliceB.task_worktree.worktree_id);
 
-  // 7. Verify Home Workspace purity across entire roster: ONLY secretary + PM seats live on homeWsPath!
+  // 7. Verify Home Workspace purity across entire roster: ONLY router + PM seats live on homeWsPath!
   const fullRoster = runCli(["roster", "list", "--workspace", homeWsPath], secEnv).result;
   const homeMembers = fullRoster.seats
     .map((s) => s.current_member)
@@ -821,16 +823,16 @@ test("ADR 0009 E2E: Pure Home Workspace (only secretary + PMs under new), grill/
   assert.equal(wtList.worktrees.find((w) => w.worktree_id === sliceC.task_worktree.worktree_id).status, "active");
 });
 
-test("ADR 0009 unit: getRoleWorktreePlacement defaults only secretary + PM to home, all other roles to task, and honors explicit custom worktree_placement", () => {
+test("ADR 0009 unit: getRoleWorktreePlacement defaults only router + PM to home, all other roles to task, and honors explicit custom worktree_placement", () => {
   const mp = loadBuiltinPack("mattpocock");
-  assert.equal(getRoleWorktreePlacement(mp, "secretary"), "home");
+  assert.equal(getRoleWorktreePlacement(mp, "router"), "home");
   assert.equal(getRoleWorktreePlacement(mp, "pm"), "home");
   for (const taskRole of ["grill", "research", "prototype", "designer", "translator", "frontend", "backend", "blackbox", "reviewer", "merger"]) {
     assert.equal(getRoleWorktreePlacement(mp, taskRole), "task", `mattpocock role "${taskRole}" must default to "task"`);
   }
 
   const def = loadBuiltinPack("default");
-  assert.equal(getRoleWorktreePlacement(def, "secretary"), "home");
+  assert.equal(getRoleWorktreePlacement(def, "router"), "home");
   assert.equal(getRoleWorktreePlacement(def, "pm"), "home");
   for (const taskRole of ["frontend", "backend", "designer", "searcher", "reviewer", "merge", "translator"]) {
     assert.equal(getRoleWorktreePlacement(def, taskRole), "task", `default role "${taskRole}" must default to "task"`);
@@ -851,8 +853,87 @@ test("ADR 0009 unit: getRoleWorktreePlacement defaults only secretary + PM to ho
       worker: { worktree_placement: undefined }
     }
   };
-  assert.equal(getRoleWorktreePlacement(customPack, "secretary"), "home");
+  assert.equal(getRoleWorktreePlacement(customPack, "router"), "home");
   assert.equal(getRoleWorktreePlacement(customPack, "lead"), "home");
   assert.equal(getRoleWorktreePlacement(customPack, "observer"), "home");
   assert.equal(getRoleWorktreePlacement(customPack, "worker"), "task");
+});
+
+test("new mode isolates router-opened grill (single & primary/deputy) and prototype into child worktrees off Home branch; local mode keeps all in Home Workspace", (t) => {
+  // 1. new mode: router + pm stay on Home Workspace (branch debug); router-opened single/dual grill and prototype all open in child worktrees off debug.
+  const newFx = createGitFixture(t);
+  runCli(["setup", "init", "--scope", "global", "--pack", "mattpocock", "--apply"], newFx.secEnv);
+  runCli(["setup", "pack", "use", "mattpocock", "--scope", "global"], newFx.secEnv);
+  runCli([
+    "setup", "set-role", "--scope", "global", "--pack", "mattpocock",
+    "--role", "grill", "--candidate", "deputy", "--agent", "claude", "--apply"
+  ], newFx.secEnv);
+  runCli(["router", "bind", "--workspace", newFx.homeWsPath], newFx.secEnv);
+  runCli([
+    "roster", "kickoff-confirm", "--workspace", newFx.homeWsPath, "--pack", "mattpocock",
+    "--phase", "implementation", "--worktree-choice", "new"
+  ], newFx.secEnv);
+
+  const pmNew = runCli(["router", "open", "--workspace", newFx.homeWsPath, "--role", "pm", "--task", "t01"], newFx.secEnv).result;
+  assert.equal(pmNew.opened[0].member.worktree_path, newFx.homeWsPath);
+
+  for (const blockedRole of ["grill", "prototype"]) {
+    const blocked = runCli([
+      "router", "open", "--workspace", newFx.homeWsPath, "--role", blockedRole, "--task", "t01", "--worktree-mode", "local"
+    ], newFx.secEnv, { expectOk: false });
+    assert.equal(blocked.error?.code, "ERR_HOME_WORKSPACE_ROLE_FORBIDDEN", `${blockedRole} must not open on Home Workspace in new mode`);
+  }
+
+  // Router opening grill (single, auto-minted task), dual primary+deputy grill for a ticket, and prototype ALL land in child worktrees off Home branch `debug`
+  const mapGrill = runCli(["router", "open", "--workspace", newFx.homeWsPath, "--role", "grill"], newFx.secEnv).result;
+  const dualTicketGrill = runCli([
+    "router", "open", "--workspace", newFx.homeWsPath, "--role", "grill", "--task", "t01-959",
+    "--candidate", "codex", "--candidate", "deputy", "--lead", "codex"
+  ], newFx.secEnv).result;
+  const protoNew = runCli(["router", "open", "--workspace", newFx.homeWsPath, "--role", "prototype", "--task", "t01-963"], newFx.secEnv).result;
+  const homeWtAddr = JSON.parse(fs.readFileSync(newFx.statePath, "utf8")).worktrees[0].address.worktree;
+  for (const res of [mapGrill, dualTicketGrill, protoNew]) {
+    assert.ok(res.task_worktree?.worktree_id);
+    assert.equal(res.task_worktree.base_branch, "debug");
+    const createdWt = JSON.parse(fs.readFileSync(newFx.statePath, "utf8")).worktrees.find((w) => w.worktreeId === res.task_worktree.worktree_id);
+    assert.equal(createdWt.parentWorktree, homeWtAddr, "child wt must be parented under router Home Workspace");
+    for (const item of res.opened) {
+      assert.notEqual(item.member.worktree_path, newFx.homeWsPath);
+      assert.equal(item.member.worktree_id, res.task_worktree.worktree_id);
+    }
+  }
+  assert.equal(dualTicketGrill.opened.length, 2);
+  assert.equal(new Set([
+    mapGrill.task_worktree.worktree_id,
+    dualTicketGrill.task_worktree.worktree_id,
+    protoNew.task_worktree.worktree_id
+  ]).size, 3);
+
+  // 2. local mode: router, pm, single/dual grill, and prototype all share Home Workspace.
+  const localFx = createGitFixture(t);
+  runCli(["setup", "init", "--scope", "global", "--pack", "mattpocock", "--apply"], localFx.secEnv);
+  runCli(["setup", "pack", "use", "mattpocock", "--scope", "global"], localFx.secEnv);
+  runCli([
+    "setup", "set-role", "--scope", "global", "--pack", "mattpocock",
+    "--role", "grill", "--candidate", "deputy", "--agent", "claude", "--apply"
+  ], localFx.secEnv);
+  runCli(["router", "bind", "--workspace", localFx.homeWsPath], localFx.secEnv);
+  runCli([
+    "roster", "kickoff-confirm", "--workspace", localFx.homeWsPath, "--pack", "mattpocock",
+    "--phase", "implementation", "--worktree-choice", "local"
+  ], localFx.secEnv);
+
+  const pmLocal = runCli(["router", "open", "--workspace", localFx.homeWsPath, "--role", "pm", "--task", "t01"], localFx.secEnv).result;
+  const mapGrillLocal = runCli(["router", "open", "--workspace", localFx.homeWsPath, "--role", "grill", "--task", "t01"], localFx.secEnv).result;
+  const dualTicketLocal = runCli([
+    "router", "open", "--workspace", localFx.homeWsPath, "--role", "grill", "--task", "t01-959",
+    "--candidate", "codex", "--candidate", "deputy", "--lead", "codex"
+  ], localFx.secEnv).result;
+  const protoLocal = runCli(["router", "open", "--workspace", localFx.homeWsPath, "--role", "prototype", "--task", "t01-963"], localFx.secEnv).result;
+  for (const res of [pmLocal, mapGrillLocal, dualTicketLocal, protoLocal]) {
+    for (const item of res.opened) {
+      assert.equal(item.member.worktree_path, localFx.homeWsPath);
+    }
+    assert.equal(res.task_worktree, undefined);
+  }
 });

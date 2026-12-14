@@ -135,7 +135,7 @@ test("ADR 0005: built-in presets & legacy files are non-runnable; project comple
   assert.equal(runCli(["round", "start", "--workspace", wsDir], baseEnv, { expectOk: false }).error.code, "ERR_CONFIG_NOT_INITIALIZED");
 });
 
-test("ADR 0005 & 0006: zero-PM zero-secretary custom strategy via setup pack publish with atomic rollback and cold-start execution", (t) => {
+test("ADR 0005 & 0006: zero-PM zero-router custom strategy via setup pack publish with atomic rollback and cold-start execution", (t) => {
   const { root, homeDir, wsDir, baseEnv } = makeEnvFixture(t, { initDefault: false });
 
   const specPath = path.join(root, "dual-analyst.json");
@@ -145,7 +145,7 @@ test("ADR 0005 & 0006: zero-PM zero-secretary custom strategy via setup pack pub
       schema_version: 2,
       pack_id: "dual-analyst",
       title: "双分析师只读研判",
-      description: "无秘书、无 PM 的只读多视角研判蜂群，主分析师统筹汇总报告。",
+      description: "无 router、无 PM 的只读多视角研判蜂群，主分析师统筹汇总报告。",
       orchestration_file: "orchestration.md",
       roles_dir: "roles",
       require_kickoff_confirmation: true,
@@ -240,7 +240,7 @@ test("ADR 0005 & 0006: zero-PM zero-secretary custom strategy via setup pack pub
   runCli(["setup", "pack", "publish", "--from-json", specPath, "--scope", "global", "--apply"], baseEnv);
   assert.match(fs.readFileSync(path.join(packDir, "orchestration.md"), "utf8"), /V2/);
 
-  // 4. Cold-start execution WITHOUT secretary bind!
+  // 4. Cold-start execution WITHOUT router bind!
   const started = runCli(["round", "start", "--workspace", wsDir, "--pack", "dual-analyst", "--title", "研判轮"], baseEnv).result;
   assert.equal(started.round.pack_id, "dual-analyst");
 
@@ -251,11 +251,11 @@ test("ADR 0005 & 0006: zero-PM zero-secretary custom strategy via setup pack pub
   );
 
   const plan = runCli(["roster", "kickoff-plan", "--workspace", wsDir, "--pack", "dual-analyst"], baseEnv).result;
-  assert.equal(plan.secretary_status, "unbound");
+  assert.equal(plan.router_status, "unbound");
   const confirmed = runCli(["roster", "kickoff-confirm", "--workspace", wsDir, "--pack", "dual-analyst", "--plan-hash", plan.plan_hash, "--worktree-choice", "local"], baseEnv).result;
   assert.equal(confirmed.recorded_by, "workspace_session");
 
-  // Soft opener opens 2 analysts (codex lead + claude deputy) WITHOUT secretary!
+  // Soft opener opens 2 analysts (codex lead + claude deputy) WITHOUT router!
   const opened = runCli([
     "member", "open", "--workspace", wsDir, "--pack", "dual-analyst",
     "--role", "analyst", "--candidate", "codex", "--candidate", "claude", "--lead", "codex", "--json"
@@ -266,21 +266,21 @@ test("ADR 0005 & 0006: zero-PM zero-secretary custom strategy via setup pack pub
   assert.equal(opened.opened[0].member.opened_by.address, "term_sec_1");
 
   const st = runCli(["status", "--workspace", wsDir], baseEnv).result;
-  assert.equal(st.secretary_status, "unbound");
-  assert.equal(st.secretary_address, null);
+  assert.equal(st.router_status, "unbound");
+  assert.equal(st.router_address, null);
   assert.equal(st.session_schedule.pack_id, "dual-analyst");
 
   const rosterList = runCli(["roster", "list", "--workspace", wsDir], baseEnv).result;
-  assert.equal(rosterList.secretary_status, "unbound");
-  assert.equal(rosterList.secretary_address, null);
+  assert.equal(rosterList.router_status, "unbound");
+  assert.equal(rosterList.router_address, null);
 });
 
-test("ADR 0006: cold-start -> late secretary bind preserves seats/rounds/Session Schedule; late secretary strictly obeys round Session Schedule over disk edits", (t) => {
+test("ADR 0006: cold-start -> late router bind preserves seats/rounds/Session Schedule; late router strictly obeys round Session Schedule over disk edits", (t) => {
   const { homeDir, wsDir, statePath, baseEnv } = makeEnvFixture(t, { initDefault: true });
   addTerminal(statePath, wsDir, "term_sec_late", "tab_late:leaf_late", "claude");
   const lateSecEnv = { ...baseEnv, ORCA_TERMINAL_HANDLE: "term_sec_late", ORCA_PANE_KEY: "tab_late:leaf_late" };
 
-  // 1. Cold-start WITHOUT secretary bind
+  // 1. Cold-start WITHOUT router bind
   const round1 = runCli(["round", "start", "--workspace", wsDir, "--pack", "default", "--title", "冷启动轮"], baseEnv).result;
   const conf1 = runCli([
     "roster", "kickoff-confirm", "--workspace", wsDir, "--pack", "default", "--worktree-choice", "local",
@@ -303,33 +303,33 @@ test("ADR 0006: cold-start -> late secretary bind preserves seats/rounds/Session
     "--role", "backend", "--candidate", "claude", "--agent", "claude", "--set-default", "--apply"
   ], baseEnv);
 
-  // 3. Late-bind secretary on term_sec_late -> MUST preserve existing round, PM seat, AND confirmed Session Schedule!
-  const bound = runCli(["secretary", "bind", "--workspace", wsDir], lateSecEnv).result;
+  // 3. Late-bind router on term_sec_late -> MUST preserve existing round, PM seat, AND confirmed Session Schedule!
+  const bound = runCli(["router", "bind", "--workspace", wsDir], lateSecEnv).result;
   assert.equal(bound.late_bound, true);
-  assert.equal(bound.secretary.address, "term_sec_late");
+  assert.equal(bound.router.address, "term_sec_late");
   assert.equal(bound.round.round_id, round1.round.round_id);
 
   const stAfterBind = runCli(["status", "--workspace", wsDir], lateSecEnv).result;
-  assert.equal(stAfterBind.secretary_status, "active");
-  assert.equal(stAfterBind.secretary_address, "term_sec_late");
+  assert.equal(stAfterBind.router_status, "active");
+  assert.equal(stAfterBind.router_address, "term_sec_late");
   assert.equal(stAfterBind.seats.length, 1);
   assert.equal(stAfterBind.session_schedule.confirmation_id, conf1.confirmation_id);
 
-  // 4. Late secretary opens backend -> MUST strictly obey round's Session Schedule (codex / gpt-6.1-sol), NOT disk claude!
-  const beOpen = runCli(["secretary", "open", "--workspace", wsDir, "--role", "backend", "--json"], lateSecEnv).result;
+  // 4. Late router opens backend -> MUST strictly obey round's Session Schedule (codex / gpt-6.1-sol), NOT disk claude!
+  const beOpen = runCli(["router", "open", "--workspace", wsDir, "--role", "backend", "--json"], lateSecEnv).result;
   assert.equal(beOpen.opened_count, 1);
   assert.equal(beOpen.opened[0].member.agent, "codex");
   assert.equal(beOpen.opened[0].member.model, "gpt-6.1-sol");
 
   // Attempting to launch the unapproved disk candidate `claude` in the active round MUST fail!
-  const badCand = runCli(["secretary", "open", "--workspace", wsDir, "--role", "backend", "--candidate", "claude", "--json"], lateSecEnv, { expectOk: false });
+  const badCand = runCli(["router", "open", "--workspace", wsDir, "--role", "backend", "--candidate", "claude", "--json"], lateSecEnv, { expectOk: false });
   assert.ok(["ERR_CANDIDATE_NOT_FOUND", "ERR_KICKOFF_PLAN_MISMATCH"].includes(badCand.error.code));
 
   // 5. Starting a brand-new round begins with an EMPTY Session Schedule and picks up disk default `claude` on kickoff-plan!
   const round2 = runCli(["round", "start", "--workspace", wsDir, "--pack", "default", "--title", "新轮次"], lateSecEnv).result;
   assert.notEqual(round2.round.round_id, round1.round.round_id);
   assert.equal(
-    runCli(["secretary", "open", "--workspace", wsDir, "--role", "backend"], lateSecEnv, { expectOk: false }).error.code,
+    runCli(["router", "open", "--workspace", wsDir, "--role", "backend"], lateSecEnv, { expectOk: false }).error.code,
     "ERR_KICKOFF_CONFIRMATION_REQUIRED"
   );
   const plan2 = runCli(["roster", "kickoff-plan", "--workspace", wsDir], lateSecEnv).result;
@@ -337,12 +337,12 @@ test("ADR 0006: cold-start -> late secretary bind preserves seats/rounds/Session
   assert.ok(homeDir);
 });
 
-test("ADR 0006: non-secretary primary seat can close worker after opener leaves; unauthorized hard floor holds; mid-round pack deletion still allows retirement", (t) => {
+test("ADR 0006: non-router primary seat can close worker after opener leaves; unauthorized hard floor holds; mid-round pack deletion still allows retirement", (t) => {
   const { root, homeDir, wsDir, statePath, baseEnv } = makeEnvFixture(t, { initDefault: true });
   addTerminal(statePath, wsDir, "term_random", "tab_rnd:leaf_rnd", "codex");
   const randomEnv = { ...baseEnv, ORCA_TERMINAL_HANDLE: "term_random", ORCA_PANE_KEY: "tab_rnd:leaf_rnd" };
 
-  // Cold-start default WITHOUT secretary bind
+  // Cold-start default WITHOUT router bind
   runCli(["round", "start", "--workspace", wsDir, "--pack", "default"], baseEnv);
   runCli(["roster", "kickoff-confirm", "--workspace", wsDir, "--pack", "default", "--phase", "all", "--worktree-choice", "local"], baseEnv);
 
@@ -388,7 +388,7 @@ test("ADR 0006: non-secretary primary seat can close worker after opener leaves;
   // 4. Mid-round: DELETE ~/.agents/orca-team/orchestrations/default/!
   fs.rmSync(path.join(homeDir, ".agents", "orca-team", "orchestrations", "default"), { recursive: true, force: true });
 
-  // 5. Primary PM (NOT the original opener term_sec_1, and with NO secretary bound) closes backend safely (zero deadlock!)
+  // 5. Primary PM (NOT the original opener term_sec_1, and with NO router bound) closes backend safely (zero deadlock!)
   const closed = runCli(["member", "close", "--workspace", wsDir, "--member", be.member_id], pmEnv).result;
   assert.equal(closed.member.status, "retired");
 });
@@ -500,7 +500,7 @@ test("ADR 0005: setup ui has NO auto-countdown by default, supports custom strat
   assert.ok(fs.existsSync(path.join(wsStrategyDir, "roles", "fact_checker.md")));
   assert.ok(fs.existsSync(path.join(wsStrategyDir, "routing.json")));
 
-  // 5. Strategy with require_kickoff_confirmation: false opens lead_researcher immediately WITHOUT kickoff-confirm or secretary!
+  // 5. Strategy with require_kickoff_confirmation: false opens lead_researcher immediately WITHOUT kickoff-confirm or router!
   const opened = runCli(["member", "open", "--workspace", wsDir, "--pack", "my-research-swarm", "--role", "lead_researcher", "--json"], baseEnv).result;
   assert.equal(opened.opened_count, 1);
   assert.equal(opened.opened[0].member.agent, "codex");

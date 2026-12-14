@@ -29,8 +29,8 @@ import { verifyAndPinMemberLiveInstance } from "./session-sync.mjs";
 import { buildColdStartRoster, ensureActiveRoundInRoster, memberRoundIds, saveRosterWithSessionLogs, withSessionLogWarning } from "./rounds.mjs";
 import { getActiveManagedWorktrees, managedWorktreeToWorkspaceObject, mintNextTaskId, resolveHomeCurrentBranch, resolveMemberWorkspace, upsertTaskPolicyInRoster } from "./worktrees.mjs";
 
-import { assertControlCaller, assertOnDutySecretary, buildControllerRecord, getRosterPath, readRoster } from "../runtime/roster-store.mjs";
-export { assertControlCaller, assertOnDutySecretary, getRosterPath, readRoster } from "../runtime/roster-store.mjs";
+import { assertControlCaller, assertOnDutyRouter, buildControllerRecord, getRosterPath, readRoster } from "../runtime/roster-store.mjs";
+export { assertControlCaller, assertOnDutyRouter, getRosterPath, readRoster } from "../runtime/roster-store.mjs";
 export { inspectTerminalInstance, rowBelongsToWorkspace } from "../orca/identity.mjs";
 export { syncMemberSessionFromHost, verifyAndPinMemberLiveInstance } from "./session-sync.mjs";
 
@@ -40,7 +40,7 @@ export { buildMinimalLaunchPrompt } from "../packs/registry.mjs";
 import { assertSinglePmReservation, resolveLaunchSeatTier, resolvePolicyPack, selectedPackId } from "./policy.mjs";
 
 const ROLE_LABELS = {
-  secretary: "秘书",
+  router: "router",
   pm: "pm",
   frontend: "前端",
   backend: "后端",
@@ -55,7 +55,7 @@ export function assertNotHermesChat(session) {
   if (session && session.surface === "chat" && String(session.agent || "").toLowerCase() === "hermes") {
     throw new OrcaTeamError(
       "ERR_HERMES_CHAT_UNSUPPORTED",
-      "Hermes Chat cannot execute Orca commands as itself in Orca v1.4.290 and cannot hold the on-duty secretary role."
+      "Hermes Chat cannot execute Orca commands as itself in Orca v1.4.290 and cannot hold the on-duty router role."
     );
   }
 }
@@ -89,7 +89,7 @@ function findActiveBusinessMemberForSession(roster, session) {
   const addr = session.deliverableAddress || (session.surface === "terminal" ? (session.terminalHandle || session.address) : session.address) || null;
   const bareSess = session.orcaSessionId ? String(session.orcaSessionId).replace(/^orca_session_id:/, "").trim() : null;
   for (const mem of Object.values(roster.members || {})) {
-    if (!mem || mem.role === "secretary" || mem.status === "retired") continue;
+    if (!mem || mem.role === "router" || mem.status === "retired") continue;
     if (callerMatchesRecord(session, mem, { allowUnpinnedSession: true })) return mem;
     if (addr && (mem.address === addr || (mem.terminal_handle && mem.terminal_handle === addr))) return mem;
     if (bareSess && mem.orca_session_id && mem.orca_session_id === bareSess && (!session.surface || mem.surface === session.surface)) {
@@ -99,13 +99,13 @@ function findActiveBusinessMemberForSession(roster, session) {
   return null;
 }
 
-export function secretaryBind({ runtimeDir, workspace, caller, orchestration = null, packId = null,
+export function routerBind({ runtimeDir, workspace, caller, orchestration = null, packId = null,
   packSource = packId ? "round" : "config", title = null, homeDir = null, sessionDir = null, lockOptions = {} } = {}) {
   if (!workspace || !workspace.key || !workspace.address?.worktree) {
-    throw new OrcaTeamError("ERR_WORKSPACE_NOT_FOUND", "Verified workspace identity is required to bind secretary.");
+    throw new OrcaTeamError("ERR_WORKSPACE_NOT_FOUND", "Verified workspace identity is required to bind router.");
   }
   if (!caller || !caller.address) {
-    throw new OrcaTeamError("ERR_CALLER_UNVERIFIED", "Verified live caller session is required to bind secretary.");
+    throw new OrcaTeamError("ERR_CALLER_UNVERIFIED", "Verified live caller session is required to bind router.");
   }
   assertNotHermesChat(caller);
 
@@ -113,55 +113,55 @@ export function secretaryBind({ runtimeDir, workspace, caller, orchestration = n
   try {
     assertRuntimeConsistent(runtimeDir);
     const existing = readRoster(runtimeDir);
-    if (existing && existing.secretary) {
+    if (existing && existing.router) {
       throw new OrcaTeamError(
-        "ERR_SECRETARY_ALREADY_BOUND",
-        `Workspace "${workspace.key}" already has an active secretary tenure "${existing.secretary.tenure_id}". Use secretary transfer or takeover instead.`,
-        { tenureId: existing.secretary.tenure_id, address: existing.secretary.address }
+        "ERR_ROUTER_ALREADY_BOUND",
+        `Workspace "${workspace.key}" already has an active router tenure "${existing.router.tenure_id}". Use router transfer or takeover instead.`,
+        { tenureId: existing.router.tenure_id, address: existing.router.address }
       );
     }
     const existingBusiness = findActiveBusinessMemberForSession(existing, caller);
     if (existingBusiness) {
       throw new OrcaTeamError(
         "ERR_ALREADY_IN_ROSTER",
-        `Session "${caller.address}" is currently active as role "${existingBusiness.role}" (${existingBusiness.member_id}); run "member leave" first before binding as on-duty secretary.`,
+        `Session "${caller.address}" is currently active as role "${existingBusiness.role}" (${existingBusiness.member_id}); run "member leave" first before binding as on-duty router.`,
         { memberId: existingBusiness.member_id, role: existingBusiness.role, seatId: existingBusiness.seat_id }
       );
     }
 
     const tenureId = makeId("ten");
-    const memberId = makeId("mem_sec");
+    const memberId = makeId("mem_router");
     const now = new Date().toISOString();
 
-    const secSurface = caller.surface || "terminal";
-    const secDeliverable = caller.deliverableAddress || (secSurface === "terminal" ? (caller.terminalHandle || caller.address) : caller.address);
-    const secMailSender = caller.mailSenderAddress || caller.address;
+    const routerSurface = caller.surface || "terminal";
+    const routerDeliverable = caller.deliverableAddress || (routerSurface === "terminal" ? (caller.terminalHandle || caller.address) : caller.address);
+    const routerMailSender = caller.mailSenderAddress || caller.address;
 
-    const secretaryRecord = {
+    const routerRecord = {
       tenure_id: tenureId,
       member_id: memberId,
-      address: secDeliverable,
-      terminal_handle: secSurface === "terminal" ? secDeliverable : null,
-      mail_sender_address: secMailSender,
+      address: routerDeliverable,
+      terminal_handle: routerSurface === "terminal" ? routerDeliverable : null,
+      mail_sender_address: routerMailSender,
       orca_session_id: caller.orcaSessionId || null,
-      surface: secSurface,
+      surface: routerSurface,
       agent: caller.agent || null,
       session_ref: caller.sessionRef || null,
       updated_at: now
     };
-    const secretaryMember = {
+    const routerMember = {
       member_id: memberId,
       seat_id: null,
       managed: false,
       gen: null,
-      role: "secretary",
+      role: "router",
       candidate_id: null,
       agent: caller.agent || null,
       model: null,
-      surface: secSurface,
-      address: secDeliverable,
-      terminal_handle: secSurface === "terminal" ? secDeliverable : null,
-      mail_sender_address: secMailSender,
+      surface: routerSurface,
+      address: routerDeliverable,
+      terminal_handle: routerSurface === "terminal" ? routerDeliverable : null,
+      mail_sender_address: routerMailSender,
       orca_session_id: caller.orcaSessionId || null,
       pty_id: caller.ptyId || null,
       incarnation_id: caller.incarnationId || null,
@@ -174,20 +174,20 @@ export function secretaryBind({ runtimeDir, workspace, caller, orchestration = n
       retired_at: null
     };
 
-    const isLateBind = Boolean(existing && !existing.secretary);
+    const isLateBind = Boolean(existing && !existing.router);
     let roster;
     if (isLateBind) {
-      // Late secretary binding on a cold-started workspace (ADR 0006): preserve ALL existing
+      // Late router binding on a cold-started workspace (ADR 0006): preserve ALL existing
       // seats, members, rounds, and the active round's confirmed Session Schedule!
       roster = existing;
-      roster.secretary = secretaryRecord;
+      roster.router = routerRecord;
       roster.members = roster.members || {};
-      roster.members[memberId] = secretaryMember;
+      roster.members[memberId] = routerMember;
       roster.tenure_history = Array.isArray(roster.tenure_history) ? roster.tenure_history : [];
       roster.tenure_history.push({
         tenure_id: tenureId,
         member_id: memberId,
-        address: secDeliverable,
+        address: routerDeliverable,
         started_at: now,
         kind: "late_bind"
       });
@@ -205,14 +205,14 @@ export function secretaryBind({ runtimeDir, workspace, caller, orchestration = n
         active_orchestration: orchestration
           ? { id: orchestration.id, source: orchestration.source, sha256: orchestration.sha256 }
           : { id: "default", source: "unset", sha256: null },
-        secretary: secretaryRecord,
+        router: routerRecord,
         seats: {},
         members: {
-          [memberId]: secretaryMember
+          [memberId]: routerMember
         },
         unmanaged_labels: {},
         tenure_history: [
-          { tenure_id: tenureId, member_id: memberId, address: secDeliverable, started_at: now, kind: "bind" }
+          { tenure_id: tenureId, member_id: memberId, address: routerDeliverable, started_at: now, kind: "bind" }
         ]
       };
       if (packId && packId !== roster.active_orchestration.id) {
@@ -228,7 +228,7 @@ export function secretaryBind({ runtimeDir, workspace, caller, orchestration = n
   }
 }
 
-export function secretaryTransfer({
+export function routerTransfer({
   runtimeDir,
   caller,
   toSession,
@@ -238,13 +238,13 @@ export function secretaryTransfer({
   lockOptions = {}
 } = {}) {
   if (!handoffId || !String(handoffId).trim()) {
-    throw new OrcaTeamError("ERR_MISSING_HANDOFF_ID", "secretary transfer requires a handoff_id.");
+    throw new OrcaTeamError("ERR_MISSING_HANDOFF_ID", "router transfer requires a handoff_id.");
   }
   if (!approvalRef || !String(approvalRef).trim()) {
-    throw new OrcaTeamError("ERR_MISSING_APPROVAL", "secretary transfer requires explicit user designation (--approval-ref).");
+    throw new OrcaTeamError("ERR_MISSING_APPROVAL", "router transfer requires explicit user designation (--approval-ref).");
   }
   if (!toSession || !toSession.address) {
-    throw new OrcaTeamError("ERR_INVALID_TARGET", "secretary transfer requires a verified same-workspace target session.");
+    throw new OrcaTeamError("ERR_INVALID_TARGET", "router transfer requires a verified same-workspace target session.");
   }
   assertNotHermesChat(toSession);
 
@@ -252,29 +252,29 @@ export function secretaryTransfer({
   try {
     assertRuntimeConsistent(runtimeDir);
     const roster = readRoster(runtimeDir);
-    const oldSec = assertOnDutySecretary(roster, caller);
+    const oldRouter = assertOnDutyRouter(roster, caller);
     const targetBusiness = findActiveBusinessMemberForSession(roster, toSession);
     if (targetBusiness) {
       throw new OrcaTeamError(
         "ERR_ALREADY_IN_ROSTER",
-        `Target session "${toSession.address}" is currently active as role "${targetBusiness.role}" (${targetBusiness.member_id}); retire or leave that role before transferring secretary tenure.`,
+        `Target session "${toSession.address}" is currently active as role "${targetBusiness.role}" (${targetBusiness.member_id}); retire or leave that role before transferring router tenure.`,
         { memberId: targetBusiness.member_id, role: targetBusiness.role, seatId: targetBusiness.seat_id }
       );
     }
     const round = ensureActiveRoundInRoster(roster);
     const now = new Date().toISOString();
 
-    if (roster.members[oldSec.member_id]) {
-      roster.members[oldSec.member_id].status = "retired";
-      roster.members[oldSec.member_id].retired_at = now;
+    if (roster.members[oldRouter.member_id]) {
+      roster.members[oldRouter.member_id].status = "retired";
+      roster.members[oldRouter.member_id].retired_at = now;
     }
 
     const newTenureId = makeId("ten");
-    const newMemberId = makeId("mem_sec");
+    const newMemberId = makeId("mem_router");
     const nextSurface = toSession.surface || "terminal";
     const nextDeliverable = toSession.deliverableAddress || toSession.terminalHandle || toSession.address;
     const nextMailSender = toSession.mailSenderAddress || toSession.address;
-    roster.secretary = {
+    roster.router = {
       tenure_id: newTenureId,
       member_id: newMemberId,
       address: nextDeliverable,
@@ -291,7 +291,7 @@ export function secretaryTransfer({
       seat_id: null,
       managed: false,
       gen: null,
-      role: "secretary",
+      role: "router",
       candidate_id: null,
       agent: toSession.agent || null,
       model: null,
@@ -313,7 +313,7 @@ export function secretaryTransfer({
     roster.tenure_history = roster.tenure_history || [];
     roster.tenure_history.push({
       tenure_id: newTenureId,
-      previous_tenure_id: oldSec.tenure_id,
+      previous_tenure_id: oldRouter.tenure_id,
       member_id: newMemberId,
       address: toSession.address,
       handoff_id: handoffId,
@@ -322,17 +322,17 @@ export function secretaryTransfer({
       kind: "transfer"
     });
 
-    round.secretary_member_ids.push(newMemberId);
+    round.router_member_ids.push(newMemberId);
     roster.members[newMemberId].round_id = round.round_id;
     const logRes = saveRosterWithSessionLogs({ runtimeDir, roster, homeDir, sessionDir,
-      roundIds: memberRoundIds(roster, roster.members[oldSec.member_id]) });
+      roundIds: memberRoundIds(roster, roster.members[oldRouter.member_id]) });
     return withSessionLogWarning(roster, logRes);
   } finally {
     lock.release();
   }
 }
 
-export async function secretaryTakeover({
+export async function routerTakeover({
   runtimeDir,
   orcaClient = null,
   workspace,
@@ -344,55 +344,55 @@ export async function secretaryTakeover({
   if (!approvalRef || !String(approvalRef).trim()) {
     throw new OrcaTeamError(
       "ERR_MISSING_APPROVAL",
-      "Unreachable-secretary takeover requires explicit user designation (--approval-ref); PM never auto-promotes."
+      "Unreachable-router takeover requires explicit user designation (--approval-ref); PM never auto-promotes."
     );
   }
   if (!caller || !caller.address) {
-    throw new OrcaTeamError("ERR_CALLER_UNVERIFIED", "secretary takeover must be run by the user-designated live session.");
+    throw new OrcaTeamError("ERR_CALLER_UNVERIFIED", "router takeover must be run by the user-designated live session.");
   }
   assertNotHermesChat(caller);
 
   const preRoster = readRoster(runtimeDir);
-  if (!preRoster || !preRoster.secretary) {
-    throw new OrcaTeamError("ERR_ROSTER_NOT_INITIALIZED", "Cannot take over an unbound workspace; use secretary bind.");
+  if (!preRoster || !preRoster.router) {
+    throw new OrcaTeamError("ERR_ROSTER_NOT_INITIALIZED", "Cannot take over an unbound workspace; use router bind.");
   }
-  const expectedOldTenureId = preRoster.secretary.tenure_id;
+  const expectedOldTenureId = preRoster.router.tenure_id;
 
-  // Verify old secretary is actually confirmed absent/disconnected (NEVER treat transient RPC failure as offline!)
+  // Verify old router is actually confirmed absent/disconnected (NEVER treat transient RPC failure as offline!)
   if (orcaClient) {
-    const oldSec = preRoster.secretary;
-    if (oldSec.surface === "terminal" && oldSec.address?.startsWith("term_")) {
-      const liveOld = await inspectTerminalInstance(orcaClient, oldSec.address, workspace, { strictRpc: true });
+    const oldRouter = preRoster.router;
+    if (oldRouter.surface === "terminal" && oldRouter.address?.startsWith("term_")) {
+      const liveOld = await inspectTerminalInstance(orcaClient, oldRouter.address, workspace, { strictRpc: true });
       const stillSameLive =
         liveOld &&
         isTerminalLive(liveOld) &&
-        (!oldSec.session_ref ||
+        (!oldRouter.session_ref ||
           !liveOld.sessionRef ||
-          sessionRefsMatch(oldSec.session_ref, liveOld.sessionRef, { allowUnpinnedSession: !oldSec.orca_session_id }));
+          sessionRefsMatch(oldRouter.session_ref, liveOld.sessionRef, { allowUnpinnedSession: !oldRouter.orca_session_id }));
       if (stillSameLive) {
         throw new OrcaTeamError(
-          "ERR_OLD_SECRETARY_STILL_LIVE",
-          `Current secretary "${oldSec.address}" is still live and connected; use orderly secretary transfer instead of takeover.`,
-          { oldAddress: oldSec.address, oldTenureId: oldSec.tenure_id }
+          "ERR_OLD_ROUTER_STILL_LIVE",
+          `Current router "${oldRouter.address}" is still live and connected; use orderly router transfer instead of takeover.`,
+          { oldAddress: oldRouter.address, oldTenureId: oldRouter.tenure_id }
         );
       }
-    } else if (oldSec.surface === "chat" && oldSec.address) {
-      const bareId = oldSec.address.replace(/^orca_session_id:/, "");
+    } else if (oldRouter.surface === "chat" && oldRouter.address) {
+      const bareId = oldRouter.address.replace(/^orca_session_id:/, "");
       const agentRes = await orcaClient.agentList(
         workspace?.address?.worktree
           ? { worktree: workspace.address.worktree, environment: workspace.address.environment || undefined }
           : {}
       );
       if (!agentRes || agentRes.ok !== true) {
-        throw new OrcaTeamError("ERR_HOST_UNAVAILABLE", "Cannot verify Chat secretary liveness; refusing takeover.");
+        throw new OrcaTeamError("ERR_HOST_UNAVAILABLE", "Cannot verify Chat router liveness; refusing takeover.");
       }
       const stillLiveChat = (agentRes.result?.agents || []).some(
         (a) => (a.orcaSessionId || "").replace(/^orca_session_id:/, "") === bareId && a.sleeping !== true
       );
       if (stillLiveChat) {
         throw new OrcaTeamError(
-          "ERR_OLD_SECRETARY_STILL_LIVE",
-          `Current Chat secretary "${oldSec.address}" is still active; use orderly secretary transfer instead of takeover.`
+          "ERR_OLD_ROUTER_STILL_LIVE",
+          `Current Chat router "${oldRouter.address}" is still active; use orderly router transfer instead of takeover.`
         );
       }
     }
@@ -402,13 +402,13 @@ export async function secretaryTakeover({
   try {
     assertRuntimeConsistent(runtimeDir);
     const roster = readRoster(runtimeDir);
-    if (!roster || !roster.secretary) {
-      throw new OrcaTeamError("ERR_ROSTER_NOT_INITIALIZED", "Cannot take over an unbound workspace; use secretary bind.");
+    if (!roster || !roster.router) {
+      throw new OrcaTeamError("ERR_ROSTER_NOT_INITIALIZED", "Cannot take over an unbound workspace; use router bind.");
     }
-    if (roster.secretary.tenure_id !== expectedOldTenureId) {
+    if (roster.router.tenure_id !== expectedOldTenureId) {
       throw new OrcaTeamError(
         "ERR_TENURE_CHANGED",
-        `Secretary tenure changed concurrently ("${expectedOldTenureId}" -> "${roster.secretary.tenure_id}"); re-verify before taking over.`
+        `Router tenure changed concurrently ("${expectedOldTenureId}" -> "${roster.router.tenure_id}"); re-verify before taking over.`
       );
     }
     if (workspace?.key && roster.workspace_key !== workspace.key) {
@@ -418,25 +418,25 @@ export async function secretaryTakeover({
     if (callerBusiness) {
       throw new OrcaTeamError(
         "ERR_ALREADY_IN_ROSTER",
-        `Session "${caller.address}" is currently active as role "${callerBusiness.role}" (${callerBusiness.member_id}); leave that role before taking over secretary tenure.`,
+        `Session "${caller.address}" is currently active as role "${callerBusiness.role}" (${callerBusiness.member_id}); leave that role before taking over router tenure.`,
         { memberId: callerBusiness.member_id, role: callerBusiness.role, seatId: callerBusiness.seat_id }
       );
     }
 
-    const oldSec = roster.secretary;
+    const oldRouter = roster.router;
     const round = ensureActiveRoundInRoster(roster);
     const now = new Date().toISOString();
-    if (roster.members[oldSec.member_id]) {
-      roster.members[oldSec.member_id].status = "retired";
-      roster.members[oldSec.member_id].retired_at = now;
+    if (roster.members[oldRouter.member_id]) {
+      roster.members[oldRouter.member_id].status = "retired";
+      roster.members[oldRouter.member_id].retired_at = now;
     }
 
     const newTenureId = makeId("ten");
-    const newMemberId = makeId("mem_sec");
+    const newMemberId = makeId("mem_router");
     const takeSurface = caller.surface || "terminal";
     const takeDeliverable = caller.deliverableAddress || (takeSurface === "terminal" ? (caller.terminalHandle || caller.address) : caller.address);
     const takeMailSender = caller.mailSenderAddress || caller.address;
-    roster.secretary = {
+    roster.router = {
       tenure_id: newTenureId,
       member_id: newMemberId,
       address: takeDeliverable,
@@ -453,7 +453,7 @@ export async function secretaryTakeover({
       seat_id: null,
       managed: false,
       gen: null,
-      role: "secretary",
+      role: "router",
       candidate_id: null,
       agent: caller.agent || null,
       model: null,
@@ -475,7 +475,7 @@ export async function secretaryTakeover({
     roster.tenure_history = roster.tenure_history || [];
     roster.tenure_history.push({
       tenure_id: newTenureId,
-      previous_tenure_id: oldSec.tenure_id,
+      previous_tenure_id: oldRouter.tenure_id,
       member_id: newMemberId,
       address: caller.address,
       approval_ref: approvalRef,
@@ -483,10 +483,10 @@ export async function secretaryTakeover({
       kind: "takeover"
     });
 
-    round.secretary_member_ids.push(newMemberId);
+    round.router_member_ids.push(newMemberId);
     roster.members[newMemberId].round_id = round.round_id;
     const logRes = saveRosterWithSessionLogs({ runtimeDir, roster, homeDir, sessionDir,
-      roundIds: memberRoundIds(roster, roster.members[oldSec.member_id]) });
+      roundIds: memberRoundIds(roster, roster.members[oldRouter.member_id]) });
     return withSessionLogWarning(roster, logRes);
   } finally {
     lock.release();
@@ -719,8 +719,8 @@ export async function spawnMember({
         session_ref: ctrl.session_ref || null
       };
       canonicalRole = canonicalSeatRole(role, effectivePack, roster, { homeDir, workspaceRoot: workspace?.workspaceRoot || null });
-      if (canonicalRole === "secretary") {
-        throw new OrcaTeamError("ERR_CANNOT_SPAWN_SECOND_SECRETARY", "Use secretary transfer or takeover to replace the secretary.");
+      if (canonicalRole === "router") {
+        throw new OrcaTeamError("ERR_CANNOT_SPAWN_SECOND_ROUTER", "Use router transfer or takeover to replace the router.");
       }
       if (!recoveredOp) {
         const lockEffective = reloadDiskEffectiveIfApplicable({
@@ -790,7 +790,7 @@ export async function spawnMember({
         spec_path: effectiveSpecPath || null,
         pre_allocated_packet_id: effectivePrePacketId || null,
         gen: 1,
-        tenure_id: roster.secretary?.tenure_id || null,
+        tenure_id: roster.router?.tenure_id || null,
         opened_by: openerRecord,
         launch_params: launchFingerprint,
         recovery_operation_id: retryLaunch || recoveredOp?.recovery_operation_id || null,
@@ -1309,10 +1309,10 @@ export async function joinMember({
   const prePackId = pack?.pack_id || selectedPackId(pack, preRoster);
   const effectivePack = pack || loadPackSafe(prePackId, { homeDir, workspaceRoot: workspace?.workspaceRoot || null });
   const canonicalRole = canonicalSeatRole(role, effectivePack, preRoster, { homeDir, workspaceRoot: workspace?.workspaceRoot || null });
-  if (canonicalRole === "secretary") {
+  if (canonicalRole === "router") {
     throw new OrcaTeamError(
-      "ERR_USE_SECRETARY_BIND",
-      'Use "secretary bind" to bind this pane as the on-duty secretary (supports tenure transfer/takeover).'
+      "ERR_USE_ROUTER_BIND",
+      'Use "router bind" to bind this pane as the on-duty router (supports tenure transfer/takeover).'
     );
   }
   if (effectivePack?.roles && !Object.hasOwn(effectivePack.roles, canonicalRole)) {
@@ -1330,7 +1330,7 @@ export async function joinMember({
     throw new OrcaTeamError(
       "ERR_UNKNOWN_ROLE",
       `Role "${canonicalRole}" is not defined in strategy "${effectivePack.pack_id}".`,
-      { role: canonicalRole, packId: effectivePack.pack_id, availableRoles: Object.keys(effectivePack.roles).filter((r) => r !== "secretary") }
+      { role: canonicalRole, packId: effectivePack.pack_id, availableRoles: Object.keys(effectivePack.roles).filter((r) => r !== "router") }
     );
   }
   const cleanCandidateId = candidateId !== null && candidateId !== undefined && String(candidateId).trim() !== ""
@@ -1372,15 +1372,15 @@ export async function joinMember({
       ? buildControllerRecord(roster, caller)
       : assertControlCaller(roster, caller, { allowSoftOpen: true, action: "open" });
 
-    // 1. Prevent dual-identity with active on-duty secretary
+    // 1. Prevent dual-identity with active on-duty router
     if (
-      roster.secretary &&
-      (mailAddressMatchesRecord(targetInfo.deliverable, roster.secretary) ||
-        (targetInfo.isSelfJoin && callerMatchesRecord(caller, roster.secretary, { allowUnpinnedSession: true })))
+      roster.router &&
+      (mailAddressMatchesRecord(targetInfo.deliverable, roster.router) ||
+        (targetInfo.isSelfJoin && callerMatchesRecord(caller, roster.router, { allowUnpinnedSession: true })))
     ) {
       throw new OrcaTeamError(
-        "ERR_SECRETARY_CANNOT_JOIN_ROLE",
-        `Session "${targetInfo.deliverable}" is the active on-duty secretary and cannot simultaneously join role "${canonicalRole}".`,
+        "ERR_ROUTER_CANNOT_JOIN_ROLE",
+        `Session "${targetInfo.deliverable}" is the active on-duty router and cannot simultaneously join role "${canonicalRole}".`,
         { address: targetInfo.deliverable, role: canonicalRole }
       );
     }
@@ -1409,7 +1409,7 @@ export async function joinMember({
         m &&
         m.status === "retired" &&
         m.origin !== "joined" &&
-        m.role !== "secretary" &&
+        m.role !== "router" &&
         m.session_ref &&
         targetInfo.sessionRef &&
         sessionRefsMatch(m.session_ref, targetInfo.sessionRef, { allowUnpinnedSession: false })
@@ -1453,7 +1453,7 @@ export async function joinMember({
     }
 
     // ADR 0009: Enforce Pure Home Workspace boundary for user-opened pane joins under "new" isolation mode.
-    // On a Git Home Workspace, only "home"-placed roles (secretary via secretary bind, pm primary+deputy,
+    // On a Git Home Workspace, only "home"-placed roles (router via router bind, pm primary+deputy,
     // or custom roles explicitly setting worktree_placement: "home") may join when "new" isolation is active.
     if (isGitHome && isOnHomeWorkspace && rolePlacement === "task") {
       const existingTaskForJoin = resolvedTaskId ? roster.tasks?.[resolvedTaskId] : null;
@@ -1682,7 +1682,7 @@ export function leaveMember({
     const target = Object.values(roster.members || {}).find(
       (m) =>
         m &&
-        m.role !== "secretary" &&
+        m.role !== "router" &&
         m.status !== "retired" &&
         callerMatchesRecord(caller, m, { allowUnpinnedSession: true })
     ) || null;
@@ -1836,7 +1836,7 @@ export function finishForwardedTask({
   }
 }
 
-function verifyChatStopMessage({ runtimeDir, roster, sec, target, stopMsgId, verifiedStopMessage, retireRequestId = null }) {
+function verifyChatStopMessage({ runtimeDir, roster, controller, target, stopMsgId, verifiedStopMessage, retireRequestId = null }) {
   if (!stopMsgId || !verifiedStopMessage) {
     throw new OrcaTeamError(
       "ERR_NO_CHAT_CLOSE",
@@ -1854,11 +1854,11 @@ function verifyChatStopMessage({ runtimeDir, roster, sec, target, stopMsgId, ver
       { memberId: target.member_id, stopMsgId, from: verifiedStopMessage.from, expected: target.address }
     );
   }
-  if (!mailAddressMatchesRecord(verifiedStopMessage.to, sec)) {
+  if (!mailAddressMatchesRecord(verifiedStopMessage.to, controller)) {
     throw new OrcaTeamError(
       "ERR_STOP_RECIPIENT_MISMATCH",
-      `Stop reply "${stopMsgId}" was addressed to "${verifiedStopMessage.to || "missing"}", not on-duty secretary "${sec.address}".`,
-      { memberId: target.member_id, stopMsgId, to: verifiedStopMessage.to || null, expected: sec.address }
+      `Stop reply "${stopMsgId}" was addressed to "${verifiedStopMessage.to || "missing"}", not on-duty router "${controller.address}".`,
+      { memberId: target.member_id, stopMsgId, to: verifiedStopMessage.to || null, expected: controller.address }
     );
   }
   if (roster.consumed_stop_msg_ids?.[stopMsgId]) {
@@ -1969,8 +1969,8 @@ function resolveCloseTarget(roster, caller, memberId, hasVerifiedStopReceipt) {
     hasVerifiedStopReceipt,
     action: "close"
   });
-  if ((roster.secretary && memberId === roster.secretary.member_id) || (ctrl.member_id && memberId === ctrl.member_id)) {
-    throw new OrcaTeamError("ERR_CANNOT_CLOSE_SECRETARY", "Controller cannot close its own or the active secretary session.");
+  if ((roster.router && memberId === roster.router.member_id) || (ctrl.member_id && memberId === ctrl.member_id)) {
+    throw new OrcaTeamError("ERR_CANNOT_CLOSE_ROUTER", "Controller cannot close its own or the active router session.");
   }
   if (!target) {
     throw new OrcaTeamError("ERR_MEMBER_NOT_FOUND", `Member "${memberId}" not found in roster.`, { memberId });
@@ -2002,8 +2002,8 @@ function resolveCloseTarget(roster, caller, memberId, hasVerifiedStopReceipt) {
       { memberId, status: target.status }
     );
   }
-  if (target.address === ctrl.address || (roster.secretary && target.address === roster.secretary.address)) {
-    throw new OrcaTeamError("ERR_CANNOT_CLOSE_SECRETARY", "Refusing to close the active controller/secretary session.");
+  if (target.address === ctrl.address || (roster.router && target.address === roster.router.address)) {
+    throw new OrcaTeamError("ERR_CANNOT_CLOSE_ROUTER", "Refusing to close the active controller/router session.");
   }
   return { target, seat, ctrl };
 }
@@ -2137,7 +2137,7 @@ export async function closeMember({
             { memberId: target.member_id, surface: target.surface, origin: target.origin, requiresStopMsgId: true }
           );
         }
-        verifyChatStopMessage({ runtimeDir, roster, sec: ctrl, target, stopMsgId, verifiedStopMessage, retireRequestId });
+        verifyChatStopMessage({ runtimeDir, roster, controller: ctrl, target, stopMsgId, verifiedStopMessage, retireRequestId });
         const retiredAt = new Date().toISOString();
         target.status = "retired";
         target.retired_at = retiredAt;
@@ -2166,7 +2166,7 @@ export async function closeMember({
         }, logRes);
       }
       if (target.surface === "chat") {
-        verifyChatStopMessage({ runtimeDir, roster, sec: ctrl, target, stopMsgId, verifiedStopMessage, retireRequestId });
+        verifyChatStopMessage({ runtimeDir, roster, controller: ctrl, target, stopMsgId, verifiedStopMessage, retireRequestId });
         const retiredAt = new Date().toISOString();
         target.status = "retired";
         target.retired_at = retiredAt;
@@ -2551,22 +2551,22 @@ export async function listRoster({
   };
 
   const hostVerified = Boolean(orcaClient && workspace);
-  const secLiveInfo = roster?.secretary && hostVerified ? (liveHostByAddress.get(roster.secretary.address) || null) : null;
-  const secretaryStatus = !roster?.secretary
+  const routerLiveInfo = roster?.router && hostVerified ? (liveHostByAddress.get(roster.router.address) || null) : null;
+  const routerStatus = !roster?.router
     ? "unbound"
-    : (!hostVerified ? "unverifiable" : (secLiveInfo?.live ? "active" : "offline"));
+    : (!hostVerified ? "unverifiable" : (routerLiveInfo?.live ? "active" : "offline"));
 
   return {
     workspace_key: roster?.workspace_key || workspace?.key || null,
-    secretary_status: secretaryStatus,
-    secretary_address: roster?.secretary?.address || null,
-    secretary: roster?.secretary
+    router_status: routerStatus,
+    router_address: roster?.router?.address || null,
+    router: roster?.router
       ? {
-          ...roster.secretary,
+          ...roster.router,
           ...(hostVerified
             ? {
-                live_on_host: Boolean(secLiveInfo?.live),
-                live_session_ref: secLiveInfo?.session_ref || null
+                live_on_host: Boolean(routerLiveInfo?.live),
+                live_session_ref: routerLiveInfo?.session_ref || null
               }
             : {})
         }
@@ -2692,8 +2692,8 @@ export async function reconcileRoster({
     const dirtyRounds = new Set([activeRound.round_id]);
 
     for (const mem of Object.values(roster.members || {})) {
-      const isTerminalSecretary = Boolean(roster.secretary && mem.member_id === roster.secretary.member_id && mem.surface === "terminal");
-      if (mem.status === "retired" || (!mem.managed && !isTerminalSecretary)) continue;
+      const isTerminalRouter = Boolean(roster.router && mem.member_id === roster.router.member_id && mem.surface === "terminal");
+      if (mem.status === "retired" || (!mem.managed && !isTerminalRouter)) continue;
       let sameInstance = false;
       let matchedTerm = null;
       if (mem.surface === "terminal") {
@@ -2726,8 +2726,8 @@ export async function reconcileRoster({
           try {
             const result = verifyAndPinMemberLiveInstance({ member: mem, liveInst, workspace });
             if (result.pinned) for (const id of memberRoundIds(roster, mem)) dirtyRounds.add(id);
-            if (isTerminalSecretary) {
-              verifyAndPinMemberLiveInstance({ member: roster.secretary, liveInst, workspace });
+            if (isTerminalRouter) {
+              verifyAndPinMemberLiveInstance({ member: roster.router, liveInst, workspace });
             }
             sameInstance = true;
           } catch (err) {
@@ -2735,8 +2735,8 @@ export async function reconcileRoster({
           }
         }
 
-        // The on-duty secretary is pinned here but is not a managed seat.
-        if (isTerminalSecretary) continue;
+        // The on-duty router is pinned here but is not a managed seat.
+        if (isTerminalRouter) continue;
       } else if (mem.surface === "chat") {
         const bareId = (mem.address || "").replace(/^orca_session_id:/, "");
         const matches = liveAgents.filter(
@@ -2957,7 +2957,7 @@ export async function resetWorkspaceRoster({
         const member = seat.current_member_id ? roster.members?.[seat.current_member_id] : null;
         if (!member || !member.managed) continue;
         if (member.origin === "joined") continue;
-        if (roster.secretary && member.member_id === roster.secretary.member_id) continue;
+        if (roster.router && member.member_id === roster.router.member_id) continue;
         if (ctrl.member_id && member.member_id === ctrl.member_id) continue;
         if (targetRoundId && member.round_id && member.round_id !== targetRoundId) continue;
         if (!["active", "unverified", "pending_handoff"].includes(member.status)) continue;
@@ -3066,7 +3066,7 @@ export async function resetWorkspaceRoster({
       // Capture active_worker_policies for any pack that still has surviving non-retired managed members.
       const survivingPacks = new Set();
       for (const mem of Object.values(roster.members || {})) {
-        if (!mem.managed || (roster.secretary && mem.member_id === roster.secretary.member_id) || mem.status === "retired") continue;
+        if (!mem.managed || (roster.router && mem.member_id === roster.router.member_id) || mem.status === "retired") continue;
         const seat = mem.seat_id ? roster.seats?.[mem.seat_id] : null;
         const pid = seat?.pack_id || mem.pack_id || roster.active_orchestration?.id || "default";
         survivingPacks.add(pid);

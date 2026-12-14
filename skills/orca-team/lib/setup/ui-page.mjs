@@ -1014,7 +1014,7 @@ export function renderSetupUiHtml({ token }) {
       positionFloatingMenu(anchorEl, minWidth);
     }
 
-    function openSkillMultiMenu({ key, anchorEl, roleObj, allowedSkills, isSecretary, onChange }) {
+    function openSkillMultiMenu({ key, anchorEl, roleObj, allowedSkills, isRouter, onChange }) {
       if (floatState.open && floatState.key === key) {
         closeFloatingMenu();
         return;
@@ -1072,14 +1072,14 @@ export function renderSetupUiHtml({ token }) {
       menu.innerHTML =
         '<div class="float-head">' +
           '<div class="float-head-title">' +
-            '<span>' + (isSecretary ? "秘书仅限 orca-team 技能" : "选择本岗位默认启用 Skill") + '</span>' +
+            '<span>' + (isRouter ? "router 仅限 orca-team 和 orca-team-setup" : "选择本岗位默认启用 Skill") + '</span>' +
             '<span data-skill-count></span>' +
           '</div>' +
           '<input type="text" class="float-search" placeholder="搜索本机已装 Skill..." />' +
         '</div>' +
         '<div class="float-list"></div>' +
         '<div class="float-foot">' +
-          '<input type="text" class="float-search" data-manual-skill placeholder="' + (isSecretary ? "如 orca-team" : "手动输入技能名，回车添加") + '" />' +
+          '<input type="text" class="float-search" data-manual-skill placeholder="' + (isRouter ? "如 orca-team" : "手动输入技能名，回车添加") + '" />' +
           '<button type="button" class="btn btn-sm btn-primary" data-close-skills>完成</button>' +
         '</div>';
 
@@ -1168,12 +1168,12 @@ export function renderSetupUiHtml({ token }) {
             '<div class="field-stack"><label>策略 ID（英文小写开头，如 <code>dual-analyst</code>、<code>pm-lite</code>）</label>' +
               '<input type="text" class="control-input" id="newPackId" placeholder="my-strategy" autocomplete="off" /></div>' +
             '<div class="field-stack"><label>策略名称</label>' +
-              '<input type="text" class="control-input sans" id="newPackTitle" placeholder="例如：双分析员只读共议 / 轻量无秘书开发" /></div>' +
+              '<input type="text" class="control-input sans" id="newPackTitle" placeholder="例如：双分析员只读共议 / 轻量无 router 开发" /></div>' +
             '<div class="field-stack"><label>策略目标简述（留空职责 MD 时 Agent 会按此代写并交你审核）</label>' +
-              '<input type="text" class="control-input sans" id="newPackDesc" placeholder="例如：不设秘书，由两名分析员分主副共议，不做代码写入" /></div>' +
+              '<input type="text" class="control-input sans" id="newPackDesc" placeholder="例如：不设 router，由两名分析员分主副共议，不做代码写入" /></div>' +
             '<div class="field-stack"><label>创建起点</label>' +
               '<div class="radio-row" id="newPackBaseRow">' +
-                '<label class="radio-card selected" data-base="blank"><input type="radio" name="npBase" value="blank" checked /><div><strong>从空白创建</strong><span>默认仅 1 个自定义入口角色，无秘书无 PM</span></div></label>' +
+                '<label class="radio-card selected" data-base="blank"><input type="radio" name="npBase" value="blank" checked /><div><strong>从空白创建</strong><span>默认仅 1 个自定义入口角色，无 router 无 PM</span></div></label>' +
                 existingIds.map((id) =>
                   '<label class="radio-card" data-base="' + escapeHtml(id) + '"><input type="radio" name="npBase" value="' + escapeHtml(id) + '" /><div><strong>克隆 ' + escapeHtml(id) + '</strong><span>复制其流程、角色与职责 MD</span></div></label>'
                 ).join("") +
@@ -1318,7 +1318,7 @@ export function renderSetupUiHtml({ token }) {
           title,
           summary,
           primary_deputy_mode: pd,
-          user_facing: pd || rawId === "secretary",
+          user_facing: pd || rawId === "router",
           enabled: true,
           default_active: defAct,
           default_skills: [],
@@ -1540,14 +1540,14 @@ export function renderSetupUiHtml({ token }) {
       document.getElementById("addCustomPackBtn").onclick = openNewPackModal;
     }
 
-    function renderSkillsCellHtml(r, rIdx, isSecretary) {
+    function renderSkillsCellHtml(r, rIdx, isRouter) {
       const chips = r.default_skills.map((sk) =>
         '<span class="skill-pill" title="' + escapeHtml(sk) + '">' +
           '<span>' + escapeHtml(sk) + '</span>' +
           '<button type="button" aria-label="移除 ' + escapeHtml(sk) + '" data-remove-skill="' + rIdx + ':' + escapeHtml(sk) + '">×</button>' +
         '</span>'
       ).join("");
-      const btnText = r.default_skills.length > 0 ? "+ 管理" : (isSecretary ? "默认无" : "+ 选择");
+      const btnText = r.default_skills.length > 0 ? "+ 管理" : (isRouter ? "默认无" : "+ 选择");
       return '<div class="skills-box">' +
         chips +
         '<button type="button" class="btn btn-sm" data-open-skills="' + rIdx + '">' + btnText + '</button>' +
@@ -1558,7 +1558,7 @@ export function renderSetupUiHtml({ token }) {
       const slot = panel.querySelector('[data-skills-slot="' + rIdx + '"]');
       if (!slot) return;
       const r = p.roles[rIdx];
-      slot.innerHTML = renderSkillsCellHtml(r, rIdx, r.role === "secretary");
+      slot.innerHTML = renderSkillsCellHtml(r, rIdx, r.role === "router");
       bindSkillsCellEvents(panel, p, rIdx);
     }
 
@@ -1566,9 +1566,9 @@ export function renderSetupUiHtml({ token }) {
       const slot = panel.querySelector('[data-skills-slot="' + rIdx + '"]');
       if (!slot) return;
       const r = p.roles[rIdx];
-      const isSecretary = r.role === "secretary";
+      const isRouter = r.role === "router";
       const localSkills = state.loaded.local_skills || [];
-      const allowedSkills = isSecretary
+      const allowedSkills = isRouter
         ? localSkills.filter((s) => s === "orca-team" || s === "orca-team-setup")
         : localSkills;
 
@@ -1588,7 +1588,7 @@ export function renderSetupUiHtml({ token }) {
             anchorEl: openBtn,
             roleObj: r,
             allowedSkills,
-            isSecretary,
+            isRouter,
             onChange: () => updateSkillsCellDom(panel, p, rIdx)
           });
         };
@@ -1693,7 +1693,7 @@ export function renderSetupUiHtml({ token }) {
               '<input type="checkbox" id="packMultiPmToggle" ' + (p.allow_multi_pm ? "checked" : "") + ' />' +
               '<span>允许多任务并行 PM（<code>allow_multi_pm</code>）</span>' +
             '</label>' +
-            '<div class="hint" style="margin-top:4px;">开启后 1 位秘书可在主控工作区同时开多个独立任务 PM（同任务主/副 PM 始终视为 1 个 PM 组）。</div>' +
+            '<div class="hint" style="margin-top:4px;">开启后 1 位 router 可在主控工作区同时开多个独立任务 PM（同任务主/副 PM 始终视为 1 个 PM 组）。</div>' +
           '</div>' +
           '<div class="field-stack">' +
             '<label>临时 Orca Worktree 模式（<code>task_worktree.mode</code>）</label>' +
@@ -1701,7 +1701,7 @@ export function renderSetupUiHtml({ token }) {
               '<span class="picker-btn-text">' + escapeHtml(
                 (p.task_worktree?.mode || "ask") === "ask" ? "ask（默认：开工确认表必问，动态选择）"
                 : p.task_worktree?.mode === "off" ? "off（默认留在当前工作区，可单次指定新开）"
-                : "auto（默认隔离模式：仅秘书与 PM 留主控区，其余全进子 Worktree）"
+                : "auto（默认隔离模式：仅 router 与 PM 留主控区，其余全进子 Worktree）"
               ) + '</span>' +
               '<span class="picker-btn-arrow"><span class="caret-icon"></span></span>' +
             '</button>' +
@@ -1732,7 +1732,7 @@ export function renderSetupUiHtml({ token }) {
       p.roles.forEach((r, rIdx) => {
         const cands = r.candidates.length ? r.candidates : [{ candidate_id: getDefaultAgentId(), agent: getDefaultAgentId(), model: null, effort: null, surface: null }];
         r.candidates = cands;
-        const isSecretary = r.role === "secretary";
+        const isRouter = r.role === "router";
         const hasRoleMd = Boolean(String(r.role_md || "").trim());
 
         html += '<div class="role-group">';
@@ -1772,7 +1772,7 @@ export function renderSetupUiHtml({ token }) {
 
           // 2. 默认状态
           html += '<div class="cell"><div class="cell-label">默认状态</div>';
-          if (isSecretary) {
+          if (isRouter) {
             html += '<div class="muted-cell"><span class="pill">当前会话</span></div>';
           } else if (isPrimary) {
             html += '<button type="button" class="picker-btn" data-pick-state="' + rIdx + '">' +
@@ -1839,7 +1839,7 @@ export function renderSetupUiHtml({ token }) {
           // 7. 默认启用 Skill
           html += '<div class="cell cell-skills"><div class="cell-label">默认启用 Skill</div>';
           if (isPrimary) {
-            html += '<div data-skills-slot="' + rIdx + '">' + renderSkillsCellHtml(r, rIdx, isSecretary) + '</div>';
+            html += '<div data-skills-slot="' + rIdx + '">' + renderSkillsCellHtml(r, rIdx, isRouter) + '</div>';
           } else {
             html += '<div class="muted-cell">共用本岗位 Skill</div>';
           }
@@ -1852,7 +1852,7 @@ export function renderSetupUiHtml({ token }) {
             '<div class="role-desc-left"><span class="role-desc-tag">说明：</span><span>' + desc + '</span></div>';
           if (isPrimary) {
             html += '<div class="role-desc-actions">';
-            if (!isSecretary) {
+            if (!isRouter) {
               html += '<button type="button" class="btn btn-sm" data-toggle-pd="' + rIdx + '">' + (r.primary_deputy_mode ? "主副: 开" : "主副: 关") + '</button>';
             }
             html += '<button type="button" class="btn btn-sm btn-soft" data-edit-role-md="' + rIdx + '">编辑职责 MD' + (hasRoleMd ? "" : "（待补全）") + '</button>';
@@ -1884,7 +1884,7 @@ export function renderSetupUiHtml({ token }) {
         const modeLabels = {
           ask: "ask（默认：开工确认表必问，动态选择）",
           off: "off（默认留在当前工作区，可单次指定新开）",
-          auto: "auto（默认隔离模式：仅秘书与 PM 留主控区，其余全进子 Worktree）"
+          auto: "auto（默认隔离模式：仅 router 与 PM 留主控区，其余全进子 Worktree）"
         };
         openSingleMenu({
           key: "twmode:" + p.pack_id,
@@ -1895,7 +1895,7 @@ export function renderSetupUiHtml({ token }) {
           options: [
             { value: "ask", label: "ask（开工必问，推荐）", sub: "开工确认表必带 Worktree 选择题，按轮次或按任务动态决定" },
             { value: "off", label: "off（默认当前工作区）", sub: "默认留在主控工作区，单任务可随时指定新开" },
-            { value: "auto", label: "auto（默认隔离模式）", sub: "主控区仅留秘书与 PM，其余岗位一律自动进子 Orca Worktree（支持 1 PM 开多棵子 wt）" }
+            { value: "auto", label: "auto（默认隔离模式）", sub: "主控区仅留 router 与 PM，其余岗位一律自动进子 Orca Worktree（支持 1 PM 开多棵子 wt）" }
           ],
           onSelect: (val) => {
             p.task_worktree = { ...(p.task_worktree || { mode: "ask", base_branch: null }), mode: val };

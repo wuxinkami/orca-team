@@ -45,7 +45,7 @@ function setupRuntimeWorkspace() {
     workspace_key: "ws_1234567890abcdef",
     workspace_root: wsRoot,
     orca_address: { environment: "local", worktree: "id:r1::" + wsRoot },
-    secretary: {
+    router: {
       tenure_id: "ten_1",
       member_id: "mem_sec",
       address: "term_sec",
@@ -59,7 +59,7 @@ function setupRuntimeWorkspace() {
       seat_be: { seat_id: "seat_be", role: "backend", task_id: "task_login", current_member_id: "mem_be_1", next_gen: 2, handoff_id: null }
     },
     members: {
-      mem_sec: { member_id: "mem_sec", managed: true, role: "secretary", address: "term_sec", session_ref: "pty:sec:1", status: "active" },
+      mem_sec: { member_id: "mem_sec", managed: true, role: "router", address: "term_sec", session_ref: "pty:sec:1", status: "active" },
       mem_pm: { member_id: "mem_pm", seat_id: "seat_pm", managed: true, gen: 1, role: "pm", address: "term_pm", session_ref: "pty:pm:1", status: "active" },
       mem_fe_1: { member_id: "mem_fe_1", seat_id: "seat_fe", managed: true, gen: 1, role: "frontend", address: "term_fe_1", session_ref: "pty:fe:1", status: "active" },
       mem_be_1: { member_id: "mem_be_1", seat_id: "seat_be", managed: true, gen: 1, role: "backend", address: "term_be_1", session_ref: "pty:be:1", status: "active" }
@@ -259,7 +259,7 @@ test("beginLockedMailDelivery blocks concurrent in_flight send and refuses unkno
 
 test("mail deduplicates a sender across addresses and scopes mailbox lookups", async () => {
   const { runtimeDir } = setupRuntimeWorkspace();
-  // 3b. Stable member/tenure deduplication: same secretary tenure sending via `term_sec` then retrying via `orca_session_id:sess_sec`
+  // 3b. Stable member/tenure deduplication: same router tenure sending via `term_sec` then retrying via `orca_session_id:sess_sec`
   //     reuses the EXACT same receipt (only 1 native send!)
   const secHandleCaller = { surface: "terminal", address: "term_sec", terminalHandle: "term_sec", sessionRef: "pty:sec:1" };
   const secSessCaller = { surface: "terminal", address: "orca_session_id:sess_sec", terminalHandle: "term_sec", orcaSessionId: "sess_sec", sessionRef: "pty:sec:1|sess:sess_sec" };

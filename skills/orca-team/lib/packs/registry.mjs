@@ -66,6 +66,23 @@ function scanPackIdsUnder(root, { requireRouting = false } = {}) {
     .map((entry) => entry.name);
 }
 
+// Old packs keep their physical Markdown paths. Expose one role name to all runtime consumers.
+function normalizeLegacyRouter(manifest, roles) {
+  if (!roles.secretary) return;
+  const canonical = name => name === "secretary" ? "router" : name;
+  const definition = { ...manifest.roles.secretary, file: "router.md", title: "router" };
+  if (definition.summary) definition.summary = "只管窗口和原样转发，不派工、不代问授权、不审批";
+  manifest.roles.router = definition;
+  roles.router = { ...definition, path: roles.secretary.path, file: roles.secretary.file };
+  delete manifest.roles.secretary;
+  delete roles.secretary;
+  manifest.user_entry_roles = manifest.user_entry_roles.map(canonical);
+  manifest.default_active_roles = manifest.default_active_roles.map(canonical);
+  delete manifest.role_aliases.router;
+  for (const [alias, role] of Object.entries(manifest.role_aliases)) manifest.role_aliases[alias] = canonical(role);
+  for (const phase of Object.values(manifest.phases || {})) phase.roles = phase.roles.map(canonical);
+}
+
 export function loadPackFromDirectory(dir, packId, { source = "global", boundaryRoot = null, requireRouting = false } = {}) {
   if (!isPackId(packId) || !dir || !fs.lstatSync(dir, { throwIfNoEntry: false })?.isDirectory() || !hasManifest(dir)) {
     throw new OrcaTeamError("ERR_UNKNOWN_PACK", `Strategy pack "${packId}" not found in "${dir || ""}".`, {
@@ -96,6 +113,7 @@ export function loadPackFromDirectory(dir, packId, { source = "global", boundary
       if (!fs.statSync(rolePath).isFile()) throw invalidManifest(rolePath, "expected a Markdown file");
       return [role, { ...definition, path: rolePath }];
     }));
+    normalizeLegacyRouter(manifest, roles);
     const routingPath = path.join(dir, "routing.json");
     if (requireRouting) {
       const checkedRouting = confinedPath(dir, "routing.json");
@@ -309,8 +327,8 @@ export function normalizePackRole(pack, rawRole) {
   let role = original;
   if (Object.hasOwn(aliases, original)) {
     role = aliases[original];
-  } else if (original === "router" && (!pack || Object.hasOwn(pack.roles || {}, "secretary"))) {
-    role = "secretary";
+  } else if (original === "secretary") {
+    role = "router";
   }
   return { role, via_alias: original !== role, original };
 }

@@ -308,7 +308,7 @@ function setupFixture({ pack = "mattpocock", allowMultiPm = false } = {}) {
       },
       {
         handle: "term_sec_1",
-        title: "Secretary Pane",
+        title: "Router Pane",
         worktreeId: wtId,
         worktreePath: realWs,
         executionHostId: "host_local",
@@ -471,12 +471,12 @@ function setupFixture({ pack = "mattpocock", allowMultiPm = false } = {}) {
   return { tmpRoot, homeDir, wsDir: realWs, wtId, runCli, readState, writeState, envUserPm, envSec, envUser2 };
 }
 
-test("user-opened pane self-joins as PM (cold-start, different agent than routing), dispatches work, survives late secretary bind & roster reset, and leaves cleanly to switch roles", (t) => {
+test("user-opened pane self-joins as PM (cold-start, different agent than routing), dispatches work, survives late router bind & roster reset, and leaves cleanly to switch roles", (t) => {
   const fx = setupFixture({ pack: "mattpocock", allowMultiPm: false });
   t.after(() => fs.rmSync(fx.tmpRoot, { recursive: true, force: true }));
 
   // 1. User's manual Claude pane cold-starts directly into PM for A4-P2-T01 with --worktree-mode local
-  //    (no prior secretary bind, no kickoff-confirm yet, and routing.json configured PM as codex!)
+  //    (no prior router bind, no kickoff-confirm yet, and routing.json configured PM as codex!)
   const joined = fx.runCli(
     ["member", "join", "--workspace", fx.wsDir, "--role", "pm", "--task", "A4-P2-T01", "--worktree-mode", "local", "--json"],
     fx.envUserPm
@@ -573,13 +573,13 @@ test("user-opened pane self-joins as PM (cold-start, different agent than routin
   );
   assert.equal(replyRes.ok, true);
 
-  // 9. Late secretary bind in term_sec_1 preserves joined PM seat & task policy!
-  const secBound = fx.runCli(["secretary", "bind", "--workspace", fx.wsDir, "--json"], fx.envSec);
+  // 9. Late router bind in term_sec_1 preserves joined PM seat & task policy!
+  const secBound = fx.runCli(["router", "bind", "--workspace", fx.wsDir, "--json"], fx.envSec);
   assert.equal(secBound.ok, true);
   assert.equal(secBound.result.late_bound, true);
 
-  // 10. Secretary opens a standby reviewer then runs roster reset -> closes standby reviewer, NEVER touches joined PM!
-  const standbyRev = fx.runCli(["secretary", "open", "--workspace", fx.wsDir, "--role", "reviewer", "--json"], fx.envSec);
+  // 10. Router opens a standby reviewer then runs roster reset -> closes standby reviewer, NEVER touches joined PM!
+  const standbyRev = fx.runCli(["router", "open", "--workspace", fx.wsDir, "--role", "reviewer", "--json"], fx.envSec);
   assert.equal(standbyRev.ok, true);
   const resetRes = fx.runCli(["roster", "reset", "--workspace", fx.wsDir, "--json"], fx.envSec);
   assert.equal(resetRes.ok, true);
@@ -641,7 +641,7 @@ test("enrolling another already-opened terminal (including inside managed worktr
   const fx = setupFixture({ pack: "mattpocock", allowMultiPm: true });
   t.after(() => fs.rmSync(fx.tmpRoot, { recursive: true, force: true }));
 
-  fx.runCli(["secretary", "bind", "--workspace", fx.wsDir, "--json"], fx.envSec);
+  fx.runCli(["router", "bind", "--workspace", fx.wsDir, "--json"], fx.envSec);
   const plan = fx.runCli(["roster", "kickoff-plan", "--workspace", fx.wsDir, "--json"]);
   fx.runCli(
     [
@@ -667,7 +667,7 @@ test("enrolling another already-opened terminal (including inside managed worktr
   assert.equal(pmJoin.result.task_policy.base_branch, "dev");
 
   // Open a spawned backend for t02 to lazily create managed worktree wt_t02
-  const spawnedBe = fx.runCli(["secretary", "open", "--workspace", fx.wsDir, "--role", "backend", "--task", "t02", "--json"], fx.envSec);
+  const spawnedBe = fx.runCli(["router", "open", "--workspace", fx.wsDir, "--role", "backend", "--task", "t02", "--json"], fx.envSec);
   assert.equal(spawnedBe.ok, true);
   const childWt = spawnedBe.result.task_worktree;
   assert.ok(childWt?.worktree_id);
@@ -704,7 +704,7 @@ test("enrolling another already-opened terminal (including inside managed worktr
   });
   fx.writeState(st);
 
-  // Secretary enrolls the user-opened pane inside childWt as backend for t02
+  // Router enrolls the user-opened pane inside childWt as backend for t02
   const childJoin = fx.runCli(
     ["member", "join", "--workspace", fx.wsDir, "--address", "term_child_manual", "--role", "backend", "--task", "t02", "--json"],
     fx.envSec
@@ -802,13 +802,13 @@ test("guardrails: dual-identity prevention, single-PM lock, PM group co-PM, reti
   const fx = setupFixture({ pack: "mattpocock", allowMultiPm: false });
   t.after(() => fs.rmSync(fx.tmpRoot, { recursive: true, force: true }));
 
-  // 1. Joining as secretary points to secretary bind
+  // 1. Joining as router points to router bind
   const secRoleFail = fx.runCli(
-    ["member", "join", "--workspace", fx.wsDir, "--role", "secretary", "--json"],
+    ["member", "join", "--workspace", fx.wsDir, "--role", "router", "--json"],
     fx.envUserPm,
     { expectFail: true }
   );
-  assert.equal(secRoleFail.error.code, "ERR_USE_SECRETARY_BIND");
+  assert.equal(secRoleFail.error.code, "ERR_USE_ROUTER_BIND");
 
   // 2. Joining an unknown role fails
   const unknownRoleFail = fx.runCli(
@@ -841,22 +841,22 @@ test("guardrails: dual-identity prevention, single-PM lock, PM group co-PM, reti
   assert.equal(pmJoin.ok, true);
   assert.equal(pmJoin.result.task_policy, undefined);
 
-  // 5. Active joined PM CANNOT bind as secretary in the same pane!
-  const dualSecFail = fx.runCli(["secretary", "bind", "--workspace", fx.wsDir, "--json"], fx.envUserPm, { expectFail: true });
+  // 5. Active joined PM CANNOT bind as router in the same pane!
+  const dualSecFail = fx.runCli(["router", "bind", "--workspace", fx.wsDir, "--json"], fx.envUserPm, { expectFail: true });
   assert.equal(dualSecFail.error.code, "ERR_ALREADY_IN_ROSTER");
 
   // 6. Active joined PM CANNOT join a second role without leaving first!
   const doubleRoleFail = fx.runCli(["member", "join", "--workspace", fx.wsDir, "--role", "backend", "--json"], fx.envUserPm, { expectFail: true });
   assert.equal(doubleRoleFail.error.code, "ERR_ALREADY_IN_ROSTER");
 
-  // 7. Bind secretary in term_sec_1 -> active secretary CANNOT join a business role!
-  fx.runCli(["secretary", "bind", "--workspace", fx.wsDir, "--json"], fx.envSec);
+  // 7. Bind router in term_sec_1 -> active router CANNOT join a business role!
+  fx.runCli(["router", "bind", "--workspace", fx.wsDir, "--json"], fx.envSec);
   const secJoinFail = fx.runCli(["member", "join", "--workspace", fx.wsDir, "--role", "backend", "--json"], fx.envSec, { expectFail: true });
-  assert.equal(secJoinFail.error.code, "ERR_SECRETARY_CANNOT_JOIN_ROLE");
+  assert.equal(secJoinFail.error.code, "ERR_ROUTER_CANNOT_JOIN_ROLE");
 
-  // 8. Secretary transfer to an active joined PM is blocked!
+  // 8. Router transfer to an active joined PM is blocked!
   const transferFail = fx.runCli(
-    ["secretary", "transfer", "--workspace", fx.wsDir, "--to-address", "term_user_pm", "--handoff-id", "ho_sec_1", "--approval-ref", "user_ok", "--json"],
+    ["router", "transfer", "--workspace", fx.wsDir, "--to-address", "term_user_pm", "--handoff-id", "ho_sec_1", "--approval-ref", "user_ok", "--json"],
     fx.envSec,
     { expectFail: true }
   );
@@ -891,7 +891,7 @@ test("guardrails: dual-identity prevention, single-PM lock, PM group co-PM, reti
     ],
     fx.envSec
   );
-  const spawnedBe = fx.runCli(["secretary", "open", "--workspace", fx.wsDir, "--role", "backend", "--task", "t01", "--json"], fx.envSec);
+  const spawnedBe = fx.runCli(["router", "open", "--workspace", fx.wsDir, "--role", "backend", "--task", "t01", "--json"], fx.envSec);
   assert.equal(spawnedBe.ok, true);
   assert.ok(spawnedBe.result.task_worktree?.worktree_id, "t01 should honor round's new worktree choice");
 
@@ -927,16 +927,16 @@ test("guardrails: dual-identity prevention, single-PM lock, PM group co-PM, reti
     ],
     fx.envSec
   );
-  const chatRev = fx.runCli(["secretary", "open", "--workspace", fx.wsDir, "--role", "reviewer", "--surface", "chat", "--json"], fx.envSec);
+  const chatRev = fx.runCli(["router", "open", "--workspace", fx.wsDir, "--role", "reviewer", "--surface", "chat", "--json"], fx.envSec);
   assert.equal(chatRev.ok, true);
   const chatMem = chatRev.result.opened[0].member;
   const chatEnv = { ORCA_AGENT_SESSION_ID: chatMem.orca_session_id };
   const stopBody = `writes_frozen: true\ndetached_writers_stopped: true\nretire_member: ${chatMem.member_id}\nretire_gen: ${chatMem.gen}\nretire_epoch: 0\n\nStopped.`;
   const stopSend = fx.runCli(
-    ["mail", "quick-send", "--workspace", fx.wsDir, "--to", "secretary", "--subject", "stop", "--body", stopBody, "--json"],
+    ["mail", "quick-send", "--workspace", fx.wsDir, "--to", "router", "--subject", "stop", "--body", stopBody, "--json"],
     chatEnv
   );
-  // Extract message ID sent from chatMem to secretary, and send a raw stop-reply to secretary via fake-orca state
+  // Extract message ID sent from chatMem to router, and send a raw stop-reply to router via fake-orca state
   const stateNow = fx.readState();
   const stopMsgId = "msg_chat_stop_1";
   stateNow.messages.push({
@@ -969,7 +969,7 @@ test("member close and full 5-step handoff on user-opened joined terminal perfor
   const fx = setupFixture({ pack: "mattpocock", allowMultiPm: false });
   t.after(() => fs.rmSync(fx.tmpRoot, { recursive: true, force: true }));
 
-  fx.runCli(["secretary", "bind", "--workspace", fx.wsDir, "--json"], fx.envSec);
+  fx.runCli(["router", "bind", "--workspace", fx.wsDir, "--json"], fx.envSec);
   const plan = fx.runCli(["roster", "kickoff-plan", "--workspace", fx.wsDir, "--json"]);
   fx.runCli(
     [
@@ -991,7 +991,7 @@ test("member close and full 5-step handoff on user-opened joined terminal perfor
   const beMember = beJoin.result.member;
   const beSeat = beJoin.result.seat;
 
-  // 1. Secretary calling member close on joined pane without --stop-msg-id fails and NEVER calls terminal close!
+  // 1. Router calling member close on joined pane without --stop-msg-id fails and NEVER calls terminal close!
   const closeNoStop = fx.runCli(
     ["member", "close", "--workspace", fx.wsDir, "--member", beMember.member_id, "--json"],
     fx.envSec,

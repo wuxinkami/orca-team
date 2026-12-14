@@ -11,7 +11,7 @@ import {
   assertProjectWriteNotGlobal
 } from "../skills/orca-team/lib/config.mjs";
 
-import { buildMinimalLaunchPrompt, discoverPackIds, listBuiltinPacks, listOtherPackExclusiveRoles, loadBuiltinPack, normalizePackRole, validatePackManifest } from "../skills/orca-team/lib/packs/registry.mjs";
+import { buildMinimalLaunchPrompt, discoverPackIds, getPackWorkerRoles, listBuiltinPacks, listOtherPackExclusiveRoles, loadBuiltinPack, normalizePackRole, validatePackManifest } from "../skills/orca-team/lib/packs/registry.mjs";
 import { buildKickoffPlan, setupForm, setupInit, setupPackList, setupPackUse, setupSetRole } from "../skills/orca-team/lib/setup.mjs";
 
 const skillRoot = path.resolve(import.meta.dirname, "../skills/orca-team");
@@ -194,6 +194,29 @@ test("presets are non-runnable before setup; materialized orchestrations are rea
     err.code === "ERR_UNKNOWN_PACK" && err.details.available_packs.includes("mattpocock") && err.message.includes("setup pack use"));
 });
 
+test("legacy pack files and routing expose one router without changing custom files", t => {
+  const { root, homeDir, wsDir } = makeTempDirs();
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  const { dir } = materializeStrategy(homeDir, "default", {
+    roles: { secretary: { default_skills: ["orca-team"], candidates: { custom: { agent: "codex" } } } }
+  });
+  const file = path.join(dir, "manifest.json");
+  const manifest = JSON.parse(fs.readFileSync(file));
+  manifest.roles.secretary = { ...manifest.roles.router, file: "secretary.md" };
+  delete manifest.roles.router;
+  manifest.role_aliases.router = "secretary";
+  manifest.phases = { opening: { roles: ["secretary"] } };
+  fs.writeFileSync(file, JSON.stringify(manifest));
+  fs.renameSync(path.join(dir, "roles/router.md"), path.join(dir, "roles/secretary.md"));
+  const options = { homeDir, workspaceRoot: wsDir, packId: "default" };
+  const { pack, roles } = loadEffectiveConfig(options);
+  assert.equal(roles.router.candidates.custom.agent, "codex");
+  assert.equal(pack.roles.secretary, undefined);
+  assert.deepEqual(pack.manifest.phases.opening.roles, ["router"]);
+  assert.equal(resolveRoleDoc({ ...options, role: "secretary" }).role, "router");
+  assert.equal(fs.readFileSync(file, "utf8"), JSON.stringify(manifest));
+});
+
 test("the two pack manifests bind their own documents, role aliases and entry roles", () => {
   assert.deepEqual(listBuiltinPacks().map(pack => pack.pack_id), ["default", "mattpocock"]);
   for (const [id, count, entry, alias, canonical] of [
@@ -201,6 +224,10 @@ test("the two pack manifests bind their own documents, role aliases and entry ro
   ]) {
     const pack = loadBuiltinPack(id);
     assert.equal(Object.keys(pack.roles).length, count);
+    assert.equal(pack.roles.router.file, "router.md");
+    assert.match(fs.readFileSync(pack.roles.router.path, "utf8"), /退回 PM.*不弹确认表/);
+    assert.match(fs.readFileSync(pack.roles.pm.path, "utf8"), /已明确授权推送就不再问/);
+    assert.throws(() => validatePackManifest({ ...pack.manifest, pm_role: "router" }), { code: "ERR_INVALID_PACK_MANIFEST" });
     assert.deepEqual(pack.manifest.default_active_roles, []);
     assert.ok(pack.manifest.user_entry_roles.includes(entry));
     assert.deepEqual(normalizePackRole(pack, alias), { role: canonical, via_alias: true, original: alias });
@@ -225,9 +252,23 @@ test("the two pack manifests bind their own documents, role aliases and entry ro
     assert.match(fs.readFileSync(file, "utf8").split("\n").slice(0, 4).join("\n"), /全员有头规则优先于上游/);
   }
   const mattOrchDoc = fs.readFileSync(matt.orchestration_path, "utf8");
+  const mattGrillDoc = fs.readFileSync(matt.roles.grill.path, "utf8");
+  const mattProtoDoc = fs.readFileSync(matt.roles.prototype.path, "utf8");
+  const mattRouterDoc = fs.readFileSync(matt.roles.router.path, "utf8");
+  const mattPmDoc = fs.readFileSync(matt.roles.pm.path, "utf8");
+  assert.ok(getPackWorkerRoles(matt).has("grill"), "mattpocock must enforce fresh_worker_per_task on grill");
   assert.match(mattOrchDoc, /拆派给可见的 `frontend` 与 `backend`/);
+  assert.match(mattOrchDoc, /建图会话发布地图与子票后即完工关闭.*跟随本轮给 `grill` 开启的配置.*新开一组干净的 `grill`/);
+  assert.match(mattOrchDoc, /`new` 模式下仅 `router` 与 `pm` 留在主工作区.*`local` 模式下全部岗位共用同一工作区/);
+  assert.match(mattGrillDoc, /`grill` 每项任务.*均使用全新干净上下文，完工停写并回报后即关闭\/退役/);
+  assert.match(mattGrillDoc, /完成建图并发布子票后，立即停写、回报并关闭本席位/);
+  assert.match(mattGrillDoc, /只认领并解决分派给自己的这一张决策票/);
+  assert.match(mattGrillDoc, /开启了主副则每张票开主副组，单 Agent 则每张票开单个 `grill`/);
+  assert.match(mattProtoDoc, /`new` 模式下.*子 Orca Worktree.*`local` 模式下全部共用同一工作区/);
+  assert.match(mattRouterDoc, /`new` 模式下仅 `router` 与 `pm` 留在主工作区.*`grill`、`prototype`.*`local` 模式下全部留在同一工作区/);
+  assert.match(mattPmDoc, /建图席位建完图即退役.*新开干净 `grill`/);
   assert.match(fs.readFileSync(matt.roles.research.path, "utf8"), /不替其他角色做日常仓库代码搜索/);
-  assert.match(fs.readFileSync(matt.roles.pm.path, "utf8"), /frontend.*backend/);
+  assert.match(mattPmDoc, /frontend.*backend/);
   const prompt = buildMinimalLaunchPrompt({ role: "pm", packId: "default", seatId: "s1", memberId: "m2", gen: 2, isHandoff: true });
   assert.ok(prompt.split("\n").length <= 6);
   assert.match(prompt, /handoff_verify/);
@@ -291,9 +332,9 @@ test("kickoff shows live seats without reviving offline members from the stored 
   setupInit({ ...options, scope: "global", apply: true });
   const plan = await buildKickoffPlan({
     ...options,
-    storedRoster: { secretary: { address: "old-secretary" } },
+    storedRoster: { router: { address: "old-router" } },
     liveRoster: {
-      secretary_status: "offline",
+      router_status: "offline",
       seats: [
         { role: "grill", display_name: "old-seat", current_member: { status: "active", live_on_host: false } },
         { role: "pm", display_name: "live-seat", current_member: { status: "active", live_on_host: true } }
@@ -302,8 +343,8 @@ test("kickoff shows live seats without reviving offline members from the stored 
   });
   assert.match(plan.markdown_plan, /live-seat/);
   assert.doesNotMatch(plan.markdown_plan, /old-seat/);
-  assert.match(plan.markdown_plan, /当值秘书.*离线/);
-  assert.equal(plan.secretary_status, "offline");
+  assert.match(plan.markdown_plan, /router.*离线/);
+  assert.equal(plan.router_status, "offline");
 });
 
 test("legacy file permissions are discarded while custom scheduling roles survive", () => {
@@ -426,7 +467,7 @@ test("pack selection honors the nearer config file, isolates per-pack routing, b
   assert.throws(current, { code: "ERR_ROLE_ALIAS_CONFLICT" });
   materializeStrategy(wsDir, "default", { roles: { merge: cfg, merger: cfg } });
   assert.equal(current().roles.merge.candidates.codex.agent, "codex");
-  materializeStrategy(wsDir, "default", { roles: { secretary: {}, router: {} } });
+  materializeStrategy(wsDir, "default", { roles: { router: {}, secretary: {} } });
   assert.throws(current, { code: "ERR_ROLE_ALIAS_CONFLICT" });
   // Ensure mattpocock project folder was never polluted
   assert.equal(fs.existsSync(projectMattDir), false);
@@ -504,7 +545,7 @@ test("legacy global activation choices survive migration into orchestrations/def
   const legacyFile = path.join(homeDir, ".agents", "orca-team", "routing.json");
   const old = { active_orchestration: "default", roles: {
     pm: { default_active: false }, frontend: { default_active: true }, backend: { default_active: true },
-    secretary: { default_active: false }, merge: { default_active: false },
+    router: { default_active: false }, merge: { default_active: false },
     designer: { default_active: false }, translator: { default_active: false },
     searcher: { default_active: true }, reviewer: { default_active: false }
   } };

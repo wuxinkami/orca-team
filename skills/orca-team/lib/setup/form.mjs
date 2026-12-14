@@ -80,7 +80,7 @@ function expandRoleDisplayRows(roleRow) {
 }
 
 function formatActivationTag(roleRow) {
-  if (roleRow.role === "secretary") return "当前会话";
+  if (roleRow.role === "router") return "当前会话";
   if (roleRow.enabled === false) return "已禁用";
   return roleRow.default_active ? "默认激活" : "按需动态启用";
 }
@@ -146,7 +146,7 @@ function renderSetupMarkdownForm({
   lines.push(...packStatusLines);
   lines.push(`- **默认激活的蜂群策略（\`config.json\` 中的 \`active_pack\`）**：\`${configuredDefaultPack}\`（来源：${configSourceLabel(configuredDefaultPackSource)}；当前预览策略：\`${activePack}\`，来源：${configSourceLabel(activePackSource)}）`);
   lines.push(`- **本策略执行 Agent 复用策略（\`fresh_worker_per_task\`）**：${reuseText}`);
-  lines.push(`- **本策略多任务并行 PM（\`allow_multi_pm\`）**：${allowMultiPm ? "`true`（允许 1 位秘书下同时开启多个不同任务的独立 PM；同任务主/副 PM 始终视为 1 个 PM 组）" : "`false`（默认单任务 PM 组；仍允许同一任务开主/副 PM）"}`);
+  lines.push(`- **本策略多任务并行 PM（\`allow_multi_pm\`）**：${allowMultiPm ? "`true`（允许 1 位 router 下同时开启多个不同任务的独立 PM；同任务主/副 PM 始终视为 1 个 PM 组）" : "`false`（默认单任务 PM 组；仍允许同一任务开主/副 PM）"}`);
   lines.push(`- **本策略任务临时 Worktree（\`task_worktree\`）**：\`mode=${taskWorktree?.mode || "ask"}\`${taskWorktree?.base_branch ? `，默认基线分支 \`${taskWorktree.base_branch}\`` : "，默认基线分支未指定"}（来源：${configSourceLabel(taskWorktreeSource)}）`);
   lines.push(`- **本策略默认审查组合（\`default_review\`）**：${reviewSummaries.length ? reviewSummaries.join("；") : "未设置（可用 `--review-lead` / `--review-participant` 配置）"}`);
   lines.push("");
@@ -442,7 +442,7 @@ export async function buildKickoffPlan({
   const onDemandRoles = [];
   const disabledRoles = [];
   for (const [roleName, schedRole] of Object.entries(canonical.schedule.roles || {})) {
-    if (roleName === "secretary") continue;
+    if (roleName === "router") continue;
     const formMeta = formByRole.get(roleName) || {};
     const cands = Object.values(schedRole.candidates || {})
       .filter((c) => c.enabled !== false)
@@ -492,22 +492,22 @@ export async function buildKickoffPlan({
     ? "普通文件夹工作区（不涉及 Git Worktree，自动留在当前工作区）"
     : `\`mode=${twPolicy.mode}\`${defaultBaseBranch ? `，默认基线 \`${defaultBaseBranch}\`` : ""}${confirmedWtChoice ? `（本轮已选：\`${confirmedWtChoice}\`${confirmedBaseBranch ? ` / 基线 \`${confirmedBaseBranch}\`` : ""}）` : "（本轮尚未确认，必答）"}`;
 
-  const secretaryStatus = liveRoster?.secretary_status ?? (storedRoster?.secretary ? "unverifiable" : "unbound");
-  const secretaryAddress = liveRoster?.secretary_address ?? storedRoster?.secretary?.address ?? null;
-  const secretaryLabel = { active: "已绑定", offline: "已离线", unverifiable: "暂时无法核实" };
-  const secretaryLine = secretaryStatus === "unbound"
-    ? "- **当值秘书**：未绑定（支持无秘书直接冷启动，后续可随时补绑）"
-    : `- **当值秘书**：${secretaryLabel[secretaryStatus]}（\`${secretaryAddress}\`）`;
+  const routerStatus = liveRoster?.router_status ?? (storedRoster?.router ? "unverifiable" : "unbound");
+  const routerAddress = liveRoster?.router_address ?? storedRoster?.router?.address ?? null;
+  const routerLabel = { active: "已绑定", offline: "已离线", unverifiable: "暂时无法核实" };
+  const routerLine = routerStatus === "unbound"
+    ? "- **router**：未绑定（支持无 router 直接冷启动，后续可随时补绑）"
+    : `- **router**：${routerLabel[routerStatus]}（\`${routerAddress}\`）`;
   const lines = [
     `### 开工前团队模式与 Agent 工具确认表`,
     "",
     `- **工作区**：\`${workspaceRoot || "全局默认"}\``,
     `- **轮次**：${round ? [round.round_id, round.title].filter(Boolean).join(" / ") : "尚未开始"}`,
     `- **当前编排模式**：\`${orchestration.id}\`（来源：${source}）${orchestration.summary ? `。${orchestration.summary}` : ""}`,
-    `- **多任务并行 PM（\`allow_multi_pm\`）**：${effective.pack.manifest.allow_multi_pm ? "`true`（支持 1 位秘书下并行开启多个独立任务 PM）" : "`false`（单任务 PM 组）"}`,
+    `- **多任务并行 PM（\`allow_multi_pm\`）**：${effective.pack.manifest.allow_multi_pm ? "`true`（支持 1 位 router 下并行开启多个独立任务 PM）" : "`false`（单任务 PM 组）"}`,
     `- **执行者复用策略**：${reuseText}`,
     `- **任务临时 Worktree 策略**：${twSummaryText}`,
-    secretaryLine,
+    routerLine,
     `- **配置摘要（\`plan_hash\`）**：\`${canonical.plan_hash}\``
   ];
 
@@ -565,7 +565,7 @@ export async function buildKickoffPlan({
       "",
       "**必答确认项：任务代码隔离与临时 Orca Worktree 选择（回答结果必须传给 `orca-team.mjs`）**",
       "- `local`：本轮默认留在当前工作区协作（单任务可随时显式覆盖为新开）",
-      `- \`new\`（默认基线分支 \`${defaultBaseBranch || "dev"}\`，可传 \`--base-branch\` 覆盖）：**启用主控区纯净化硬约束**——主控工作区仅保留 1 位秘书与 1~N 位 PM（允许手开面板 \`member join --role pm\`），其余所有岗位（含 \`grill\`、调研、原型、翻译、开发、测试、审查与合入）一律落入子 Orca Worktree；单个 PM 可按切片并行开出 1~N 棵子 Worktree，完工后串行合回基线分支`,
+      `- \`new\`（默认基线分支 \`${defaultBaseBranch || "dev"}\`，可传 \`--base-branch\` 覆盖）：**启用主控区纯净化硬约束**——主控工作区仅保留 1 位 router 与 1~N 位 PM（允许手开面板 \`member join --role pm\`），其余所有岗位（含 \`grill\`、调研、原型、翻译、开发、测试、审查与合入）一律落入子 Orca Worktree；单个 PM 可按切片并行开出 1~N 棵子 Worktree，完工后串行合回基线分支`,
       "- `per_task`：每个新任务开窗前都单独确认一次 `local` 或 `new` 并把选择传给 `orca-team.mjs`"
     );
   }
@@ -583,8 +583,8 @@ export async function buildKickoffPlan({
     workspace_type: workspaceType || null,
     orchestration,
     round_id: round?.round_id ?? null,
-    secretary_status: secretaryStatus,
-    secretary_address: secretaryAddress,
+    router_status: routerStatus,
+    router_address: routerAddress,
     active_pack: form.active_pack,
     active_pack_source: source,
     allow_multi_pm: Boolean(effective.pack.manifest.allow_multi_pm),

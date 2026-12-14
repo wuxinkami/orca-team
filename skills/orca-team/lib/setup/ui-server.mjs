@@ -11,6 +11,7 @@ import {
   assertProjectWriteNotGlobal,
   getGlobalConfigDir,
   getProjectConfigDir,
+  normalizeRoleKey,
   inspectAllPacks,
   isSameDir,
   resolveConfiguredActivePack
@@ -18,7 +19,7 @@ import {
 import { AGENT_CAPABILITIES, expandAgentModelsCatalog, normalizeAgentModelEffort, normalizeSurface, validateLaunchPreferences } from "../orca/capabilities.mjs";
 import { isPackId, isRoleName } from "../packs/manifest.mjs";
 import { BUILTIN_SKILL_ROOT, listPresetPacks, loadPackForPreview } from "../packs/registry.mjs";
-import { SECRETARY_ALLOWED_SKILLS, validateSkillName } from "../protocol/skills.mjs";
+import { ROUTER_ALLOWED_SKILLS, validateSkillName } from "../protocol/skills.mjs";
 import { setupForm } from "./form.mjs";
 import { buildStrategySpecFromDraftPack } from "./pack.mjs";
 import { scanLocalSkillCandidates } from "./skills.mjs";
@@ -187,11 +188,12 @@ export function validateSetupDraft(payload, {
     const seenRoles = new Set();
 
     for (const r of rolesArr) {
-      const roleName = String(r?.role || "").trim();
+      let roleName = String(r?.role || "").trim();
       if (!roleName || !isRoleName(roleName)) {
         errors.push({ severity: "error", code: "ERR_INVALID_ROLE", pack_id: packId, value: roleName, message: `[${packId}] 角色 ID "${roleName}" 非法（须以小写字母开头，仅含小写字母/数字/-/_）。` });
         continue;
       }
+      roleName = normalizeRoleKey(roleName);
       if (seenRoles.has(roleName)) {
         errors.push({ severity: "error", code: "ERR_DUPLICATE_ROLE", pack_id: packId, role: roleName, message: `[${packId}] 存在重复角色 ID "${roleName}"。` });
         continue;
@@ -227,8 +229,8 @@ export function validateSetupDraft(payload, {
           errors.push({ severity: "error", code: err.code || "ERR_INVALID_SKILL", pack_id: packId, role: roleName, field: "default_skills", value: sk, message: `[${packId}/${roleName}] 技能名 "${sk}" 格式非法。` });
           continue;
         }
-        if (roleName === "secretary" && !SECRETARY_ALLOWED_SKILLS.has(sk)) {
-          errors.push({ severity: "error", code: "ERR_SECRETARY_FORBIDDEN_SKILL", pack_id: packId, role: roleName, field: "default_skills", value: sk, message: `[${packId}/secretary] 秘书只允许绑定 orca-team / orca-team-setup，不允许绑定 "${sk}"。` });
+        if (roleName === "router" && !ROUTER_ALLOWED_SKILLS.has(sk)) {
+          errors.push({ severity: "error", code: "ERR_ROUTER_FORBIDDEN_SKILL", pack_id: packId, role: roleName, field: "default_skills", value: sk, message: `[${packId}/router] router 只允许绑定 orca-team / orca-team-setup，不允许绑定 "${sk}"。` });
         } else if (localSkillPool.length > 0 && !localSkillSet.has(sk)) {
           const suggestion = findClosestMatch(sk, localSkillPool);
           warnings.push({

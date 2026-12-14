@@ -39,7 +39,7 @@ function visualState(state: string | null, retired: boolean): MemberVisualState 
 function layer(role: string | null, retired: boolean, unmanaged: boolean): OrgLayerId {
   if (retired) return 'retired';
   if (unmanaged) return 'unmanaged';
-  if (role === 'secretary' || role === 'grill') return 'control';
+  if (role === 'router' || role === 'grill') return 'control';
   return role === 'pm' ? 'management' : 'execution';
 }
 
@@ -104,9 +104,9 @@ export function buildMembers(input: MemberInput): MemberItem[] {
     if (!endpointId) return null;
     const agentCli = text(member?.agent) ?? endpoint?.agentCli ?? 'unknown';
     const model = text(member?.model) ?? endpoint?.model ?? null;
-    const role = text(member?.role);
+    const role = member?.role === 'secretary' ? 'router' : text(member?.role);
     const state = visualState(endpoint?.state ?? text(member?.state) ?? text(member?.status), retired || endpoint?.connected === false);
-    const displayName = (retired ? text(member?.display_name) : null) ?? text(seat?.display_name) ?? text(member?.display_name) ?? endpoint?.title ?? `${agentCli}-${result.length + 1}`;
+    const displayName = role === 'router' ? 'router' : (retired ? text(member?.display_name) : null) ?? text(seat?.display_name) ?? text(member?.display_name) ?? endpoint?.title ?? `${agentCli}-${result.length + 1}`;
     const branch = (retired ? text(member?.worktree_branch) : null) ?? input.workspace.branch;
     const shortName = branch?.replace(/^refs\/heads\//, '') || input.workspace.name;
     const seatId = text(member?.seat_id);

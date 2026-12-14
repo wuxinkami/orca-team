@@ -22,7 +22,7 @@ export async function memberCommand({ sub, flags, multi, homeDir, context }) {
       count: flags.count,
       lead: flags.lead,
       taskId: flags.task,
-      secretaryOpen: false,
+      routerOpen: false,
       packId: flags.pack,
       surface: flags.surface,
       worktreeMode: flags["worktree-mode"] || null,

@@ -5,7 +5,7 @@ description: 配置 Orca 团队。用于初始化模板、编辑编排和岗位�
 
 # 配置 Orca 团队
 
-`team_cli` 为[命令脚本](../orca-team/scripts/orca-team.mjs)的绝对路径，`workspace` 为项目根目录。配置无需绑定秘书。先预览，用户确认保存范围和内容后再写正式配置。
+`team_cli` 为[命令脚本](../orca-team/scripts/orca-team.mjs)的绝对路径，`workspace` 为项目根目录。配置无需绑定 router。先预览，用户确认保存范围和内容后再写正式配置。
 
 ## 保存范围
 
@@ -22,7 +22,7 @@ description: 配置 Orca 团队。用于初始化模板、编辑编排和岗位�
    ```bash
    node "$team_cli" setup ui --workspace "$workspace" --json
    ```
-2. 用户可选模板、编辑已有策略或新建策略，配置岗位、模型、技能和工作树。自定义策略可不设秘书或 PM。点「暂存草稿并关闭服务」后只保存草稿。
+2. 用户可选模板、编辑已有策略或新建策略，配置岗位、模型、技能和工作树。自定义策略可不设 router 或 PM。点「暂存草稿并关闭服务」后只保存草稿。
 3. 用户返回后读取草稿，按下方清单核对。需要回到网页时，在启动命令加 `--draft "$draft_file"`。
    ```bash
    node "$team_cli" setup ui-draft --workspace "$workspace" --draft "$draft_file" --json
@@ -41,7 +41,7 @@ node "$team_cli" setup form --workspace "$workspace" --pack "$pack" --markdown
 ## 核对与确认
 
 - 核对保存范围、启用策略和默认策略。检查开工与阶段确认、并行 PM、成员复用、工作树和基线。
-- 检查 `errors`、`warnings`、岗位候选、Agent 拼写、模型、思考等级、载体和技能。秘书只能用 `orca-team`、`orca-team-setup`。
+- 检查 `errors`、`warnings`、岗位候选、Agent 拼写、模型、思考等级、载体和技能。router 只能用 `orca-team`、`orca-team-setup`。
 - 每套策略需有 `manifest.json`、`routing.json`、`orchestration.md` 和 `roles/*.md`。用户只写了简述时补全草稿，阶段确认意图不明时询问。
 - 编排、岗位说明和摘要只写流程、职责与交付要求。可变设置引用 JSON 字段。技能由派工邮件头指定，不抄技能表。
 - 向用户展示配置和补全后的差异，或让用户在网页复核。确认后按所选范围发布。

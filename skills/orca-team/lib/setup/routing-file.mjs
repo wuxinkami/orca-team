@@ -21,7 +21,7 @@ import {
   validateRoleAliases
 } from "../config/routing.mjs";
 import { normalizeAgentModelEffort, normalizeSurface, validateLaunchPreferences } from "../orca/capabilities.mjs";
-import { SECRETARY_ALLOWED_SKILLS, validateSkillName } from "../protocol/skills.mjs";
+import { ROUTER_ALLOWED_SKILLS, validateSkillName } from "../protocol/skills.mjs";
 import { isPackId, normalizeTaskWorktreeConfig, validatePackManifest } from "../packs/manifest.mjs";
 import { BUILTIN_SKILL_ROOT, loadPackForPreview, loadPackFromDirectory } from "../packs/registry.mjs";
 
@@ -249,10 +249,10 @@ function normalizePublishedRouting(rawRouting, manifest) {
     const skills = Array.isArray(r.default_skills)
       ? Array.from(new Set(r.default_skills.map((s) => validateSkillName(String(s).trim()))))
       : [];
-    if (roleName === "secretary") {
-      const forbidden = skills.filter((s) => !SECRETARY_ALLOWED_SKILLS.has(s));
+    if (roleName === "router") {
+      const forbidden = skills.filter((s) => !ROUTER_ALLOWED_SKILLS.has(s));
       if (forbidden.length > 0) {
-        throw new OrcaTeamError("ERR_SECRETARY_SKILL_FORBIDDEN", `Secretary cannot bind non-Orca skills: ${forbidden.join(", ")}.`, { forbidden });
+        throw new OrcaTeamError("ERR_ROUTER_SKILL_FORBIDDEN", `Router cannot bind non-Orca skills: ${forbidden.join(", ")}.`, { forbidden });
       }
     }
     const candsOut = {};

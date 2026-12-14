@@ -4,6 +4,7 @@ import path from "node:path";
 import { OrcaTeamError } from "../core/errors.mjs";
 import { atomicWriteJson } from "../core/lock-store.mjs";
 import {
+  normalizeRoleKey,
   inspectAllPacks,
   inspectPackConfiguration,
   readConfigIndexFile,
@@ -210,11 +211,13 @@ export function buildStrategySpecFromDraftPack(packId, draftPack, { homeDir = os
   const defaultActiveRoles = [];
   const userEntryRoles = [];
   for (const r of draftRoles) {
-    const roleName = String(r.role || "").trim();
-    if (!roleName) continue;
+    const rawRole = String(r.role || "").trim();
+    if (!rawRole) continue;
+    const roleName = normalizeRoleKey(rawRole);
+    if (Object.hasOwn(manifestRoles, roleName)) throw new OrcaTeamError("ERR_DUPLICATE_ROLE", `Duplicate role "${roleName}".`);
     const baseRole = basePack?.manifest?.roles?.[roleName] || null;
     const primaryDeputy = Boolean(r.primary_deputy_mode ?? baseRole?.primary_deputy_mode);
-    const userFacing = r.user_facing !== undefined ? Boolean(r.user_facing) : Boolean(baseRole?.user_facing ?? (roleName === "secretary" || primaryDeputy));
+    const userFacing = r.user_facing !== undefined ? Boolean(r.user_facing) : Boolean(baseRole?.user_facing ?? (roleName === "router" || primaryDeputy));
     manifestRoles[roleName] = {
       file: `${roleName}.md`,
       title: String(r.title || baseRole?.title || roleName).trim(),
@@ -225,7 +228,7 @@ export function buildStrategySpecFromDraftPack(packId, draftPack, { homeDir = os
       user_facing: userFacing
     };
     if (r.default_active) defaultActiveRoles.push(roleName);
-    if (userFacing && roleName !== "secretary") userEntryRoles.push(roleName);
+    if (userFacing && roleName !== "router") userEntryRoles.push(roleName);
 
     const existingRoleMd = basePack?.roles?.[roleName]?.path && fs.existsSync(basePack.roles[roleName].path)
       ? fs.readFileSync(basePack.roles[roleName].path, "utf8")
@@ -283,6 +286,17 @@ export function buildStrategySpecFromDraftPack(packId, draftPack, { homeDir = os
     ) : {},
     pm_role: pmRole,
     design_lead_role: designLead,
+    ...(Array.isArray(basePack?.manifest?.worker_roles)
+      ? {
+          worker_roles: Array.from(new Set([
+            ...basePack.manifest.worker_roles.filter((rn) => Object.hasOwn(manifestRoles, rn)),
+            ...Object.keys(manifestRoles).filter((rn) =>
+              !Object.hasOwn(basePack?.manifest?.roles || {}, rn) &&
+              rn !== "router" && rn !== "translator" && rn !== pmRole
+            )
+          ]))
+        }
+      : {}),
     ...(basePack?.manifest?.action_skills ? { action_skills: structuredClone(basePack.manifest.action_skills) } : {}),
     roles: manifestRoles
   };

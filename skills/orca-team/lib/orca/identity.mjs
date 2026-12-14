@@ -33,7 +33,7 @@ export function deriveCanonicalPaneKey(row) {
 }
 
 /**
- * Checks whether a verified live caller matches a recorded member/secretary identity,
+ * Checks whether a verified live caller matches a recorded member/router identity,
  * supporting both plain Terminal callers (`term_...`) and Terminals with host-verified injected
  * `ORCA_AGENT_SESSION_ID` (`mailAddress = orca_session_id:<id>`, `terminalHandle = term_...`).
  */
@@ -75,7 +75,7 @@ export function callerMatchesRecord(caller, record, { allowUnpinnedSession = fal
 
 /**
  * Checks whether an inbound/outbound Orca mailbox address (`from` or `to`) matches a recorded
- * member/secretary identity (either its deliverable handle OR its pinned host session mailbox).
+ * member/router identity (either its deliverable handle OR its pinned host session mailbox).
  */
 export function mailAddressMatchesRecord(mailAddr, record) {
   if (!mailAddr || !record) return false;

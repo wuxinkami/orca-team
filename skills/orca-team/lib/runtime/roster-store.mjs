@@ -7,32 +7,75 @@ export function getRosterPath(runtimeDir) {
   return path.join(runtimeDir, "roster.json");
 }
 
-export function readRoster(runtimeDir) {
-  return readJsonIfExists(getRosterPath(runtimeDir), null);
+// Upgrade only schema fields in memory. Leave user text, IDs and sealed evidence intact.
+function moveLegacyField(record, oldKey, key) {
+  if (!record || !Object.hasOwn(record, oldKey)) return;
+  if (Object.hasOwn(record, key)) {
+    throw new OrcaTeamError("ERR_ROLE_ALIAS_CONFLICT", `Roster contains both "${oldKey}" and "${key}".`);
+  }
+  record[key] = record[oldKey];
+  delete record[oldKey];
 }
 
-export function assertOnDutySecretary(roster, caller) {
-  if (!roster || !roster.secretary) {
-    throw new OrcaTeamError("ERR_ROSTER_NOT_INITIALIZED", "No on-duty secretary is bound for this workspace.");
+export function normalizeController(actor) {
+  if (actor?.role === "secretary") actor.role = "router";
+  moveLegacyField(actor, "is_secretary", "is_router");
+}
+
+function normalizeConfirmation(conf) {
+  if (!conf) return;
+  if (conf.recorded_by === "secretary_record") conf.recorded_by = "router_record";
+  if (conf.recorded_by_role === "secretary") conf.recorded_by_role = "router";
+  const schedule = conf.approved_schedule;
+  for (const map of [schedule?.roles, schedule?.role_hashes, conf.role_hashes, conf.source_disk_role_hashes]) {
+    moveLegacyField(map, "secretary", "router");
   }
-  const sec = roster.secretary;
-  if (!caller || !callerMatchesRecord(caller, sec, { allowUnpinnedSession: true })) {
+  normalizeController(schedule?.roles?.router);
+}
+
+export function readRoster(runtimeDir) {
+  const roster = readJsonIfExists(getRosterPath(runtimeDir), null);
+  if (!roster || !Object.hasOwn(roster, "secretary")) return roster;
+  moveLegacyField(roster, "secretary", "router");
+  normalizeController(roster.router);
+  normalizeController(roster.initialized_by);
+  for (const collection of [roster.members, roster.seats]) {
+    for (const record of Object.values(collection || {})) {
+      normalizeController(record);
+      normalizeController(record?.opened_by);
+    }
+  }
+  normalizeConfirmation(roster.kickoff_confirmation);
+  for (const conf of Object.values(roster.kickoff_confirmations || {})) normalizeConfirmation(conf);
+  for (const round of Object.values(roster.rounds || {})) {
+    moveLegacyField(round, "secretary_member_ids", "router_member_ids");
+    normalizeConfirmation(round.kickoff_confirmation);
+  }
+  return roster;
+}
+
+export function assertOnDutyRouter(roster, caller) {
+  if (!roster || !roster.router) {
+    throw new OrcaTeamError("ERR_ROSTER_NOT_INITIALIZED", "No on-duty router is bound for this workspace.");
+  }
+  const router = roster.router;
+  if (!caller || !callerMatchesRecord(caller, router, { allowUnpinnedSession: true })) {
     throw new OrcaTeamError(
-      "ERR_NOT_ON_DUTY_SECRETARY",
-      "Only the current on-duty secretary session may perform this management operation.",
-      { callerAddress: caller?.address || null, callerSessionRef: caller?.sessionRef || null, expectedSessionRef: sec.session_ref || null }
+      "ERR_NOT_ON_DUTY_ROUTER",
+      "Only the current on-duty router session may perform this management operation.",
+      { callerAddress: caller?.address || null, callerSessionRef: caller?.sessionRef || null, expectedSessionRef: router.session_ref || null }
     );
   }
-  return sec;
+  return router;
 }
 
-export function isRetiredPreviousSecretary(roster, caller) {
+export function isRetiredPreviousRouter(roster, caller) {
   if (!roster || !caller) return false;
-  if (roster.secretary && callerMatchesRecord(caller, roster.secretary, { allowUnpinnedSession: true })) {
+  if (roster.router && callerMatchesRecord(caller, roster.router, { allowUnpinnedSession: true })) {
     return false;
   }
   for (const mem of Object.values(roster.members || {})) {
-    if (mem?.role === "secretary" && mem.status === "retired" && callerMatchesRecord(caller, mem, { allowUnpinnedSession: true })) {
+    if (mem?.role === "router" && mem.status === "retired" && callerMatchesRecord(caller, mem, { allowUnpinnedSession: true })) {
       return true;
     }
   }
@@ -43,11 +86,11 @@ export function buildControllerRecord(roster, caller) {
   if (!caller || !caller.address) {
     throw new OrcaTeamError("ERR_CALLER_UNVERIFIED", "Verified live caller session is required.");
   }
-  if (roster?.secretary && callerMatchesRecord(caller, roster.secretary, { allowUnpinnedSession: true })) {
+  if (roster?.router && callerMatchesRecord(caller, roster.router, { allowUnpinnedSession: true })) {
     return {
-      ...roster.secretary,
-      role: "secretary",
-      is_secretary: true
+      ...roster.router,
+      role: "router",
+      is_router: true
     };
   }
   const activeMember = Object.values(roster?.members || {}).find(
@@ -60,7 +103,7 @@ export function buildControllerRecord(roster, caller) {
     member_id: activeMember?.member_id || null,
     seat_id: activeMember?.seat_id || null,
     role: activeMember?.role || "workspace_session",
-    is_secretary: false,
+    is_router: false,
     address: deliverable,
     terminal_handle: surface === "terminal" ? deliverable : null,
     mail_sender_address: caller.mailSenderAddress || activeMember?.mail_sender_address || caller.address,
@@ -72,7 +115,7 @@ export function buildControllerRecord(roster, caller) {
 }
 
 /**
- * Authorizes a control/lifecycle caller across both secretary-bound and secretary-optional workspaces.
+ * Authorizes a control/lifecycle caller across both router-bound and router-optional workspaces.
  */
 export function assertControlCaller(roster, caller, {
   allowSoftOpen = false,
@@ -85,27 +128,27 @@ export function assertControlCaller(roster, caller, {
   if (!caller || !caller.address) {
     throw new OrcaTeamError("ERR_CALLER_UNVERIFIED", "Verified live caller session is required.");
   }
-  if (roster?.secretary) {
-    if (callerMatchesRecord(caller, roster.secretary, { allowUnpinnedSession: true })) {
-      return { ...roster.secretary, role: "secretary", is_secretary: true };
+  if (roster?.router) {
+    if (callerMatchesRecord(caller, roster.router, { allowUnpinnedSession: true })) {
+      return { ...roster.router, role: "router", is_router: true };
     }
     if (handoffState?.handler && callerMatchesRecord(caller, handoffState.handler, { allowUnpinnedSession: true })) {
       return buildControllerRecord(roster, caller);
     }
     if (allowSoftOpen) {
-      if (isRetiredPreviousSecretary(roster, caller)) {
+      if (isRetiredPreviousRouter(roster, caller)) {
         throw new OrcaTeamError(
-          "ERR_NOT_ON_DUTY_SECRETARY",
-          "A retired previous secretary cannot open new members after tenure handover/takeover.",
+          "ERR_NOT_ON_DUTY_ROUTER",
+          "A retired previous router cannot open new members after tenure handover/takeover.",
           { callerAddress: caller.address }
         );
       }
       return buildControllerRecord(roster, caller);
     }
-    return assertOnDutySecretary(roster, caller);
+    return assertOnDutyRouter(roster, caller);
   }
 
-  // Secretary-optional workspace (roster.secretary === null)
+  // Router-optional workspace (roster.router === null)
   const ctrl = buildControllerRecord(roster, caller);
   if (allowSoftOpen || action === "kickoff" || action === "round" || action === "roster_manage") {
     return ctrl;
@@ -135,7 +178,7 @@ export function assertControlCaller(roster, caller, {
   }
   throw new OrcaTeamError(
     "ERR_UNAUTHORIZED",
-    `Caller "${caller.address}" is not authorized to perform "${action}" on this seat/member without an active secretary, opener/lead ownership, or verified stop-write receipt.`,
+    `Caller "${caller.address}" is not authorized to perform "${action}" on this seat/member without an active router, opener/lead ownership, or verified stop-write receipt.`,
     { callerAddress: caller.address, action }
   );
 }

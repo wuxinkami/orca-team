@@ -11,6 +11,12 @@ function reject(code, message, details) {
   throw new OrcaTeamError(code, message, details);
 }
 
+export function assertRouterRecipient(kind, role) {
+  if (role === "router" && (kind === "dispatch" || kind === "review")) {
+    reject("ERR_ROUTER_BUSINESS_TASK", "router 只管窗口和原样转发。业务派工或审查请交给对应成员，窗口请求用 mail quick-send。");
+  }
+}
+
 export function selectedPackId(pack, roster) {
   const round = roster?.rounds?.[roster.active_round_id];
   return pack?.pack_id ?? pack?.manifest?.pack_id ?? (round?.pack_source === "round" ? round.pack_id : null) ??
@@ -110,7 +116,7 @@ export function assertSessionIdentity(caller, record) {
   }
   if (!pinned && live) {
     const memberId = record.member_id || record.recipient_member_id;
-    reject("ERR_SESSION_SYNC_REQUIRED", `Ask the on-duty secretary to run member sync-session --member ${memberId} before continuing.`, { handle, memberId, live });
+    reject("ERR_SESSION_SYNC_REQUIRED", `Ask the on-duty router to run member sync-session --member ${memberId} before continuing.`, { handle, memberId, live });
   }
 }
 

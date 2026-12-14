@@ -1,17 +1,17 @@
 import { OrcaTeamError } from "../errors.mjs";
 import { resolveActiveOrchestration } from "../config.mjs";
 import { workspaceConfig } from "./round.mjs";
-import { listRoster, readRoster, secretaryBind, secretaryTakeover, secretaryTransfer } from "../roster.mjs";
+import { listRoster, readRoster, routerBind, routerTakeover, routerTransfer } from "../roster.mjs";
 import { openConfiguredMembers } from "./open.mjs";
 import { readBody, resolveContext } from "./context.mjs";
 
-export async function secretaryCommand({ sub, flags, multi, homeDir, context }) {
+export async function routerCommand({ sub, flags, multi, homeDir, context }) {
   let result;
   const ctx = context ?? await resolveContext(flags, { homeDir, forMail: sub === "open" && (flags["forward-text"] !== undefined || flags["forward-file"] !== undefined) });
   if (sub === "open") {
     const hasTask = flags["forward-text"] !== undefined || flags["forward-file"] !== undefined;
     return openConfiguredMembers({ ctx, homeDir, role: flags.role, requested: multi.candidate || [],
-      count: flags.count, lead: flags.lead, taskId: flags.task, secretaryOpen: true, packId: flags.pack, surface: flags.surface,
+      count: flags.count, lead: flags.lead, taskId: flags.task, routerOpen: true, packId: flags.pack, surface: flags.surface,
       worktreeMode: flags["worktree-mode"] || null, baseBranch: flags["base-branch"] || null,
       branch: flags.branch || null, worktreeName: flags["worktree-name"] || null,
       targetWorktree: flags["target-worktree"] || null, newWorktree: Boolean(flags["new-worktree"]),
@@ -25,11 +25,11 @@ export async function secretaryCommand({ sub, flags, multi, homeDir, context }) 
       id: eff.active_orchestration || eff.active_pack || "default",
       disabledOrchestrations: eff.disabled_orchestrations || []
     });
-    result = secretaryBind({ runtimeDir: ctx.runtimeDir, workspace: ctx.workspace, caller: ctx.caller, orchestration: orch,
+    result = routerBind({ runtimeDir: ctx.runtimeDir, workspace: ctx.workspace, caller: ctx.caller, orchestration: orch,
       packId: eff.active_pack, packSource: ["round", "cli"].includes(eff.active_pack_source) ? "round" : "config",
       title: flags.title || null, homeDir });
   } else if (sub === "takeover") {
-    result = await secretaryTakeover({
+    result = await routerTakeover({
       homeDir,
       runtimeDir: ctx.runtimeDir,
       orcaClient: ctx.orcaClient,
@@ -45,7 +45,7 @@ export async function secretaryCommand({ sub, flags, multi, homeDir, context }) 
     if (!targetSession) {
       throw new OrcaTeamError("ERR_INVALID_TARGET", `Target session "${targetAddr}" not verified in this workspace.`);
     }
-    result = secretaryTransfer({
+    result = routerTransfer({
       homeDir,
       runtimeDir: ctx.runtimeDir,
       caller: ctx.caller,
@@ -59,7 +59,7 @@ export async function secretaryCommand({ sub, flags, multi, homeDir, context }) 
       approvalRef: flags["approval-ref"]
     });
   } else {
-    throw new OrcaTeamError("ERR_UNKNOWN_COMMAND", `Unknown secretary subcommand "${sub}".`);
+    throw new OrcaTeamError("ERR_UNKNOWN_COMMAND", `Unknown router subcommand "${sub}".`);
   }
   return result;
 }

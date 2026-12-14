@@ -57,7 +57,7 @@ test('member discovery preserves generation identities, fuses terminal sessions,
     ? [{ terminalId: 'term_pm', agent: 'codex', state: 'working', sessionId: 'pm-session', title: 'Host PM' }]
     : [{ terminalId: 'term_dev', agent: 'claude', state: 'waiting', sessionId: 'dev-session' }] }));
   f.host.respond('terminal.list', ({ workspaceId }: any) => ({ terminals: workspaceId === homeWorkspace.id
-    ? [{ id: 'term_pm', title: 'Host PM' }, { id: 'term_sec', title: 'Secretary' }]
+    ? [{ id: 'term_pm', title: 'Host PM' }, { id: 'term_sec', title: 'Router' }]
     : [{ id: 'term_dev', title: 'Developer' }, { id: 'term_loose', title: 'Scratch' }], truncated: false }));
   f.cliData.worktree = { worktrees: [homeCli, childCli] };
   f.cliData.terminal = { terminals: [
@@ -92,6 +92,8 @@ test('member discovery preserves generation identities, fuses terminal sessions,
   try {
     const { activeChatroom: room } = await f.host.request('chat.snapshot');
     assert.deepEqual(room.members.map((m: any) => m.orgLayer), ['control', 'management', 'execution', 'unmanaged', 'unmanaged', 'retired']);
+    assert.equal(room.members[0].role, 'router');
+    assert.equal(room.members[0].mentionHandle, '@main-router');
     const pm = room.members.find((m: any) => m.memberId === 'pm2');
     assert.equal(pm.endpointId, 'term_pm');
     assert.equal(pm.state, 'working'); // Host status is fresher than CLI list status.

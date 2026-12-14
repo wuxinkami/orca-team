@@ -3,7 +3,7 @@
   "active_pack": "default",
   "fresh_worker_per_task": false,
   "roles": {
-    "secretary": {
+    "router": {
       "enabled": true,
       "default_candidate": "claude",
       "default_skills": [],

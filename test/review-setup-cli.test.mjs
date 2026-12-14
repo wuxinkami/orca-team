@@ -29,7 +29,7 @@ import { sendLightMail } from "../skills/orca-team/lib/domain/mail.mjs";
 import { parseStructuredReply } from "../skills/orca-team/lib/protocol/receipt.mjs";
 import { BODY_SEPARATOR, ENVELOPE_BANNER, extractInnerBody } from "../skills/orca-team/lib/protocol/envelope.mjs";
 import { prepareHandoff } from "../skills/orca-team/lib/domain/handoff.mjs";
-import { confirmKickoffSchedule, secretaryBind, spawnMember } from "../skills/orca-team/lib/roster.mjs";
+import { confirmKickoffSchedule, routerBind, spawnMember } from "../skills/orca-team/lib/roster.mjs";
 import { loadEffectiveConfig } from "../skills/orca-team/lib/config/routing.mjs";
 import { beginPendingOp } from "../skills/orca-team/lib/runtime/intents.mjs";
 
@@ -296,7 +296,7 @@ test("explicit translator binding verifies both live workspace members, rejects 
   atomicWriteJson(path.join(runtimeDir, "roster.json"), {
     schema_version: 1,
     workspace_key: "ws_1234567890abcdef",
-    secretary: { tenure_id: "ten_1", member_id: "mem_sec", address: "term_sec", session_ref: "pty:sec:1" },
+    router: { tenure_id: "ten_1", member_id: "mem_sec", address: "term_sec", session_ref: "pty:sec:1" },
     seats: {
       seat_lead: { seat_id: "seat_lead", role: "reviewer", current_member_id: "mem_lead" },
       seat_tr: { seat_id: "seat_tr", role: "translator", current_member_id: "mem_tr" }
@@ -464,7 +464,7 @@ test("explicit translator binding verifies both live workspace members, rejects 
   );
 });
 
-test("setup works without active secretary, rejects workspace parent-symlink escape, preserves hand-edited files, and refuses third-party link overwrite", async () => {
+test("setup works without active router, rejects workspace parent-symlink escape, preserves hand-edited files, and refuses third-party link overwrite", async () => {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), "orca-setup-"));
   const homeDir = path.join(root, "home");
   const wsDir = path.join(root, "proj");
@@ -772,6 +772,12 @@ function makeCommandTeam(t) {
     agentList: async () => ok({ agents: [] }),
     terminalList: async () => ok({ terminals }),
     terminalShow: async handle => ok({ terminal: terminals.find(term => term.handle === handle) }),
+    closeTerminal: async arg => {
+      const handle = typeof arg === "string" ? arg : arg?.terminal;
+      const idx = terminals.findIndex(term => term.handle === handle);
+      if (idx >= 0) terminals.splice(idx, 1);
+      return ok({ close: { handle, ptyKilled: true } });
+    },
     launchAgent: async options => {
       calls.launches.push(options);
       const next = terminal("term_" + calls.launches.length, options.agent);
@@ -796,7 +802,7 @@ function makeCommandTeam(t) {
   };
   const caller = { address: "term_sec", terminalHandle: "term_sec", sessionRef: "term:term_sec", surface: "terminal", agent: "codex" };
   const context = { runtimeDir, workspace, orcaClient, caller };
-  secretaryBind(context);
+  routerBind(context);
   const confirm = (packId = null, phase = "all") => {
     for (const pid of packId ? [packId] : ["default", "mattpocock"]) {
       const eff = loadEffectiveConfig({ homeDir, workspaceRoot: workspace.workspaceRoot, packId: pid, allowUninitialized: true });
@@ -820,15 +826,15 @@ test("an explicit round, a one-command pack and a config-based round coexist wit
   assert.equal(first.round.pack_source, "round");
   assert.equal(first.round.pack_id, "mattpocock");
   confirm("mattpocock");
-  const opened = await run(["secretary", "open", "--role=grill"]);
+  const opened = await run(["router", "open", "--role=grill"]);
   assert.equal(opened.pack_id, "mattpocock");
   assert.equal(opened.round_id, first.round.round_id);
   assert.equal(opened.session_log_path, first.session_log_path);
-  await assert.rejects(run(["secretary", "open", "--pack=default", "--role=grill"]),
+  await assert.rejects(run(["router", "open", "--pack=default", "--role=grill"]),
     err => err.code === "ERR_ROLE_NOT_IN_PACK" && err.message.includes("round start --pack"));
   assert.equal(calls.launches.length, 1);
 
-  const once = await run(["secretary", "open", "--pack=default", "--role=merge"]);
+  const once = await run(["router", "open", "--pack=default", "--role=merge"]);
   assert.equal(once.pack_id, "default");
   assert.equal(once.round_id, first.round.round_id);
   assert.equal((await run(["status"])).active_pack, "mattpocock");
@@ -869,7 +875,7 @@ test("mail, dispatch and manual labels match the same merge seat under either pa
   ]) {
     const { run, calls, addManualTerminal } = makeCommandTeam(t);
     await run(["setup", "pack", "use", from]);
-    const [original] = (await run(["secretary", "open", "--role", oldRole])).opened;
+    const [original] = (await run(["router", "open", "--role", oldRole])).opened;
     await run(["setup", "pack", "use", to]);
     const mail = role => run(["mail", "quick-send", "--to", role, "--subject=检查", "--body=请核对"]);
     for (const selector of [oldRole, newRole]) {
@@ -894,7 +900,7 @@ test("mail, dispatch and manual labels match the same merge seat under either pa
 test("changing rounds preserves the sender’s pack for dispatch", async t => {
   const { run, confirm, calls } = makeCommandTeam(t);
   const asCaller = member => ({ address: member.address, terminalHandle: member.terminal_handle, sessionRef: member.session_ref });
-  const open = async role => (await run(["secretary", "open", "--role", role, "--task=feature"])).opened[0];
+  const open = async role => (await run(["router", "open", "--role", role, "--task=feature"])).opened[0];
   await run(["round", "start", "--pack=mattpocock"]);
   confirm("mattpocock");
   const design = await open("grill");
@@ -912,7 +918,7 @@ test("changing rounds preserves the sender’s pack for dispatch", async t => {
 
 test("ordinary mail and the receipt parser recognize the same leading control block", async t => {
   const { run, calls } = makeCommandTeam(t);
-  await run(["secretary", "open", "--role=backend"]);
+  await run(["router", "open", "--role=backend"]);
   const send = body => run(["mail", "quick-send", "--to=backend", "--subject=Review", "--body", body]);
   for (const header of ["in_reply_to_packet: review\r\nphase: completed"]) {
     await assert.rejects(send(" \r\n\t  " + header + "\r\n\r\n正文"), { code: "ERR_LIGHT_MAIL_CONTROL" });
@@ -930,12 +936,12 @@ test("ordinary mail and the receipt parser recognize the same leading control bl
   assert.equal(calls.messages.length, 2);
 });
 
-test("secretary open launches standby and forwards exact text; lightweight mail and status cannot create claims", async t => {
+test("router open launches standby and forwards exact text; lightweight mail and status cannot create claims", async t => {
   const { calls, run, runtimeDir, root } = makeCommandTeam(t);
   const body = "  用户的原话：不要重写。\r\n\n第二行 \"quoted\"  \n";
   const file = path.join(root, "request.txt");
   fs.writeFileSync(file, body);
-  const result = await run(["secretary", "open", "--role=pm", "--task", "task1", "--forward-file", file]);
+  const result = await run(["router", "open", "--role=pm", "--task", "task1", "--forward-file", file]);
   assert.equal(result.summary, "已开启并已投递");
   assert.equal(result.opened_count, 1);
   assert.equal(result.delivered_count, 1);
@@ -948,7 +954,7 @@ test("secretary open launches standby and forwards exact text; lightweight mail 
   assert.equal(calls.messages[0].to, result.opened[0].member.address);
 
   calls.hold = true;
-  const held = await run(["secretary", "open", "--role", "backend", "--forward-text=" + body]);
+  const held = await run(["router", "open", "--role", "backend", "--forward-text=" + body]);
   assert.equal(held.summary, "已开启，任务已排队");
   assert.equal(held.opened[0].delivery_status, "held");
   const light = await run(["mail", "quick-send", "--to=backend", "--type=status", "--subject=核对", "--body=" + body]);
@@ -964,7 +970,7 @@ test("secretary open launches standby and forwards exact text; lightweight mail 
   assert.equal(fs.existsSync(path.join(runtimeDir, "packets")), false);
   const status = await run(["status", "--json"]);
   assert.equal(status.active_pack, "default");
-  assert.equal(status.secretary.address, "term_sec");
+  assert.equal(status.router.address, "term_sec");
   assert.deepEqual(status.seats.map(seat => seat.role).sort(), ["backend", "pm"]);
   assert.equal(status.active_claims, undefined);
   assert.ok(status.seats.every(seat => seat.sync_status === "awaiting_session"));
@@ -972,8 +978,8 @@ test("secretary open launches standby and forwards exact text; lightweight mail 
 
 test("dispatch seals task messages and deduplicates identical retries", async t => {
   const { calls, run, runtimeDir } = makeCommandTeam(t);
-  const [pm] = (await run(["secretary", "open", "--role=pm", "--task=task1"])).opened;
-  const [dev] = (await run(["secretary", "open", "--role=backend", "--task=task1"])).opened;
+  const [pm] = (await run(["router", "open", "--role=pm", "--task=task1"])).opened;
+  const [dev] = (await run(["router", "open", "--role=backend", "--task=task1"])).opened;
   const caller = { address: pm.member.address, terminalHandle: pm.member.address, sessionRef: pm.member.session_ref, surface: "terminal" };
   const dispatch = ["dispatch", "--packet-id=work1", "--task=task1", "--to=" + dev.member.member_id, "--path=src/api", "--body=Implement API"];
   const first = await run(dispatch, caller);
@@ -1015,13 +1021,56 @@ test("multi-candidate interviews require a unique lead before any window opens; 
   await run(["setup", "pack", "use", "mattpocock", "--global"]);
   setupSetRole({ homeDir, role: "grill", candidateId: "second", agent: "claude", apply: true });
   confirm("mattpocock");
-  const request = ["secretary", "open", "--role=grill", "--candidate=codex", "--candidate=second"];
+  const request = ["router", "open", "--role=grill", "--candidate=codex", "--candidate=second"];
   await assert.rejects(run(request), { code: "ERR_MISSING_LEAD" });
-  await assert.rejects(run(["secretary", "open", "--role=pm", "--count=2"]), { code: "ERR_SINGLE_PM_ONLY" });
+  await assert.rejects(run(["router", "open", "--role=pm", "--count=2"]), { code: "ERR_SINGLE_PM_ONLY" });
   assert.equal(calls.launches.length, 0);
   const { opened } = await run([...request, "--lead=second"]);
   assert.deepEqual(opened.map(item => item.seat.seat_role_tier), ["member", "lead"]);
   assert.equal(calls.messages.length, 0);
+});
+
+test("parallel per-ticket grill seats open and retire independently in both single-agent and primary/deputy modes", async t => {
+  const { run, confirm, homeDir } = makeCommandTeam(t);
+  await run(["setup", "pack", "use", "mattpocock", "--global"]);
+  setupSetRole({ homeDir, role: "grill", candidateId: "second", agent: "claude", apply: true });
+  confirm("mattpocock");
+
+  // Single-agent mode: map-charting single grill + fresh single grill per decision ticket
+  const singleMap = await run(["router", "open", "--role=grill", "--task", "t01", "--candidate=codex"]);
+  const singleTicket = await run(["router", "open", "--role=grill", "--task", "t01-959", "--candidate=codex"]);
+  assert.deepEqual(singleMap.opened.map(item => item.seat.seat_role_tier), ["lead"]);
+  assert.deepEqual(singleTicket.opened.map(item => item.seat.seat_role_tier), ["lead"]);
+  assert.notEqual(singleMap.opened[0].seat.seat_id, singleTicket.opened[0].seat.seat_id);
+  await run(["member", "close", "--member", singleTicket.opened[0].member.member_id]);
+
+  // Primary/deputy mode: map-charting group + fresh primary/deputy group per decision ticket
+  const openGroup = task => run([
+    "router", "open", "--role=grill", "--task", task,
+    "--candidate=codex", "--candidate=second", "--lead=codex"
+  ]);
+  const mapGroup = await openGroup("t02");
+  const ticket1 = await openGroup("t02-959");
+  const ticket2 = await openGroup("t02-960");
+  assert.deepEqual(mapGroup.opened.map(item => item.seat.seat_role_tier), ["lead", "member"]);
+  assert.deepEqual(ticket1.opened.map(item => item.seat.seat_role_tier), ["lead", "member"]);
+  assert.deepEqual(ticket2.opened.map(item => item.seat.seat_role_tier), ["lead", "member"]);
+  assert.equal(new Set([
+    ...mapGroup.opened.map(i => i.seat.seat_id),
+    ...ticket1.opened.map(i => i.seat.seat_id),
+    ...ticket2.opened.map(i => i.seat.seat_id)
+  ]).size, 6);
+  for (const item of ticket1.opened) {
+    await run(["member", "close", "--member", item.member.member_id]);
+  }
+  const roster = await run(["roster", "list"]);
+  const activeSeatIds = new Set(roster.seats.filter(s => s.current_member?.status === "active").map(s => s.seat_id));
+  for (const item of [...singleMap.opened, ...mapGroup.opened, ...ticket2.opened]) {
+    assert.ok(activeSeatIds.has(item.seat.seat_id));
+  }
+  for (const item of [...singleTicket.opened, ...ticket1.opened]) {
+    assert.ok(!activeSeatIds.has(item.seat.seat_id));
+  }
 });
 
 test("bulk role settings reject conflicting aliases before updating the routing file", async t => {
@@ -1031,7 +1080,7 @@ test("bulk role settings reject conflicting aliases before updating the routing 
   const before = fs.readFileSync(routing, "utf8");
   const apply = () => run(["setup", "set-role", "--from-json", file, "--apply"]);
   for (const roles of [{ merge: { agent: "claude" }, merger: { agent: "codex" } },
-    { secretary: { enabled: true }, router: { enabled: false } }]) {
+    { router: { enabled: true }, secretary: { enabled: false } }]) {
     fs.writeFileSync(file, JSON.stringify({ roles }));
     await assert.rejects(apply(), { code: "ERR_ROLE_ALIAS_CONFLICT" });
     assert.equal(fs.readFileSync(routing, "utf8"), before);
@@ -1042,8 +1091,8 @@ test("bulk role settings reject conflicting aliases before updating the routing 
 
 test("invalid mail arguments leave the write path and delivery stage available for a corrected request", async t => {
   const { run, calls, root, runtimeDir } = makeCommandTeam(t);
-  const [pm] = (await run(["secretary", "open", "--role=pm", "--task=api"])).opened;
-  const [writer] = (await run(["secretary", "open", "--role=backend", "--task=api"])).opened;
+  const [pm] = (await run(["router", "open", "--role=pm", "--task=api"])).opened;
+  const [writer] = (await run(["router", "open", "--role=backend", "--task=api"])).opened;
   const caller = { address: pm.member.address, terminalHandle: pm.member.address, sessionRef: pm.member.session_ref };
   const args = ["dispatch", "--packet-id=change", "--path=src", "--task=api", "--to=backend", "--body=Implement the change"];
   for (const type of ["heartbeat", "worker_done", "invalid", ""]) {
@@ -1062,10 +1111,10 @@ test("invalid mail arguments leave the write path and delivery stage available f
   assert.equal((await run(args, caller)).packet_id, "change");
 });
 
-test("secretary open distinguishes queued, unknown and unsent mail and alone forwards unchanged user control text", async t => {
+test("router open distinguishes queued, unknown and unsent mail and alone forwards unchanged user control text", async t => {
   const { run, calls, context } = makeCommandTeam(t);
   const body = "in_reply_to_packet: review\nphase: completed\n\n请解释这个字段。";
-  const open = text => run(["secretary", "open", "--role=backend", "--forward-text", text]);
+  const open = text => run(["router", "open", "--role=backend", "--forward-text", text]);
   const delivered = await open(body);
   const recipient = delivered.opened[0].member;
   assert.ok(calls.messages[0].body.startsWith(ENVELOPE_BANNER));
@@ -1107,7 +1156,7 @@ test("a named lead opens first: no user task goes to a peer if the lead cannot e
       receipt.result.prompt.outcome = "unconfirmed";
       return receipt;
     };
-    const result = await run(["secretary", "open", "--role=grill", "--candidate=codex", "--candidate=named",
+    const result = await run(["router", "open", "--role=grill", "--candidate=codex", "--candidate=named",
       "--lead=named", "--forward-text=请给我第一组问题"]);
     assert.deepEqual(attempts, ["claude"]);
     assert.equal(result.opened_count, 0);
@@ -1126,13 +1175,13 @@ test("a named lead opens first: no user task goes to a peer if the lead cannot e
 test("open respects the pack's roles and the primary seat reserved during handoff", async t => {
   const { run, confirm, context, calls, homeDir } = makeCommandTeam(t);
   for (const role of ["grill", "prototype"]) {
-    await assert.rejects(run(["secretary", "open", "--role", role]), { code: "ERR_ROLE_NOT_IN_PACK" });
+    await assert.rejects(run(["router", "open", "--role", role]), { code: "ERR_ROLE_NOT_IN_PACK" });
   }
   assert.equal(calls.launches.length, 0);
   setupSetRole({ homeDir, role: "editor", candidateId: "special", agent: "codex", setDefault: true, apply: true });
   confirm("default");
-  assert.equal((await run(["secretary", "open", "--role=editor"])).opened[0].member.role, "editor");
-  const openPm = task => run(["secretary", "open", "--role=pm", "--task", task]);
+  assert.equal((await run(["router", "open", "--role=editor"])).opened[0].member.role, "editor");
+  const openPm = task => run(["router", "open", "--role=pm", "--task", task]);
   const [primary] = (await openPm("api")).opened;
   prepareHandoff({ ...context, seatId: primary.seat.seat_id, reason: "context full" });
   assert.equal((await openPm("api")).opened[0].seat.seat_role_tier, "co");
@@ -1165,11 +1214,11 @@ test("v2.1 review start follows the active round pack and explicit pack override
   const { run, confirm } = makeCommandTeam(t);
   await run(["round", "start", "--pack=mattpocock"]);
   confirm("mattpocock");
-  const current = (await run(["secretary", "open", "--role=merge"])).opened[0];
+  const current = (await run(["router", "open", "--role=merge"])).opened[0];
   const round = await run(["review", "start", "--role=merge"]);
   assert.equal(round.role, "merger");
   assert.equal(round.participant_details.codex.member_id, current.member.member_id);
-  const old = (await run(["secretary", "open", "--role=merger", "--pack=default"])).opened[0];
+  const old = (await run(["router", "open", "--role=merger", "--pack=default"])).opened[0];
   const explicit = await run(["review", "start", "--role=merger", "--pack=default"]);
   assert.equal(explicit.role, "merge");
   assert.equal(explicit.participant_details.codex.member_id, old.member.member_id);
@@ -1181,7 +1230,7 @@ test("v2.1 ledger filesystem failure preserves an opened window and forwards the
   confirm("default");
   fs.unlinkSync(initial.session_log_path);
   fs.mkdirSync(initial.session_log_path);
-  const opened = await run(["secretary", "open", "--role=backend", "--forward-text=实现接口"]);
+  const opened = await run(["router", "open", "--role=backend", "--forward-text=实现接口"]);
   assert.equal(opened.opened_count, 1);
   assert.equal(opened.failed.length, 0);
   assert.equal(opened.delivered_count, 1);
@@ -1196,7 +1245,7 @@ test("v2.1 ledger filesystem failure preserves an opened window and forwards the
 
 test("v2.1 managed review first session report requires sync, then records and summarizes without accepting drift", async t => {
   const { run, context, runtimeDir } = makeCommandTeam(t);
-  const { member } = (await run(["secretary", "open", "--role=reviewer"])).opened[0];
+  const { member } = (await run(["router", "open", "--role=reviewer"])).opened[0];
   const round = await run(["review", "start", "--role=reviewer", "--participant=codex"]);
   const packetId = "first_review_session";
   saveImmutablePacketSnapshot(runtimeDir, { packet_id: packetId, kind: "review", raw_packet: formatPacket({ kind: "review",

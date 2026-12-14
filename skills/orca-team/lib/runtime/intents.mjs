@@ -1,3 +1,4 @@
+import { readRoster } from "./roster-store.mjs";
 import os from "node:os";
 import path from "node:path";
 import { OrcaTeamError } from "../core/errors.mjs";
@@ -38,7 +39,7 @@ export function assertRuntimeConsistent(
   runtimeDir,
   { hostname = os.hostname(), isPidAlive = defaultIsPidAlive, ignorePendingOpIds = null } = {}
 ) {
-  const roster = readJsonIfExists(path.join(runtimeDir, "roster.json"), null);
+  const roster = readRoster(runtimeDir);
   const pending = readPendingOps(runtimeDir);
   const issues = [];
 

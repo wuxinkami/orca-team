@@ -7,6 +7,7 @@ import { callerMatchesRecord, mailAddressMatchesRecord } from "../workspace.mjs"
 import { acquireWorkspaceLock, safeJoinUnder, writeExclusiveFile } from "../lock.mjs";
 import { assertRuntimeConsistent } from "../runtime/intents.mjs";
 import { readRoster } from "../roster.mjs";
+import { assertRouterRecipient } from "../domain/policy.mjs";
 import { getPackKickoffConfirmation } from "../domain/kickoff.mjs";
 import { getPackActionSkillSpec } from "../packs/registry.mjs";
 import { formatPacket, mintPacketId, parsePacket, readImmutablePacketSnapshot, saveImmutablePacketSnapshot } from "../packet.mjs";
@@ -80,27 +81,27 @@ function resolvePacketAction(kind, explicitAction, pack) {
 function resolveVerifiedTarget(roster, flags) {
   const explicitMemberId = flags["to-member"] || null;
   if (explicitMemberId) {
-    if (roster?.secretary?.member_id === explicitMemberId) {
-      return { isSecretary: true, record: roster.secretary, seat: null };
+    if (roster?.router?.member_id === explicitMemberId) {
+      return { isRouter: true, record: roster.router, seat: null };
     }
     const mem = roster?.members?.[explicitMemberId] || null;
     if (mem) {
-      return { isSecretary: false, record: mem, seat: mem.seat_id ? roster?.seats?.[mem.seat_id] || null : null };
+      return { isRouter: false, record: mem, seat: mem.seat_id ? roster?.seats?.[mem.seat_id] || null : null };
     }
   }
   const toAddr = flags["to-address"] || null;
   if (toAddr && roster) {
-    if (roster.secretary && mailAddressMatchesRecord(toAddr, roster.secretary)) {
-      return { isSecretary: true, record: roster.secretary, seat: null };
+    if (roster.router && mailAddressMatchesRecord(toAddr, roster.router)) {
+      return { isRouter: true, record: roster.router, seat: null };
     }
     const matched = Object.values(roster.members || {}).find(
       (m) => m.status !== "retired" && mailAddressMatchesRecord(toAddr, m)
     );
     if (matched) {
-      return { isSecretary: false, record: matched, seat: matched.seat_id ? roster?.seats?.[matched.seat_id] || null : null };
+      return { isRouter: false, record: matched, seat: matched.seat_id ? roster?.seats?.[matched.seat_id] || null : null };
     }
   }
-  return { isSecretary: false, record: null, seat: null };
+  return { isRouter: false, record: null, seat: null };
 }
 
 export function preparePacket({ ctx, homeDir, flags, multi, eff, env = process.env }) {
@@ -108,12 +109,12 @@ export function preparePacket({ ctx, homeDir, flags, multi, eff, env = process.e
   const senderActor = resolveSenderActor(roster, ctx.caller);
   const fromMember = Object.values(roster?.members || {}).find((m) => m.status === "active" && callerMatchesRecord(ctx.caller, m));
   const verifiedSenderRole = senderActor?.role && senderActor.role !== "unmanaged"
-    ? (senderActor.role === "secretary" ? "secretary" : normalizeRoleKey(senderActor.role, eff.pack))
+    ? (senderActor.role === "router" ? "router" : normalizeRoleKey(senderActor.role, eff.pack))
     : null;
   if (flags["from-role"]) {
     if (verifiedSenderRole) {
-      const requestedFromRole = flags["from-role"] === "secretary"
-        ? "secretary"
+      const requestedFromRole = flags["from-role"] === "router"
+        ? "router"
         : normalizeRoleKey(flags["from-role"], eff.pack);
       if (requestedFromRole !== verifiedSenderRole) {
         throw new OrcaTeamError(
@@ -133,12 +134,12 @@ export function preparePacket({ ctx, homeDir, flags, multi, eff, env = process.e
 
   const resolvedTarget = resolveVerifiedTarget(roster, flags);
   const targetMemberRec = resolvedTarget.record;
-  const verifiedTargetRole = resolvedTarget.isSecretary
-    ? "secretary"
+  const verifiedTargetRole = resolvedTarget.isRouter
+    ? "router"
     : (targetMemberRec?.role ? normalizeRoleKey(targetMemberRec.role, eff.pack) : null);
   if (flags["to-role"] && verifiedTargetRole) {
-    const requestedToRole = flags["to-role"] === "secretary"
-      ? "secretary"
+    const requestedToRole = flags["to-role"] === "router"
+      ? "router"
       : normalizeRoleKey(flags["to-role"], eff.pack);
     if (requestedToRole !== verifiedTargetRole) {
       throw new OrcaTeamError(
@@ -150,7 +151,7 @@ export function preparePacket({ ctx, homeDir, flags, multi, eff, env = process.e
   }
 
   const rawRole = verifiedTargetRole || flags["to-role"] || null;
-  const roleKey = rawRole ? (rawRole === "secretary" ? "secretary" : normalizeRoleKey(rawRole, eff.pack)) : null;
+  const roleKey = rawRole ? (rawRole === "router" ? "router" : normalizeRoleKey(rawRole, eff.pack)) : null;
   const kind = flags.kind || "dispatch";
   const { actionId, actionSpec } = resolvePacketAction(kind, flags.action || null, eff.pack);
   // Separate old-gen handoff stop action skills from unrelated role business defaults so they never pollute each other.
@@ -196,6 +197,7 @@ export function preparePacket({ ctx, homeDir, flags, multi, eff, env = process.e
       extraSkills: multi.skill || []
     });
   }
+  assertRouterRecipient(kind, roleKey);
   const effectiveSkills = skillResolution.effective_skills;
 
   let orch;
@@ -239,8 +241,8 @@ export function preparePacket({ ctx, homeDir, flags, multi, eff, env = process.e
   const recipientSeat = resolvedTarget.seat;
   const recipientActor = {
     role: verifiedTargetRole || (resolvedTarget.record ? targetMemberRec.role : "unmanaged"),
-    display_name: resolvedTarget.isSecretary
-      ? "当值秘书"
+    display_name: resolvedTarget.isRouter
+      ? "router"
       : (recipientSeat?.display_name || targetMemberRec?.display_name || verifiedTargetRole || "未受管会话"),
     member_id: targetMemberRec?.member_id || null,
     gen: targetMemberRec?.gen ?? null,
@@ -277,7 +279,7 @@ export function preparePacket({ ctx, homeDir, flags, multi, eff, env = process.e
     seat_id: inferredSeatId,
     round_id: flags.round || undefined,
     from_role: inferredFromRole,
-    from_member: fromMember?.member_id || (senderActor?.role === "secretary" ? senderActor.member_id : undefined),
+    from_member: fromMember?.member_id || (senderActor?.role === "router" ? senderActor.member_id : undefined),
     from_address: ctx.caller.address,
     to_role: inferredToRole,
     to_member: inferredToMember,

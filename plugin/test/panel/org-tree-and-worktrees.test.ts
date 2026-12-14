@@ -132,12 +132,12 @@ function makeMultiWorktreeSnapshot(overrides = {}) {
         seatId: 'seat_sec',
         workspaceId: 'ws-home',
         worktreeShortName: 'main',
-        displayName: 'secretary-01',
-        mentionHandle: 'main-secretary-01',
+        displayName: 'router-01',
+        mentionHandle: 'main-router-01',
         agentCli: 'claude',
         model: 'deepseek-v4.1-flash',
         modelFamily: 'deepseek',
-        role: 'secretary',
+        role: 'router',
         roleTier: null,
         orgLayer: 'control',
         state: 'idle',
@@ -451,7 +451,7 @@ test('floating org tree renders orca-team fixed layers, execution worktree group
     'orca-team layers must appear in fixed order: control -> management -> execution -> unmanaged');
 
   // Member details: full @mentionHandle, CLI badge, model name, write-claim path badges, chat surface tag
-  assert.match(openHtml, /@main-secretary-01/);
+  assert.match(openHtml, /@main-router-01/);
   assert.match(openHtml, /@main-pm-01/);
   assert.match(openHtml, /@feat\/very-long-subworktree-branch-name-frontend-01/);
   assert.match(openHtml, /@main-scratch-chat/);

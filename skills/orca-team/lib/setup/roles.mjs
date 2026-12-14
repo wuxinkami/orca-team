@@ -5,7 +5,7 @@ import path from "node:path";
 import { OrcaTeamError } from "../core/errors.mjs";
 import { assertInsideDir, canonicalRoutingRoles, loadEffectiveConfig, normalizeRoleKey, removeLegacyActivationDefaults, validateRoleAliases } from "../config/routing.mjs";
 import { AGENT_CAPABILITIES, normalizeSurface, validateLaunchPreferences } from "../orca/capabilities.mjs";
-import { SECRETARY_ALLOWED_SKILLS, validateSkillName } from "../protocol/skills.mjs";
+import { ROUTER_ALLOWED_SKILLS, validateSkillName } from "../protocol/skills.mjs";
 import { atomicWriteJson, writeExclusiveFile } from "../core/lock-store.mjs";
 
 function normalizeOptionalOverride(val) {
@@ -39,10 +39,10 @@ function applySingleRolePatch(nextRaw, effectiveRoles, patch, scope) {
       throw new OrcaTeamError("ERR_INVALID_CONFIG", `Role "${canonicalRole}" default_skills must be an array of skill names.`);
     }
     const cleanSkills = Array.from(new Set(incomingSkills.map((s) => validateSkillName(String(s).trim()))));
-    if (canonicalRole === "secretary") {
-      const bad = cleanSkills.filter((s) => !SECRETARY_ALLOWED_SKILLS.has(s));
+    if (canonicalRole === "router") {
+      const bad = cleanSkills.filter((s) => !ROUTER_ALLOWED_SKILLS.has(s));
       if (bad.length > 0) {
-        throw new OrcaTeamError("ERR_SECRETARY_SKILL_FORBIDDEN", `Secretary cannot bind non-Orca skills: ${bad.join(", ")}.`, { forbidden: bad });
+        throw new OrcaTeamError("ERR_ROUTER_SKILL_FORBIDDEN", `Router cannot bind non-Orca skills: ${bad.join(", ")}.`, { forbidden: bad });
       }
     }
     roleObj.default_skills = cleanSkills;
