@@ -1,6 +1,7 @@
 import os from "node:os";
 import { parseCliArgs } from "../core/cli-args.mjs";
 import { OrcaTeamError } from "../core/errors.mjs";
+import { withCommandReads } from "../core/read-phase.mjs";
 import { dispatchCommand } from "./dispatch.mjs";
 import { handoffCommand } from "./handoff.mjs";
 import { mailCommand } from "./mail.mjs";
@@ -41,6 +42,7 @@ const commands = {
   "member open": "role candidate count lead task forward-text forward-file pack surface worktree-mode base-branch branch worktree-name target-worktree new-worktree",
   "member join": "role address task spec name candidate seat-tier worktree-mode base-branch pack",
   "member leave": "member",
+  "member reclaim": "member seat role address approval-ref pack",
   "member spawn": "role candidate task spec name surface prompt packet-file pre-packet-id retry-launch seat-tier worktree-mode base-branch branch worktree-name target-worktree new-worktree pack",
   "member close": "member stop-msg-id request-id dead discard-readonly reason", "member assign-task": "member task unassign", "member sync-session": "member",
   "packet parse": "file", "packet build": packetOptions + " out",
@@ -73,7 +75,11 @@ export const usage = "orca-team.mjs <command> [options] [--json]\n" + Object.key
 const memberCloseUsage = [
   "member close --member <id> [--stop-msg-id <msg>] [--request-id <id>]",
   "member close --dead --member <id> [--member <id> ...] [--discard-readonly] [--reason <text>]",
-  "--dead 仅清理用户已关闭的受管窗口。确认放弃未完成任务后才加 --discard-readonly。"
+  "--dead 清理已关闭或重启后进程已退出的窗口记录（含手开加入，绝不向宿主发关窗指令）。确认放弃未完成任务后才加 --discard-readonly。"
+].join("\n");
+const memberReclaimUsage = [
+  "member reclaim [--member <id> | --seat <seat_id> | --role <role>] [--address <term_...>] [--approval-ref <text>]",
+  "重启或 --resume 后将存活窗口原地接回原席位，保留角色、任务与未完成派工归属。同窗格重启恢复或沿用原会话 ID 可直接认领；跨新窗格须带 --approval-ref。"
 ].join("\n");
 
 // Options can precede the command. Locate its words without validating another command's flags.
@@ -110,7 +116,10 @@ export async function runCommand(argv, { homeDir = os.homedir(), context = null 
   const known = Object.hasOwn(commands, command);
   const baseOptions = group === "setup" && sub === "pack" ? "help json workspace" : common;
   const parsed = parseCliArgs(tokens, known ? spec(baseOptions + " " + commands[command]) : allOptions);
-  if (!tokens.length || parsed.flags.help) return { usage: command === "member close" ? memberCloseUsage : usage };
+  if (!tokens.length || parsed.flags.help) {
+    const commandHelp = command === "member close" ? memberCloseUsage : command === "member reclaim" ? memberReclaimUsage : usage;
+    return { usage: commandHelp };
+  }
   if (!known) throw new OrcaTeamError("ERR_UNKNOWN_COMMAND", `Unknown command "${command}".`);
   const { positionals } = parsed;
   const arity = length + (command === "setup pack use" ? 1 : 0);
@@ -118,5 +127,6 @@ export async function runCommand(argv, { homeDir = os.homedir(), context = null 
     throw new OrcaTeamError(positionals.length < arity ? "ERR_MISSING_ARG" : "ERR_UNEXPECTED_ARG",
       command === "setup pack use" ? "Use setup pack use <pack>." : `Unexpected positional argument for "${command}".`);
   }
-  return handlers[group]({ ...parsed, group, sub, homeDir, context });
+  const readOnly = ["status", "roster list", "round list", "worktree list"].includes(command);
+  return withCommandReads(readOnly, () => handlers[group]({ ...parsed, group, sub, homeDir, context }));
 }

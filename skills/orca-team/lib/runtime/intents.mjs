@@ -35,7 +35,14 @@ export function finishPendingOp(runtimeDir, opId) {
   }
 }
 
-export function assertRuntimeConsistent(
+export function assertRuntimeConsistent(runtimeDir, options) {
+  readConsistentRuntime(runtimeDir, options);
+  return { consistent: true };
+}
+
+// A caller holding the workspace lock can operate on the exact files checked
+// here. Never carry this snapshot over a release or a host query.
+export function readConsistentRuntime(
   runtimeDir,
   { hostname = os.hostname(), isPidAlive = defaultIsPidAlive, ignorePendingOpIds = null } = {}
 ) {
@@ -88,5 +95,5 @@ export function assertRuntimeConsistent(
     );
   }
 
-  return { consistent: true };
+  return { roster, pending };
 }

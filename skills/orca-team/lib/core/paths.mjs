@@ -1,6 +1,7 @@
 import fs from "node:fs";
 import path from "node:path";
 import { OrcaTeamError } from "./errors.mjs";
+import { commandReads } from "./read-phase.mjs";
 
 export function validateSafeId(value, label = "id") {
   if (typeof value !== "string" || !/^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/.test(value) || value.includes("..")) {
@@ -12,10 +13,14 @@ export function validateSafeId(value, label = "id") {
 // Resolve the existing prefix even when the requested file has not been created yet.
 export function safeRealpath(targetPath) {
   const absolute = path.resolve(targetPath);
+  const paths = commandReads()?.paths;
+  if (paths?.has(absolute)) return paths.get(absolute);
   let cursor = absolute;
   for (;;) {
     try {
-      return path.join(fs.realpathSync.native(cursor), path.relative(cursor, absolute));
+      const result = path.join(fs.realpathSync.native(cursor), path.relative(cursor, absolute));
+      paths?.set(absolute, result);
+      return result;
     } catch (err) {
       if (err.code !== "ENOENT" && err.code !== "ENOTDIR") throw err;
       // A dangling symlink is not an ordinary missing directory.

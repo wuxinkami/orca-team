@@ -14,6 +14,7 @@ import {
   validateLaunchPreferences,
   buildLaunchArgs,
   buildCloseTerminalArgs,
+  buildCloseWorktreeTerminalsArgs,
   buildSendMailArgs,
   buildReplyMailArgs,
   parseMailReceipt,
@@ -483,4 +484,34 @@ test("parseMailReceipt detects recipient_delivery_held via structured warnings[]
     () => parseMailReceipt({ ok: true, result: { recordedOnTask: "t1" } }),
     (err) => err.code === "ERR_MAIL_MISSING_MESSAGE_ID"
   );
+});
+
+test("buildCloseWorktreeTerminalsArgs validates selector and builds --worktree --all args", async () => {
+  assert.throws(
+    () => buildCloseWorktreeTerminalsArgs({}),
+    (err) => err.code === "ERR_MISSING_WORKTREE"
+  );
+  assert.deepEqual(
+    buildCloseWorktreeTerminalsArgs({ worktree: "id:repo1::/tmp/wt-1", environment: "local" }),
+    ["terminal", "close", "--worktree", "id:repo1::/tmp/wt-1", "--all", "--environment", "local", "--json"]
+  );
+  assert.deepEqual(
+    buildCloseWorktreeTerminalsArgs({ worktree: "id:repo1::/tmp/wt-1" }),
+    ["terminal", "close", "--worktree", "id:repo1::/tmp/wt-1", "--all", "--json"]
+  );
+
+  const calls = [];
+  const client = createOrcaClient({
+    command: "/fake/orca-ide",
+    runner: async (cmd, args) => {
+      calls.push([cmd, args]);
+      return { exitCode: 0, stdout: JSON.stringify({ ok: true, result: { closed: 1 } }), stderr: "" };
+    }
+  });
+  const res = await client.closeWorktreeTerminals({ worktree: "id:repo1::/tmp/wt-1", environment: "local" });
+  assert.equal(res.ok, true);
+  assert.deepEqual(calls[0], [
+    "/fake/orca-ide",
+    ["terminal", "close", "--worktree", "id:repo1::/tmp/wt-1", "--all", "--environment", "local", "--json"]
+  ]);
 });

@@ -1,3 +1,4 @@
+import { commandReads } from "../core/read-phase.mjs";
 import path from "node:path";
 import { OrcaTeamError } from "../core/errors.mjs";
 import { readJsonIfExists } from "../core/lock-store.mjs";
@@ -34,7 +35,16 @@ function normalizeConfirmation(conf) {
 }
 
 export function readRoster(runtimeDir) {
-  const roster = readJsonIfExists(getRosterPath(runtimeDir), null);
+  const snapshots = commandReads()?.rosters;
+  const file = getRosterPath(runtimeDir);
+  if (snapshots?.has(file)) return snapshots.get(file);
+  const roster = loadRoster(file);
+  snapshots?.set(file, roster);
+  return roster;
+}
+
+function loadRoster(file) {
+  const roster = readJsonIfExists(file, null);
   if (!roster || !Object.hasOwn(roster, "secretary")) return roster;
   moveLegacyField(roster, "secretary", "router");
   normalizeController(roster.router);

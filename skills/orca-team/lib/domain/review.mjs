@@ -261,7 +261,8 @@ export function recordReviewOpinion({
         { roundId, packetId: safePacketId }
       );
     }
-    if (parsedPkt.header.to_address && parsedPkt.header.to_address !== detail.address) {
+    const allowedReviewAddresses = new Set([detail.address, ...(Array.isArray(detail.previous_addresses) ? detail.previous_addresses : [])].filter(Boolean));
+    if (parsedPkt.header.to_address && !allowedReviewAddresses.has(parsedPkt.header.to_address)) {
       throw new OrcaTeamError(
         "ERR_REVIEW_PACKET_MISMATCH",
         `Review packet "${safePacketId}" was addressed to "${parsedPkt.header.to_address}", not participant "${detail.address}".`

@@ -2,6 +2,8 @@ import fs from "node:fs";
 import path from "node:path";
 import { execFile } from "node:child_process";
 import { OrcaTeamError } from "../core/errors.mjs";
+import { endReadPhase } from "../core/read-phase.mjs";
+import { limitHostReads } from "./host-lists.mjs";
 
 import { normalizeSurface, validateLaunchPreferences } from "./capabilities.mjs";
 
@@ -178,6 +180,19 @@ export function buildCloseTerminalArgs(handle) {
     );
   }
   return ["terminal", "close", "--terminal", handle, "--json"];
+}
+
+export function buildCloseWorktreeTerminalsArgs({ worktree, environment } = {}) {
+  if (!worktree || typeof worktree !== "string" || !worktree.trim()) {
+    throw new OrcaTeamError(
+      "ERR_MISSING_WORKTREE",
+      "Closing all worktree terminals requires an explicit --worktree selector."
+    );
+  }
+  const args = ["terminal", "close", "--worktree", worktree.trim(), "--all"];
+  if (environment) args.push("--environment", environment);
+  args.push("--json");
+  return args;
 }
 
 export function validateSendMailArgs(options = {}) {
@@ -527,6 +542,9 @@ export function createOrcaClient({ command, source = null, runner = defaultRunne
   }
 
   async function execJson(args, options = {}) {
+    if (!["status", "worktree ps", "terminal list", "terminal show", "agent list", "agent show"].includes(
+      args[0] === "status" ? args[0] : args.slice(0, 2).join(" ")
+    )) endReadPhase();
     const res = await runner(command, args, { env: options.env || env, cwd: options.cwd || cwd });
     let parsed = null;
     if (res.stdout && res.stdout.trim()) {
@@ -576,7 +594,7 @@ export function createOrcaClient({ command, source = null, runner = defaultRunne
     return parsed;
   }
 
-  return {
+  return limitHostReads({
     command,
     source,
     execJson,
@@ -618,6 +636,7 @@ export function createOrcaClient({ command, source = null, runner = defaultRunne
     launchAgent: (opts) => execJson(buildLaunchArgs(opts)),
     renameMember: (opts) => execJson(buildRenameArgs(opts)),
     closeTerminal: (handle) => execJson(buildCloseTerminalArgs(handle)),
+    closeWorktreeTerminals: (opts) => execJson(buildCloseWorktreeTerminalsArgs(opts)),
     sendMail: (opts) => execJson(buildSendMailArgs(opts)),
     replyMail: (opts) => execJson(buildReplyMailArgs(opts)),
     inbox: ({ terminal, limit = 50, full = true } = {}, opts = {}) => {
@@ -641,5 +660,5 @@ export function createOrcaClient({ command, source = null, runner = defaultRunne
     },
     createWorktree: (opts) => execJson(buildWorktreeCreateArgs(opts)),
     removeWorktree: (opts) => execJson(buildWorktreeRemoveArgs(opts))
-  };
+  });
 }

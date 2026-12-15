@@ -1131,3 +1131,210 @@ test("member close and full 5-step handoff on user-opened joined terminal perfor
   assert.equal(pmRetired.result.window_still_open, true);
   assert.ok(!fx.readState().closedTerminals.includes("term_user_pm"), "MUST NEVER kill user-opened PM terminal window");
 });
+
+test("CLI reboot recovery: router takeover + same-pane PM auto-reclaim + cross-pane joined grill reclaim + dead joined cleanup", () => {
+  const fx = setupFixture({ pack: "mattpocock" });
+
+  // Add an antigravity PM pane and two hand-opened grill panes to initial host state.
+  const initSt = fx.readState();
+  const wtId = initSt.worktrees[0].worktreeId;
+  const realWs = initSt.worktrees[0].path;
+  initSt.terminals.push(
+    {
+      handle: "term_pm_old",
+      title: "pm",
+      worktreeId: wtId,
+      worktreePath: realWs,
+      executionHostId: "host_local",
+      agentIdentity: "antigravity",
+      ptyId: "pty_pm_1",
+      incarnationId: "inc_pm_old",
+      tabId: "tab_pm_1",
+      leafId: "leaf_pm_1",
+      connected: true,
+      writable: true
+    },
+    {
+      handle: "term_grill_old_1",
+      title: "grill-1",
+      worktreeId: wtId,
+      worktreePath: realWs,
+      executionHostId: "host_local",
+      agentIdentity: "antigravity",
+      ptyId: "pty_grill_1",
+      incarnationId: "inc_grill_old_1",
+      tabId: "tab_g1",
+      leafId: "leaf_g1",
+      connected: true,
+      writable: true
+    },
+    {
+      handle: "term_grill_old_2",
+      title: "grill-2",
+      worktreeId: wtId,
+      worktreePath: realWs,
+      executionHostId: "host_local",
+      agentIdentity: "codex",
+      ptyId: "pty_grill_2",
+      incarnationId: "inc_grill_old_2",
+      tabId: "tab_g2",
+      leafId: "leaf_g2",
+      connected: true,
+      writable: true
+    }
+  );
+  initSt.agents.push(
+    { kind: "terminal", agent: "antigravity", worktreeId: wtId, paneKey: "tab_pm_1:leaf_pm_1", orcaSessionId: "sess_pm_old" },
+    { kind: "terminal", agent: "antigravity", worktreeId: wtId, paneKey: "tab_g1:leaf_g1", orcaSessionId: "sess_g1_old" },
+    { kind: "terminal", agent: "codex", worktreeId: wtId, paneKey: "tab_g2:leaf_g2", orcaSessionId: "sess_g2_old" }
+  );
+  fx.writeState(initSt);
+
+  assert.equal(fx.runCli(["router", "bind", "--workspace", fx.wsDir, "--pack", "mattpocock", "--json"], fx.envSec).ok, true);
+
+  const envPmOld = {
+    ...fx.envSec,
+    ORCA_TERMINAL_HANDLE: "term_pm_old",
+    ORCA_PANE_KEY: "tab_pm_1:leaf_pm_1",
+    ORCA_TAB_ID: "tab_pm_1",
+    ORCA_AGENT_SESSION_ID: "sess_pm_old"
+  };
+  const pmJoin = fx.runCli(["member", "join", "--workspace", fx.wsDir, "--role", "pm", "--worktree-mode", "local", "--json"], envPmOld);
+  assert.equal(pmJoin.ok, true);
+  const pmId = pmJoin.result.member.member_id;
+  const pmSeatId = pmJoin.result.seat.seat_id;
+
+  const grill1Join = fx.runCli(["member", "join", "--workspace", fx.wsDir, "--role", "grill", "--worktree-mode", "local", "--address", "term_grill_old_1", "--json"], fx.envSec);
+  assert.equal(grill1Join.ok, true);
+  const grill1Id = grill1Join.result.member.member_id;
+
+  const grill2Join = fx.runCli(["member", "join", "--workspace", fx.wsDir, "--role", "grill", "--worktree-mode", "local", "--address", "term_grill_old_2", "--json"], fx.envSec);
+  assert.equal(grill2Join.ok, true);
+  const grill2Id = grill2Join.result.member.member_id;
+
+  // Simulate OS reboot:
+  // - Router pane gets a new handle/incarnation
+  // - PM pane is restored in-place (same ptyId + tabId:leafId, new handle, new incarnationId, new orcaSessionId from agy --resume)
+  // - Grill-1 pane was closed and reopened in a brand-new tab with agy --resume
+  // - Grill-2 pane was permanently closed (never reopened)
+  const rebootSt = fx.readState();
+  rebootSt.terminals = [
+    {
+      handle: "term_sec_rebooted",
+      title: "router",
+      worktreeId: wtId,
+      worktreePath: realWs,
+      executionHostId: "host_local",
+      agentIdentity: "claude",
+      ptyId: "pty_sec",
+      incarnationId: "inc_sec_rebooted",
+      tabId: "tab_sec",
+      leafId: "leaf_sec",
+      connected: true,
+      writable: true
+    },
+    {
+      handle: "term_pm_rebooted",
+      title: "pm",
+      worktreeId: wtId,
+      worktreePath: realWs,
+      executionHostId: "host_local",
+      agentIdentity: "antigravity",
+      ptyId: "pty_pm_1",
+      incarnationId: "inc_pm_rebooted",
+      tabId: "tab_pm_1",
+      leafId: "leaf_pm_1",
+      connected: true,
+      writable: true
+    },
+    {
+      handle: "term_grill_brand_new",
+      title: "new-tab",
+      worktreeId: wtId,
+      worktreePath: realWs,
+      executionHostId: "host_local",
+      agentIdentity: "antigravity",
+      ptyId: "pty_grill_brand_new",
+      incarnationId: "inc_grill_brand_new",
+      tabId: "tab_g_new",
+      leafId: "leaf_g_new",
+      connected: true,
+      writable: true
+    }
+  ];
+  rebootSt.agents = [
+    { kind: "terminal", agent: "claude", worktreeId: wtId, paneKey: "tab_sec:leaf_sec", orcaSessionId: "sess_sec_rebooted" },
+    { kind: "terminal", agent: "antigravity", worktreeId: wtId, paneKey: "tab_pm_1:leaf_pm_1", orcaSessionId: "sess_pm_resumed" },
+    { kind: "terminal", agent: "antigravity", worktreeId: wtId, paneKey: "tab_g_new:leaf_g_new", orcaSessionId: "sess_g1_resumed" }
+  ];
+  fx.writeState(rebootSt);
+
+  const envSecNew = {
+    ...fx.envSec,
+    ORCA_TERMINAL_HANDLE: "term_sec_rebooted",
+    ORCA_PANE_KEY: "tab_sec:leaf_sec",
+    ORCA_TAB_ID: "tab_sec",
+    ORCA_AGENT_SESSION_ID: "sess_sec_rebooted"
+  };
+  const envPmNew = {
+    ...fx.envSec,
+    ORCA_TERMINAL_HANDLE: "term_pm_rebooted",
+    ORCA_PANE_KEY: "tab_pm_1:leaf_pm_1",
+    ORCA_TAB_ID: "tab_pm_1",
+    ORCA_AGENT_SESSION_ID: "sess_pm_resumed"
+  };
+  const envGrillNew = {
+    ...fx.envSec,
+    ORCA_TERMINAL_HANDLE: "term_grill_brand_new",
+    ORCA_PANE_KEY: "tab_g_new:leaf_g_new",
+    ORCA_TAB_ID: "tab_g_new",
+    ORCA_AGENT_SESSION_ID: "sess_g1_resumed"
+  };
+
+  // 1. Router takeover succeeds.
+  const took = fx.runCli(["router", "takeover", "--workspace", fx.wsDir, "--approval-ref", "用户确认重启后接管router", "--json"], envSecNew);
+  assert.equal(took.ok, true);
+
+  // 2. Reconcile marks offline seats unverified and detects PM's same-pane reclaim candidate.
+  const rec = fx.runCli(["roster", "reconcile", "--workspace", fx.wsDir, "--json"], envSecNew);
+  assert.equal(rec.ok, true);
+  assert.equal(rec.result.reclaim_candidates.length, 1);
+  assert.equal(rec.result.reclaim_candidates[0].member_id, pmId);
+  assert.equal(rec.result.reclaim_candidates[0].candidate_address, "term_pm_rebooted");
+
+  // 3. Restored PM self-reclaims with zero extra flags (same-pane auto-match).
+  const pmReclaimed = fx.runCli(["member", "reclaim", "--workspace", fx.wsDir, "--json"], envPmNew);
+  assert.equal(pmReclaimed.ok, true);
+  assert.equal(pmReclaimed.result.reclaimed, true);
+  assert.equal(pmReclaimed.result.reclaim_reason, "same_pane_restart");
+  assert.equal(pmReclaimed.result.member.member_id, pmId);
+  assert.equal(pmReclaimed.result.seat.seat_id, pmSeatId);
+  assert.equal(pmReclaimed.result.member.address, "term_pm_rebooted");
+  assert.equal(pmReclaimed.result.member.status, "active");
+
+  // 4. Permanently closed joined grill-2 can be cleaned via member close --dead without closing any host window!
+  const deadGrill2 = fx.runCli(["member", "close", "--workspace", fx.wsDir, "--dead", "--member", grill2Id, "--json"], envSecNew);
+  assert.equal(deadGrill2.ok, true);
+  assert.equal(deadGrill2.result.retirement_kind, "joined_window_already_closed");
+  assert.deepEqual(fx.readState().closedTerminals, []);
+
+  // 5. Reopened grill-1 in a brand-new tab reclaims via --role grill + --approval-ref!
+  const grillNoApproval = fx.runCli(["member", "reclaim", "--workspace", fx.wsDir, "--role", "grill", "--json"], envGrillNew, { expectFail: true });
+  assert.equal(grillNoApproval.ok, false);
+  assert.equal(grillNoApproval.error.code, "ERR_MISSING_APPROVAL");
+
+  const grillReclaimed = fx.runCli(
+    ["member", "reclaim", "--workspace", fx.wsDir, "--role", "grill", "--approval-ref", "用户确认新标签页恢复原grill", "--json"],
+    envGrillNew
+  );
+  assert.equal(grillReclaimed.ok, true);
+  assert.equal(grillReclaimed.result.reclaimed, true);
+  assert.equal(grillReclaimed.result.member.member_id, grill1Id);
+  assert.equal(grillReclaimed.result.member.origin, "joined");
+  assert.equal(grillReclaimed.result.member.address, "term_grill_brand_new");
+
+  // 6. Help text works.
+  const help = fx.runCli(["member", "reclaim", "--help", "--json"], envSecNew);
+  assert.equal(help.ok, true);
+  assert.match(help.usage, /member reclaim/);
+});

@@ -2,6 +2,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { OrcaTeamError } from "../core/errors.mjs";
+import { indexRows } from "../core/row-index.mjs";
 import { atomicWriteFile } from "../core/lock-store.mjs";
 import { safeJoinUnder, safeRealpath } from "../core/paths.mjs";
 
@@ -38,22 +39,45 @@ export function allocateSessionLogPath({ homeDir, sessionDir, workspaceRoot, wor
   }
 }
 
+// Build once for the requested rounds. A router can participate in more than
+// one round. Preserve the original member order and count each only once.
+export function indexRoundParticipants(roster, roundIds) {
+  const roundsByRouter = new Map();
+  const members = new Map();
+  for (const id of roundIds) {
+    const round = roster.rounds?.[id];
+    if (!round) continue;
+    const routers = new Set(round.router_member_ids || []);
+    if (roster.active_round_id === id && roster.router) routers.add(roster.router.member_id);
+    const participants = [];
+    if (roster.router && routers.has(roster.router.member_id) && !roster.members?.[roster.router.member_id]) {
+      participants.push({ ...roster.router, role: "router", status: "active" });
+    }
+    members.set(id, participants);
+    for (const router of routers) {
+      if (!roundsByRouter.has(router)) roundsByRouter.set(router, []);
+      roundsByRouter.get(router).push(id);
+    }
+  }
+  for (const member of Object.values(roster.members || {})) {
+    members.get(member.round_id)?.push(member);
+    for (const id of roundsByRouter.get(member.member_id) || []) {
+      if (id !== member.round_id) members.get(id).push(member);
+    }
+  }
+  const labelsByRound = indexRows(Object.values(roster.unmanaged_labels || {}), label => label.round_id);
+  return id => {
+    const participants = members.get(id);
+    if (!participants) return [];
+    const labels = { ...roster.rounds[id].unmanaged_labels };
+    for (const label of labelsByRound(id)) labels[label.address] = label;
+    const sessions = new Set(participants.map(m => m.session_ref || m.address));
+    return participants.concat(Object.values(labels).filter(label => !sessions.has(label.session_ref || label.address)));
+  };
+}
+
 export function roundParticipants(roster, roundId) {
-  const round = roster.rounds?.[roundId];
-  if (!round) return [];
-  const routers = new Set(round.router_member_ids || []);
-  if (roster.active_round_id === roundId && roster.router) routers.add(roster.router.member_id);
-  const members = Object.values(roster.members || {}).filter(member =>
-    member.round_id === roundId || routers.has(member.member_id));
-  if (routers.has(roster.router?.member_id) && !roster.members?.[roster.router.member_id]) {
-    members.unshift({ ...roster.router, role: "router", status: "active" });
-  }
-  const labels = { ...round.unmanaged_labels };
-  for (const label of Object.values(roster.unmanaged_labels || {})) {
-    if (label.round_id === roundId) labels[label.address] = label;
-  }
-  const sessions = new Set(members.map(member => member.session_ref || member.address));
-  return members.concat(Object.values(labels).filter(label => !sessions.has(label.session_ref || label.address)));
+  return indexRoundParticipants(roster, [roundId])(roundId);
 }
 
 function cell(value) {
@@ -61,7 +85,7 @@ function cell(value) {
     .replaceAll("\\", "\\\\").replaceAll("|", "\\|").replace(/\r\n|[\r\n]/g, "<br>");
 }
 
-export function writeRoundSessionLog({ roster, roundId, sessionDir = null, homeDir = null }) {
+export function writeRoundSessionLog({ roster, roundId, sessionDir = null, homeDir = null, participants = null }) {
   const round = roster.rounds?.[roundId];
   if (!round || (!homeDir && !sessionDir)) return null;
   const dir = logDirectory(homeDir, sessionDir);
@@ -124,7 +148,7 @@ export function writeRoundSessionLog({ roster, roundId, sessionDir = null, homeD
 
   lines.push("", "## 轮次成员记录", "", "| 身份 | 模式 | 显示名 | Agent | 模型 | 思考等级 | 载体 | 会话 ID | 地址 | 状态 |",
     "| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |");
-  for (const member of roundParticipants(roster, roundId)) {
+  for (const member of participants ?? roundParticipants(roster, roundId)) {
     const seat = roster.seats?.[member.seat_id];
     let role = member.role || "手开成员";
     if (member.gen > 1) role += ` (g${member.gen})`;

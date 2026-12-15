@@ -4,6 +4,7 @@ import os from "node:os";
 import path from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import { OrcaTeamError } from "./errors.mjs";
+import { endReadPhase } from "./read-phase.mjs";
 
 export function defaultIsPidAlive(pid) {
   if (!Number.isInteger(pid) || pid <= 0) return "unverifiable";
@@ -18,6 +19,7 @@ export function defaultIsPidAlive(pid) {
 }
 
 export function atomicWriteFile(filePath, content) {
+  endReadPhase();
   fs.mkdirSync(path.dirname(filePath), { recursive: true });
   const tmpPath = `${filePath}.tmp.${process.pid}.${crypto.randomBytes(6).toString("hex")}`;
   fs.writeFileSync(tmpPath, content, { encoding: "utf8", mode: 0o600 });
@@ -29,6 +31,7 @@ export function atomicWriteJson(filePath, data) {
 }
 
 export function writeExclusiveFile(filePath, content) {
+  endReadPhase();
   fs.mkdirSync(path.dirname(filePath), { recursive: true });
   const tmpPath = `${filePath}.stage.${process.pid}.${crypto.randomBytes(6).toString("hex")}`;
   fs.writeFileSync(tmpPath, content, { encoding: "utf8", mode: 0o600 });
@@ -223,12 +226,14 @@ export async function withWorkspaceLock(runtimeDir, options, fn) {
 // Wait for its owner to finish, without reclaiming a live or unverifiable lock.
 export async function acquireLaunchLock(runtimeDir, options) {
   const deadline = Date.now() + 2000;
+  let backoff = 10;
   for (;;) {
     try {
       return acquireWorkspaceLock(runtimeDir, options);
     } catch (err) {
       if (err.code !== "ERR_LOCK_HELD" || Date.now() >= deadline) throw err;
-      await delay(10);
+      await delay(Math.min(deadline - Date.now(), crypto.randomInt(5, backoff + 1)));
+      backoff = Math.min(100, backoff * 2);
     }
   }
 }

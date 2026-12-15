@@ -1,7 +1,11 @@
 import fs from "node:fs";
 import { OrcaTeamError } from "../errors.mjs";
 import { assertControlCaller, readRoster } from "../roster.mjs";
-import { closeManagedWorktree, listManagedWorktrees } from "../domain/worktrees.mjs";
+import {
+  closeAutoOpenedWorktreeTerminals,
+  closeManagedWorktree,
+  listManagedWorktrees
+} from "../domain/worktrees.mjs";
 import { resolveContext } from "./context.mjs";
 
 function parseBoundWorktreeApprovalRef(rawRef) {
@@ -90,6 +94,17 @@ export async function worktreeCommand({ sub, flags, homeDir, context }) {
       parentWorktree: flags["parent-worktree"] || undefined,
       retryRequest: flags["retry-request"] || undefined
     });
+    if (result?.ok !== false) {
+      const raw = result?.result?.worktree || result?.result || {};
+      const wtId = raw.worktreeId || raw.id || null;
+      const wtSelector = raw.address?.worktree || (wtId ? `id:${wtId}` : null);
+      if (wtSelector) {
+        await closeAutoOpenedWorktreeTerminals(ctx.orcaClient, {
+          worktree: wtSelector,
+          environment: raw.address?.environment || ctx.workspace?.address?.environment || undefined
+        });
+      }
+    }
   } else {
     throw new OrcaTeamError("ERR_UNKNOWN_COMMAND", `Unknown worktree subcommand "${sub}".`);
   }

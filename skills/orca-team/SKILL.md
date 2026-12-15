@@ -63,4 +63,5 @@ node "$team_cli" member open --workspace "$workspace" --role "$role" --json
 - [审查登记、汇总与翻译](references/dual-review-and-translator.md)
 - [换代、误开重置与 router 交接](references/handoff-protocol.md)
 - 查成员用 `roster list`，核对实际会话用 `roster reconcile`。关闭用 `member close`，按提示核验在途任务、停写或退出证据。
-- 用户已关掉受管终端或 Chat 时，用 [`member close --dead --member <member_id>`](references/handoff-protocol.md#清理用户已关闭的窗口) 清理名册。可重复指定成员。仅在确认放弃剩余任务后加 `--discard-readonly`。
+- 电脑或 Orca 重启、用户 `--resume` 恢复对话后终端 ID 变化时，用 [`member reclaim`](references/handoff-protocol.md#重启后认领原身份) 原地接回原席位。
+- 已关闭或重启后不再恢复的失联窗口（含手开加入），用 [`member close --dead --member <member_id>`](references/handoff-protocol.md#清理用户已关闭的窗口) 清理名册。可重复指定成员，仅在确认放弃剩余任务后加 `--discard-readonly`。

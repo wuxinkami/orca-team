@@ -2,7 +2,7 @@ import fs from "node:fs";
 import { OrcaTeamError } from "../errors.mjs";
 import { openConfiguredMembers } from "./open.mjs";
 import { workspaceConfig } from "./round.mjs";
-import { assignPmTask, closeMember, joinMember, leaveMember, syncMemberSessionFromHost } from "../roster.mjs";
+import { assignPmTask, closeDeadMembers, closeMember, joinMember, leaveMember, reclaimMember, syncMemberSessionFromHost } from "../roster.mjs";
 import { fetchInboundMessageById } from "../packet.mjs";
 import { readBody, resolveContext } from "./context.mjs";
 
@@ -68,6 +68,30 @@ export async function memberCommand({ sub, flags, multi, homeDir, context }) {
       memberId: flags.member || null
     });
   }
+  if (sub === "reclaim") {
+    let pack = null;
+    if (flags.role || flags.pack) {
+      try {
+        pack = workspaceConfig(ctx, homeDir, flags.pack, { allowUninitialized: true }).pack;
+      } catch {
+        pack = null;
+      }
+    }
+    return reclaimMember({
+      homeDir,
+      runtimeDir: ctx.runtimeDir,
+      orcaClient: ctx.orcaClient,
+      workspace: ctx.workspace,
+      callerWorkspace: ctx.callerWorkspace,
+      caller: ctx.caller,
+      memberId: flags.member || null,
+      seatId: flags.seat || null,
+      role: flags.role || null,
+      targetAddress: flags.address || null,
+      approvalRef: flags["approval-ref"] || null,
+      pack
+    });
+  }
   if (sub === "spawn") {
     if (flags["packet-file"] !== undefined && flags.prompt !== undefined) {
       throw new OrcaTeamError("ERR_INVALID_ARG", "Use --prompt or --packet-file, not both.");
@@ -102,31 +126,18 @@ export async function memberCommand({ sub, flags, multi, homeDir, context }) {
         msgId: flags["stop-msg-id"]
       });
     }
-    const close = memberId => closeMember({
-      homeDir,
-      runtimeDir: ctx.runtimeDir,
-      orcaClient: ctx.orcaClient,
-      workspace: ctx.workspace,
-      caller: ctx.caller,
-      memberId,
-      dead: flags.dead,
-      standbyCheck: flags.dead ? { discardReadonly: flags["discard-readonly"], reason: flags.reason?.trim() } : null,
+    const shared = { homeDir, runtimeDir: ctx.runtimeDir, orcaClient: ctx.orcaClient, workspace: ctx.workspace, caller: ctx.caller };
+    if (flags.dead) {
+      return closeDeadMembers({ ...shared, memberIds,
+        standbyCheck: { discardReadonly: flags["discard-readonly"], reason: flags.reason?.trim() } });
+    }
+    return closeMember({
+      ...shared,
+      memberId: memberIds[0],
       stopMsgId: flags["stop-msg-id"] || null,
       verifiedStopMessage,
       retireRequestId: flags["request-id"] || null
     });
-    if (memberIds.length === 1) return close(memberIds[0]);
-    const results = [];
-    for (const member_id of memberIds) {
-      try {
-        const { member, ...receipt } = await close(member_id);
-        results.push({ member_id, outcome: member.status, ...receipt });
-      } catch (err) {
-        if (!(err instanceof OrcaTeamError)) throw err;
-        results.push({ member_id, outcome: "blocked", ...err.toJSON().error });
-      }
-    }
-    return { results };
   } else if (sub === "assign-task") {
     result = assignPmTask({
       runtimeDir: ctx.runtimeDir,

@@ -263,6 +263,21 @@ export function recordTaskPolicy({
   }
 }
 
+export async function closeAutoOpenedWorktreeTerminals(orcaClient, { worktree, environment } = {}) {
+  if (!worktree || typeof orcaClient?.closeWorktreeTerminals !== "function") {
+    return { attempted: false, closed: false };
+  }
+  try {
+    const res = await orcaClient.closeWorktreeTerminals({
+      worktree,
+      environment: environment || undefined
+    });
+    return { attempted: true, closed: res?.ok !== false };
+  } catch {
+    return { attempted: true, closed: false };
+  }
+}
+
 export async function ensureTaskWorktree({
   runtimeDir,
   homeDir = os.homedir(),
@@ -451,6 +466,13 @@ export async function ensureTaskWorktree({
       { receipt: createRes }
     );
   }
+
+  // Orca CLI `worktree create` always spawns a default empty shell terminal in the new workspace.
+  // Close it immediately so creating a worktree leaves zero unwanted blank terminals or agents.
+  await closeAutoOpenedWorktreeTerminals(orcaClient, {
+    worktree: wtAddress || `id:${wtId}`,
+    environment: homeWorkspace.address?.environment || undefined
+  });
 
   const record = {
     worktree_id: wtId,

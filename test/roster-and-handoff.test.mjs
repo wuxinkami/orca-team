@@ -18,8 +18,16 @@ import {
   syncRosterSessionLog,
   labelUnmanaged,
   reconcileRoster,
+  reclaimMember,
   syncMemberSessionFromHost
 } from "../skills/orca-team/lib/roster.mjs";
+import {
+  bindTranslator,
+  readReviewRound,
+  recordReviewOpinion,
+  resolveTranslatorRelay,
+  startReview
+} from "../skills/orca-team/lib/domain/review.mjs";
 import {
   prepareHandoff,
   saveHandoffSnapshot,
@@ -40,6 +48,7 @@ import {
   saveImmutablePacketSnapshot,
   verifyPacketBeforeSend
 } from "../skills/orca-team/lib/packet.mjs";
+import { runCommand } from "../skills/orca-team/lib/commands/router.mjs";
 import { readPendingOps, atomicWriteJson } from "../skills/orca-team/lib/lock.mjs";
 import { OrcaTeamError } from "../skills/orca-team/lib/errors.mjs";
 import { loadBuiltinPack } from "../skills/orca-team/lib/packs/registry.mjs";
@@ -362,6 +371,32 @@ test("member close --dead retires a terminal already closed by the user without 
   assert.deepEqual(readPendingOps(team.runtimeDir).ops, {});
 });
 
+test("batch --dead checks every handle and shares one fresh verified listing and one packet scan", async t => {
+  const team = boundTeam(t);
+  const members = [];
+  for (const role of ["pm", "backend", "frontend"]) members.push((await team.spawn(role)).member);
+  team.state.terminals = team.state.terminals.filter(row => !members.slice(0, 2).some(m => m.address === row.handle));
+  const calls = { terminalShow: 0, terminalList: 0, agentList: 0 };
+  const orcaClient = { ...team.orcaClient };
+  for (const method of Object.keys(calls)) {
+    orcaClient[method] = async (...args) => {
+      calls[method]++;
+      if (method !== "terminalShow") assert.equal(calls.terminalShow, 3);
+      return team.orcaClient[method](...args);
+    };
+  }
+  const packetsDir = path.join(team.runtimeDir, "packets");
+  fs.mkdirSync(packetsDir, { recursive: true });
+  const scan = t.mock.method(fs, "readdirSync");
+  const result = await runCommand(["member", "close", "--dead", ...members.flatMap(m => ["--member", m.member_id])],
+    { homeDir: team.root, context: { ...team, orcaClient } });
+  assert.deepEqual(result.results.map(r => r.outcome), ["retired", "retired", "blocked"]);
+  assert.equal(result.results[2].code, "ERR_MEMBER_STILL_PRESENT");
+  assert.deepEqual(calls, { terminalShow: 3, terminalList: 1, agentList: 1 });
+  assert.equal(scan.mock.calls.filter(c => c.arguments[0] === packetsDir).length, 1);
+  assert.deepEqual(team.state.closeCalls, []);
+});
+
 test("member close --dead recognizes operator_close only for the exact disconnected PTY", async t => {
   const team = boundTeam(t);
   const { member } = await team.spawn("pm");
@@ -423,11 +458,11 @@ test("member close --dead protects sleeping chats and uncertain tasks", async t 
   assert.deepEqual(team.state.closeCalls, []);
 });
 
-test("member close --dead respects the controller, joined window and handoff guards", async t => {
+test("member close --dead respects controller/handoff guards and retires dead joined windows without closing host windows", async t => {
   const team = boundTeam(t);
   const { member, seat } = await team.spawn("backend");
   const options = { ...team, memberId: member.member_id, dead: true };
-  team.state.terminals.pop();
+  const liveRow = team.state.terminals.pop();
   await assert.rejects(closeMember({ ...options, caller: { address: "term_user_manual" } }), { code: "ERR_NOT_ON_DUTY_ROUTER" });
   const roster = readRoster(team.runtimeDir);
   const file = path.join(team.runtimeDir, "roster.json");
@@ -437,8 +472,70 @@ test("member close --dead respects the controller, joined window and handoff gua
   roster.seats[seat.seat_id].handoff_id = null;
   roster.members[member.member_id].origin = "joined";
   atomicWriteJson(file, roster);
-  await assert.rejects(closeMember(options), { code: "ERR_MEMBER_NOT_CLOSABLE" });
-  assert.deepEqual(readRoster(team.runtimeDir), roster);
+  // While the joined terminal is still live on host, --dead MUST refuse.
+  team.state.terminals.push(liveRow);
+  await assert.rejects(closeMember(options), { code: "ERR_MEMBER_STILL_PRESENT" });
+  // Once the joined window is closed/absent, --dead logically retires it without invoking terminal close.
+  team.state.terminals.pop();
+  const closed = await closeMember(options);
+  assert.equal(closed.member.status, "retired");
+  assert.equal(closed.retirement_kind, "joined_window_already_closed");
+  assert.equal(readRoster(team.runtimeDir).seats[seat.seat_id].current_member_id, null);
+  assert.deepEqual(team.state.closeCalls, []);
+});
+
+test("member close --dead retires a pane replaced by a new OS incarnation after reboot while blocking same-incarnation readdressed PTY", async t => {
+  const team = boundTeam(t);
+  const { member, seat } = await team.spawn("pm", { candidate: { agent: "antigravity", surface: "terminal" } });
+  team.state.agents.push({
+    kind: "terminal",
+    agent: "antigravity",
+    worktreeId: team.workspace.worktreeId,
+    paneKey: member.pane_key,
+    orcaSessionId: "sess_pm_before_reboot"
+  });
+  await syncMemberSessionFromHost({ ...team, memberId: member.member_id });
+
+  const oldTerm = team.state.terminals.pop();
+  const staleShow = {
+    ...team.orcaClient,
+    terminalShow: async (h) =>
+      h === member.address
+        ? { ok: false, error: { code: "terminal_handle_stale" } }
+        : team.orcaClient.terminalShow(h)
+  };
+  const close = () => closeMember({ ...team, orcaClient: staleShow, memberId: member.member_id, dead: true });
+
+  // 1. Same incarnationId with a new handle is a live readdressed PTY -> MUST still refuse.
+  team.state.terminals.push({ ...oldTerm, handle: "term_pm_readdressed" });
+  await assert.rejects(close(), { code: "ERR_MEMBER_STILL_PRESENT" });
+  team.state.terminals.pop();
+
+  // 2. After reboot, same ptyId/paneKey gets a new handle + new incarnationId, and a new agent session reports on that pane.
+  //    While old orcaSessionId is still reported on another pane, refuse --dead.
+  team.state.terminals.push({
+    ...oldTerm,
+    handle: "term_pm_rebooted",
+    incarnationId: "inc_after_reboot"
+  });
+  await assert.rejects(close(), { code: "ERR_MEMBER_STILL_PRESENT" });
+
+  // 3. Once the old session is gone and the pane holds a new session under the new incarnation, --dead succeeds.
+  team.state.agents = team.state.agents.filter((a) => a.orcaSessionId !== "sess_pm_before_reboot");
+  team.state.agents.push({
+    kind: "terminal",
+    agent: "antigravity",
+    worktreeId: team.workspace.worktreeId,
+    paneKey: member.pane_key,
+    orcaSessionId: "sess_pm_after_reboot"
+  });
+  const closed = await close();
+  assert.equal(closed.member.status, "retired");
+  assert.equal(closed.member.absence_evidence.terminal_evidence, "pty_incarnation_replaced");
+  assert.equal(closed.member.absence_evidence.replaced_by_handle, "term_pm_rebooted");
+  assert.equal(closed.member.absence_evidence.replaced_by_incarnation_id, "inc_after_reboot");
+  assert.equal(readRoster(team.runtimeDir).seats[seat.seat_id].current_member_id, null);
+  assert.deepEqual(team.state.closeCalls, []);
 });
 
 test("member close --dead rechecks the member after unlocked host queries", async t => {
@@ -2435,4 +2532,478 @@ test("background orphaned-but-connected terminals stay deliverable in roster, re
   const done = completeHandoff({ ...team, handoffId, verifyMsgId: verifyMsg.id, verifiedVerifyMessage: verifyMsg,
     liveSuccessorInstance: { ...nextTerm, connected: true, writable: true, orphaned: true } });
   assert.equal(done.handoff.stage, "completed");
+});
+
+test("listRoster and reconcileRoster avoid N*2 CLI fan-out via environment-wide listing and bounded fallback", async t => {
+  const team = boundTeam(t);
+  const roster = readRoster(team.runtimeDir);
+  roster.managed_worktrees = roster.managed_worktrees || {};
+  for (let i = 1; i <= 5; i++) {
+    const wtPath = `/tmp/wt-fanout-${i}`;
+    const wtId = `repo_demo::${wtPath}`;
+    roster.managed_worktrees[wtId] = {
+      worktree_id: wtId,
+      address_worktree: `id:${wtId}`,
+      environment: "local",
+      name: `wt-${i}`,
+      path: wtPath,
+      branch: `orca-team/t${i}`,
+      repo_id: "repo_demo",
+      host_id: "host_1",
+      task_id: `t${i}`,
+      status: "active",
+      created_at: new Date().toISOString(),
+      closed_at: null
+    };
+  }
+  atomicWriteJson(path.join(team.runtimeDir, "roster.json"), roster);
+
+  // Add an external terminal from an unrelated repo that MUST be filtered out
+  team.state.terminals.push({
+    handle: "term_foreign_1",
+    worktreeId: "repo_other::/tmp/unrelated",
+    worktreePath: "/tmp/unrelated",
+    agentIdentity: "codex",
+    ptyId: "pty_foreign",
+    incarnationId: "inc_foreign",
+    connected: true,
+    writable: true
+  });
+
+  // 1. Happy path: 6 team workspaces -> only 1 environment-wide terminalList + 1 agentList call each
+  const wideCalls = { t: [], a: [] };
+  const wideClient = {
+    ...team.orcaClient,
+    terminalList: async (opts = {}) => {
+      wideCalls.t.push(opts);
+      return { ok: true, result: { terminals: [...team.state.terminals], truncated: false } };
+    },
+    agentList: async (opts = {}) => {
+      wideCalls.a.push(opts);
+      return { ok: true, result: { agents: [...team.state.agents], truncated: false } };
+    }
+  };
+
+  const listed = await listRoster({ ...team, orcaClient: wideClient });
+  assert.equal(wideCalls.t.length, 1, "listRoster should make 1 environment-wide terminalList call");
+  assert.equal(wideCalls.a.length, 1, "listRoster should make 1 environment-wide agentList call");
+  assert.equal(wideCalls.t[0].worktree, undefined);
+  assert.equal(wideCalls.t[0].environment, "local");
+  assert.ok(!listed.unmanaged.some((u) => u.address === "term_foreign_1"), "foreign workspace terminal must be excluded");
+
+  wideCalls.t.length = 0;
+  wideCalls.a.length = 0;
+  await reconcileRoster({ ...team, orcaClient: wideClient });
+  assert.equal(wideCalls.t.length, 1, "reconcileRoster should make 1 environment-wide terminalList call");
+  assert.equal(wideCalls.a.length, 1, "reconcileRoster should make 1 environment-wide agentList call");
+
+  // 2. Truncated environment-wide response falls back to per-worktree calls with bounded concurrency (<= 2)
+  let inFlight = 0;
+  let peakInFlight = 0;
+  const fallbackWorktrees = [];
+  const truncatedClient = {
+    ...team.orcaClient,
+    terminalList: async (opts = {}) => {
+      if (!opts.worktree) return { ok: true, result: { terminals: [], truncated: true } };
+      fallbackWorktrees.push(opts.worktree);
+      inFlight++;
+      peakInFlight = Math.max(peakInFlight, inFlight);
+      await new Promise((r) => setTimeout(r, 10));
+      inFlight--;
+      return { ok: true, result: { terminals: team.state.terminals.filter((x) => `id:${x.worktreeId}` === opts.worktree) } };
+    },
+    agentList: async (opts = {}) => {
+      return { ok: true, result: { agents: [...team.state.agents], truncated: false } };
+    }
+  };
+
+  await listRoster({ ...team, orcaClient: truncatedClient });
+  assert.equal(fallbackWorktrees.length, 6, "truncated fallback should query all 6 team workspaces");
+  assert.ok(peakInFlight <= 2, `per-worktree fallback concurrency must stay <= 2 (got ${peakInFlight})`);
+});
+
+test("reclaimMember rebinds a same-pane restarted terminal in place and cascades reviews, translators and dispatches", async t => {
+  const team = boundTeam(t);
+  const { member: pm, seat: pmSeat } = await team.spawn("pm", {
+    candidate: { agent: "antigravity", surface: "terminal" }
+  });
+  const { member: tr } = await team.spawn("translator", {
+    candidate: { agent: "codex", surface: "terminal" }
+  });
+  team.state.agents.push(
+    { kind: "terminal", agent: "antigravity", worktreeId: team.workspace.worktreeId, paneKey: pm.pane_key, orcaSessionId: "sess_pm_1" },
+    { kind: "terminal", agent: "codex", worktreeId: team.workspace.worktreeId, paneKey: tr.pane_key, orcaSessionId: "sess_tr_1" }
+  );
+  await syncMemberSessionFromHost({ ...team, memberId: pm.member_id });
+  await syncMemberSessionFromHost({ ...team, memberId: tr.member_id });
+
+  // Seed an unfinished dispatch, an active review round (pm as lead), and an active translator binding (pm as speaker).
+  const dispRaw = formatPacket({
+    kind: "dispatch",
+    packet_id: "pkt_pre_reboot_1",
+    workspace_key: team.workspace.key,
+    seat_id: pmSeat.seat_id,
+    from_role: "router",
+    from_address: team.caller.address,
+    to_role: "pm",
+    to_member: pm.member_id,
+    to_gen: 1,
+    to_address: pm.address
+  }, "继续推进需求。");
+  saveImmutablePacketSnapshot(team.runtimeDir, { packet_id: "pkt_pre_reboot_1", kind: "dispatch", raw_packet: dispRaw, effective_skills: [] });
+  recordPacketDelivery(team.runtimeDir, { packetId: "pkt_pre_reboot_1", stage: "dispatch", caller: team.caller.address, msgId: "msg_disp_1", status: "sent" });
+
+  const pmPinned = readRoster(team.runtimeDir).members[pm.member_id];
+  const revRound = startReview({
+    runtimeDir: team.runtimeDir,
+    roleConfig: {
+      role: "reviewer",
+      default_candidate: "agy",
+      candidates: { agy: { agent: "antigravity", surface: "terminal", enabled: true } }
+    },
+    roundId: "rev_reboot_1",
+    sessionMap: {
+      agy: {
+        address: pmPinned.address,
+        agent: "antigravity",
+        surface: "terminal",
+        sessionRef: pmPinned.session_ref,
+        memberId: pmPinned.member_id
+      }
+    }
+  });
+  const revPktRaw = formatPacket({
+    kind: "review",
+    packet_id: "pkt_rev_reboot_1",
+    round_id: revRound.round_id,
+    workspace_key: team.workspace.key,
+    from_role: "pm",
+    from_address: team.caller.address,
+    to_role: "reviewer",
+    to_member: pmPinned.member_id,
+    to_gen: 1,
+    to_address: pmPinned.address
+  }, "Review this plan.");
+  saveImmutablePacketSnapshot(team.runtimeDir, { packet_id: "pkt_rev_reboot_1", kind: "review", raw_packet: revPktRaw, effective_skills: [] });
+
+  await bindTranslator({
+    runtimeDir: team.runtimeDir,
+    orcaClient: team.orcaClient,
+    workspace: team.workspace,
+    caller: team.caller,
+    speakerAddress: pmPinned.address,
+    translatorAddress: tr.address,
+    roundId: "tr_round_1",
+    questionIds: ["Q1"]
+  });
+
+  // Simulate OS reboot: Orca restores the exact same PM pane with a new handle, new incarnationId, and new orcaSessionId (agy --resume).
+  const oldPmTerm = team.state.terminals.find((row) => row.handle === pm.address);
+  team.state.terminals = team.state.terminals.filter((row) => row.handle !== pm.address);
+  team.state.agents = team.state.agents.filter((a) => a.orcaSessionId !== "sess_pm_1");
+  const rebootedPmTerm = {
+    ...oldPmTerm,
+    handle: "term_pm_rebooted_1",
+    incarnationId: "inc_pm_rebooted_1"
+  };
+  team.state.terminals.push(rebootedPmTerm);
+  team.state.agents.push({
+    kind: "terminal",
+    agent: "antigravity",
+    worktreeId: team.workspace.worktreeId,
+    paneKey: rebootedPmTerm.paneKey,
+    orcaSessionId: "sess_pm_resumed_2"
+  });
+
+  // 1. status, listRoster, and reconcileRoster ALL surface the same-pane reclaim candidate.
+  const preStatus = await teamStatus({ ...team, pack: team.pack });
+  assert.equal(preStatus.reclaim_candidates.length, 1);
+  assert.equal(preStatus.reclaim_candidates[0].member_id, pm.member_id);
+  assert.equal(preStatus.reclaim_candidates[0].candidate_address, "term_pm_rebooted_1");
+  assert.equal(preStatus.reclaim_candidates[0].match_reason, "same_pane_restart");
+  assert.equal(preStatus.reclaim_candidates[0].requires_approval, false);
+
+  const rec = await reconcileRoster(team);
+  assert.deepEqual(rec.marked_unverified, [pm.member_id]);
+  assert.equal(rec.reclaim_candidates.length, 1);
+  assert.equal(rec.reclaim_candidates[0].candidate_address, "term_pm_rebooted_1");
+
+  // 2. Resumed PM self-reclaims WITHOUT passing --member/--seat/--role/--approval-ref!
+  const resumedCaller = {
+    verified: true,
+    surface: "terminal",
+    address: "orca_session_id:sess_pm_resumed_2",
+    deliverableAddress: "term_pm_rebooted_1",
+    terminalHandle: "term_pm_rebooted_1",
+    mailSenderAddress: "orca_session_id:sess_pm_resumed_2",
+    agent: "antigravity",
+    worktreeId: team.workspace.worktreeId,
+    worktreePath: team.workspace.workspaceRoot,
+    hostId: "h1",
+    ptyId: rebootedPmTerm.ptyId,
+    incarnationId: rebootedPmTerm.incarnationId,
+    paneKey: rebootedPmTerm.paneKey,
+    tabId: rebootedPmTerm.tabId,
+    leafId: rebootedPmTerm.leafId,
+    orcaSessionId: "sess_pm_resumed_2",
+    sessionRef: `pty:${rebootedPmTerm.ptyId}:${rebootedPmTerm.incarnationId}|sess:sess_pm_resumed_2`
+  };
+  const reclaimed = await reclaimMember({
+    runtimeDir: team.runtimeDir,
+    orcaClient: team.orcaClient,
+    workspace: team.workspace,
+    caller: resumedCaller,
+    homeDir: team.homeDir
+  });
+  assert.equal(reclaimed.reclaimed, true);
+  assert.equal(reclaimed.self_reclaimed, true);
+  assert.equal(reclaimed.reclaim_reason, "same_pane_restart");
+  assert.equal(reclaimed.previous_address, pm.address);
+  assert.equal(reclaimed.member.member_id, pm.member_id);
+  assert.equal(reclaimed.member.seat_id, pmSeat.seat_id);
+  assert.equal(reclaimed.member.gen, 1);
+  assert.equal(reclaimed.member.status, "active");
+  assert.equal(reclaimed.member.address, "term_pm_rebooted_1");
+  assert.equal(reclaimed.member.orca_session_id, "sess_pm_resumed_2");
+  assert.equal(reclaimed.member.previous_endpoints.length, 1);
+  assert.equal(reclaimed.member.previous_endpoints[0].address, pm.address);
+  assert.equal(reclaimed.member.previous_endpoints[0].orca_session_id, "sess_pm_1");
+  assert.deepEqual(reclaimed.unfinished_dispatches, ["pkt_pre_reboot_1"]);
+  assert.deepEqual(reclaimed.updated_review_rounds, ["rev_reboot_1"]);
+  assert.equal(reclaimed.updated_translator_bindings, 1);
+  assert.deepEqual(readPendingOps(team.runtimeDir).ops, {});
+
+  // 3. Idempotent retry returns already_bound: true without mutating previous_endpoints.
+  const again = await reclaimMember({
+    runtimeDir: team.runtimeDir,
+    orcaClient: team.orcaClient,
+    workspace: team.workspace,
+    caller: resumedCaller,
+    memberId: pm.member_id
+  });
+  assert.equal(again.reclaimed, false);
+  assert.equal(again.already_bound, true);
+  assert.equal(readRoster(team.runtimeDir).members[pm.member_id].previous_endpoints.length, 1);
+
+  // 4. Reclaimed reviewer can still submit opinions on the pre-reboot review packet addressed to its old handle.
+  const updatedRev = readReviewRound(team.runtimeDir, "rev_reboot_1");
+  assert.equal(updatedRev.lead_address, "term_pm_rebooted_1");
+  assert.deepEqual(updatedRev.participant_details.agy.previous_addresses, [pm.address]);
+  const liveAfter = await listRoster(team);
+  assert.equal(liveAfter.reclaim_candidates.length, 0);
+  const recorded = recordReviewOpinion({
+    runtimeDir: team.runtimeDir,
+    roundId: "rev_reboot_1",
+    candidateId: "agy",
+    packetId: "pkt_rev_reboot_1",
+    senderAddress: "term_pm_rebooted_1",
+    senderSessionRef: resumedCaller.sessionRef,
+    caller: resumedCaller,
+    liveRosterSnapshot: liveAfter,
+    summary: "LGTM after reboot"
+  });
+  assert.equal(recorded.receipts.agy.summary, "LGTM after reboot");
+
+  // 5. Translator relay now routes to the reclaimed PM's new terminal handle.
+  const trPinned = readRoster(team.runtimeDir).members[tr.member_id];
+  const relay = resolveTranslatorRelay({
+    runtimeDir: team.runtimeDir,
+    translatorAddress: trPinned.address,
+    translatorSessionRef: trPinned.session_ref,
+    liveRosterSnapshot: liveAfter,
+    roundId: "tr_round_1",
+    questionId: "Q1",
+    userReply: "同意方案"
+  });
+  assert.equal(relay.speaker_address, "term_pm_rebooted_1");
+});
+
+test("reclaimMember handles cross-pane --approval-ref, same-session resume, and rejects live instances, /clear, wrong worktree and handoff", async t => {
+  const team = boundTeam(t);
+  const { member: pm, seat: pmSeat } = await team.spawn("pm", {
+    candidate: { agent: "antigravity", surface: "terminal" }
+  });
+  const { member: dev } = await team.spawn("backend", {
+    candidate: { agent: "claude", surface: "terminal" }
+  });
+  team.state.agents.push(
+    { kind: "terminal", agent: "antigravity", worktreeId: team.workspace.worktreeId, paneKey: pm.pane_key, orcaSessionId: "sess_pm_live" },
+    { kind: "terminal", agent: "claude", worktreeId: team.workspace.worktreeId, paneKey: dev.pane_key, orcaSessionId: "sess_dev_shared" }
+  );
+  await syncMemberSessionFromHost({ ...team, memberId: pm.member_id });
+  await syncMemberSessionFromHost({ ...team, memberId: dev.member_id });
+
+  // 1. Live /clear in the same PTY (same handle & incarnationId, different orcaSessionId) MUST be rejected.
+  team.state.agents = team.state.agents.filter((a) => a.orcaSessionId !== "sess_pm_live");
+  team.state.agents.push({
+    kind: "terminal",
+    agent: "antigravity",
+    worktreeId: team.workspace.worktreeId,
+    paneKey: pm.pane_key,
+    orcaSessionId: "sess_pm_after_clear"
+  });
+  const clearedCaller = {
+    verified: true,
+    surface: "terminal",
+    address: "orca_session_id:sess_pm_after_clear",
+    deliverableAddress: pm.address,
+    terminalHandle: pm.address,
+    mailSenderAddress: "orca_session_id:sess_pm_after_clear",
+    agent: "antigravity",
+    worktreeId: team.workspace.worktreeId,
+    worktreePath: team.workspace.workspaceRoot,
+    hostId: "h1",
+    ptyId: pm.pty_id,
+    incarnationId: pm.incarnation_id,
+    paneKey: pm.pane_key,
+    orcaSessionId: "sess_pm_after_clear",
+    sessionRef: `pty:${pm.pty_id}:${pm.incarnation_id}|sess:sess_pm_after_clear`
+  };
+  await assert.rejects(
+    reclaimMember({ ...team, caller: clearedCaller, memberId: pm.member_id, approvalRef: "try bypass clear" }),
+    { code: "ERR_MEMBER_STILL_LIVE" }
+  );
+
+  // 2. Stealing a still-live member from another pane MUST be rejected even with --approval-ref.
+  const newTabPm = {
+    handle: "term_new_tab_pm",
+    worktreeId: team.workspace.worktreeId,
+    worktreePath: team.workspace.workspaceRoot,
+    executionHostId: "h1",
+    agentIdentity: "antigravity",
+    ptyId: "pty_new_tab_pm",
+    incarnationId: "inc_new_tab_pm",
+    paneKey: "pane_new_tab_pm",
+    tabId: "tab_new_tab_pm",
+    leafId: "leaf_new_tab_pm",
+    connected: true
+  };
+  team.state.terminals.push(newTabPm);
+  await assert.rejects(
+    reclaimMember({ ...team, memberId: pm.member_id, targetAddress: newTabPm.handle, approvalRef: "user ok" }),
+    { code: "ERR_MEMBER_STILL_LIVE" }
+  );
+
+  // 3. Router cannot self-reclaim a business seat or reclaim router role via member reclaim.
+  await assert.rejects(reclaimMember({ ...team, memberId: pm.member_id }), { code: "ERR_MISSING_ARG" });
+  await assert.rejects(reclaimMember({ ...team, role: "router", targetAddress: newTabPm.handle }), { code: "ERR_USE_ROUTER_TAKEOVER" });
+
+  // 4. Close old PM pane completely -> cross-pane reclaim requires --approval-ref, then succeeds via router.
+  team.state.terminals = team.state.terminals.filter((row) => row.handle !== pm.address);
+  team.state.agents = team.state.agents.filter((a) => a.paneKey !== pm.pane_key);
+  await assert.rejects(
+    reclaimMember({ ...team, memberId: pm.member_id, targetAddress: newTabPm.handle }),
+    { code: "ERR_MISSING_APPROVAL" }
+  );
+  // Unauthorized non-router cannot reclaim someone else's pane.
+  await assert.rejects(
+    reclaimMember({
+      ...team,
+      caller: { address: "term_user_manual", terminalHandle: "term_user_manual", surface: "terminal" },
+      memberId: pm.member_id,
+      targetAddress: newTabPm.handle,
+      approvalRef: "spoofed"
+    }),
+    { code: "ERR_NOT_ON_DUTY_ROUTER" }
+  );
+  // Active handoff blocks reclaim.
+  const r1 = readRoster(team.runtimeDir);
+  r1.seats[pmSeat.seat_id].handoff_id = "ho_block_reclaim";
+  atomicWriteJson(path.join(team.runtimeDir, "roster.json"), r1);
+  await assert.rejects(
+    reclaimMember({ ...team, memberId: pm.member_id, targetAddress: newTabPm.handle, approvalRef: "user ok" }),
+    { code: "ERR_HANDOFF_IN_PROGRESS" }
+  );
+  r1.seats[pmSeat.seat_id].handoff_id = null;
+  atomicWriteJson(path.join(team.runtimeDir, "roster.json"), r1);
+
+  const crossPane = await reclaimMember({
+    ...team,
+    memberId: pm.member_id,
+    targetAddress: newTabPm.handle,
+    approvalRef: "用户确认在新标签页恢复主PM"
+  });
+  assert.equal(crossPane.reclaimed, true);
+  assert.equal(crossPane.reclaim_reason, "explicit_approval");
+  assert.equal(crossPane.member.address, newTabPm.handle);
+  assert.equal(crossPane.member.last_reclaim_approval_ref, "用户确认在新标签页恢复主PM");
+
+  // 5. Same-session resume (claude --resume keeping orcaSessionId on a brand-new pane):
+  //    blocked if duplicated across 2 panes, succeeds WITHOUT --approval-ref once unique!
+  team.state.terminals = team.state.terminals.filter((row) => row.handle !== dev.address);
+  team.state.agents = team.state.agents.filter((a) => a.paneKey !== dev.pane_key);
+  const newDevPane1 = {
+    handle: "term_dev_resumed_1",
+    worktreeId: team.workspace.worktreeId,
+    worktreePath: team.workspace.workspaceRoot,
+    executionHostId: "h1",
+    agentIdentity: "claude",
+    ptyId: "pty_dev_new_1",
+    incarnationId: "inc_dev_new_1",
+    paneKey: "pane_dev_new_1",
+    tabId: "tab_dev_new_1",
+    leafId: "leaf_dev_new_1",
+    connected: true
+  };
+  const newDevPane2 = {
+    handle: "term_dev_resumed_2",
+    worktreeId: team.workspace.worktreeId,
+    worktreePath: team.workspace.workspaceRoot,
+    executionHostId: "h1",
+    agentIdentity: "claude",
+    ptyId: "pty_dev_new_2",
+    incarnationId: "inc_dev_new_2",
+    paneKey: "pane_dev_new_2",
+    tabId: "tab_dev_new_2",
+    leafId: "leaf_dev_new_2",
+    connected: true
+  };
+  team.state.terminals.push(newDevPane1, newDevPane2);
+  team.state.agents.push(
+    { kind: "terminal", agent: "claude", worktreeId: team.workspace.worktreeId, paneKey: newDevPane1.paneKey, orcaSessionId: "sess_dev_shared" },
+    { kind: "terminal", agent: "claude", worktreeId: team.workspace.worktreeId, paneKey: newDevPane2.paneKey, orcaSessionId: "sess_dev_shared" }
+  );
+  // Resumed in 2 panes -> rejected because the other pane still holds sess_dev_shared!
+  await assert.rejects(
+    reclaimMember({ ...team, memberId: dev.member_id, targetAddress: newDevPane1.handle }),
+    { code: "ERR_MEMBER_STILL_LIVE" }
+  );
+  // Close duplicate pane -> unique same_session_restart succeeds WITHOUT --approval-ref!
+  team.state.terminals = team.state.terminals.filter((row) => row.handle !== newDevPane2.handle);
+  team.state.agents = team.state.agents.filter((a) => a.paneKey !== newDevPane2.paneKey);
+  const sameSess = await reclaimMember({ ...team, memberId: dev.member_id, targetAddress: newDevPane1.handle });
+  assert.equal(sameSess.reclaimed, true);
+  assert.equal(sameSess.reclaim_reason, "same_session_restart");
+  assert.equal(sameSess.member.address, newDevPane1.handle);
+  assert.equal(sameSess.member.orca_session_id, "sess_dev_shared");
+
+  // 6. Cross-worktree reclaim MUST be rejected.
+  const childWtPath = path.join(path.dirname(team.workspace.workspaceRoot), "wt_child_reclaim");
+  fs.mkdirSync(childWtPath, { recursive: true });
+  const childWtId = `r1::${childWtPath}`;
+  const r2 = readRoster(team.runtimeDir);
+  r2.managed_worktrees = {
+    [childWtId]: {
+      worktree_id: childWtId,
+      address_worktree: `id:${childWtId}`,
+      path: childWtPath,
+      branch: "orca-team/t1",
+      host_id: "h1",
+      status: "active",
+      task_id: "t1"
+    }
+  };
+  r2.members[dev.member_id].worktree_id = childWtId;
+  r2.members[dev.member_id].worktree_address = `id:${childWtId}`;
+  r2.members[dev.member_id].worktree_path = childWtPath;
+  r2.seats[dev.seat_id].worktree_id = childWtId;
+  r2.seats[dev.seat_id].worktree_address = `id:${childWtId}`;
+  r2.seats[dev.seat_id].worktree_path = childWtPath;
+  atomicWriteJson(path.join(team.runtimeDir, "roster.json"), r2);
+  team.state.terminals = team.state.terminals.filter((row) => row.handle !== newDevPane1.handle);
+  team.state.agents = team.state.agents.filter((a) => a.paneKey !== newDevPane1.paneKey);
+  await assert.rejects(
+    reclaimMember({ ...team, memberId: dev.member_id, targetAddress: "term_user_manual", approvalRef: "wrong wt" }),
+    { code: "ERR_TARGET_WRONG_WORKSPACE" }
+  );
 });

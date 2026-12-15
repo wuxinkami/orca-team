@@ -5,7 +5,7 @@ import { createOrcaClient, resolveOrcaCli } from "../orca-cli.mjs";
 import { loadHostConfig } from "../config.mjs";
 import { getRuntimeDir, resolveWorkspaceLive, verifyLiveCaller } from "../workspace.mjs";
 import { readRoster } from "../runtime/roster-store.mjs";
-import { getActiveManagedWorktrees, lookupHomeForWorktree } from "../domain/worktrees.mjs";
+import { getActiveManagedWorktrees, lookupHomeForWorktree, managedWorktreeToWorkspaceObject } from "../domain/worktrees.mjs";
 
 export function getClient(homeDir, { forMail = false } = {}) {
   const hostConfig = loadHostConfig({ homeDir });
@@ -57,18 +57,7 @@ export async function resolveContext(flags, { homeDir, forMail = false, requireC
   const runtimeDir = getRuntimeDir(workspace.key, { homeDir });
   const storedRoster = readRoster(runtimeDir);
   const activeManaged = getActiveManagedWorktrees(storedRoster);
-  const allowedWorkspaces = [
-    {
-      expectedWorktreeId: workspace.worktreeId,
-      expectedWorktree: workspace.address?.worktree || null,
-      expectedWorkspaceRoot: workspace.workspaceRoot
-    },
-    ...activeManaged.map((wt) => ({
-      expectedWorktreeId: wt.worktree_id,
-      expectedWorktree: wt.address_worktree || `id:${wt.worktree_id}`,
-      expectedWorkspaceRoot: wt.path
-    }))
-  ];
+  const allowedWorkspaces = [workspace, ...activeManaged.map(wt => managedWorktreeToWorkspaceObject(wt, workspace))];
 
   let caller = null;
   if (requireCaller) {

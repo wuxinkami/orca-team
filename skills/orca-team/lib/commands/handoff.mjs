@@ -1,5 +1,6 @@
 import fs from "node:fs";
 import { OrcaTeamError } from "../errors.mjs";
+import { fetchHostLists } from "../orca/host-lists.mjs";
 import { normalizeRoleKey } from "../config.mjs";
 import { workspaceConfig } from "./round.mjs";
 import { callerMatchesRecord, computeSessionRef, rowBelongsToWorkspace } from "../workspace.mjs";
@@ -14,12 +15,11 @@ async function inspectLiveChatMember(orcaClient, member, workspace) {
   if (!orcaClient || !member) return null;
   const bareId = (member.orca_session_id || member.address || "").replace(/^orca_session_id:/, "");
   if (!bareId) return null;
-  const res = await orcaClient.agentList({
-    worktree: workspace?.address?.worktree,
-    environment: workspace?.address?.environment || undefined
-  });
   const expectedHost = member.host_id || workspace?.hostId || null;
-  const agents = (res?.result?.agents || []).filter((a) => {
+  const { agents: rows } = await fetchHostLists({
+    orcaClient, workspaces: [{ ...workspace, hostId: expectedHost }], terminals: false, fresh: true
+  });
+  const agents = rows.filter((a) => {
     if ((a.kind || a.surface) !== "chat") return false;
     if (workspace && !rowBelongsToWorkspace(a, workspace)) return false;
     const rowHost = a.executionHostId || a.hostId || null;

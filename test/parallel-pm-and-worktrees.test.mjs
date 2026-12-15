@@ -93,6 +93,23 @@ if (g === "worktree" && s === "create") {
     address: { environment: "local", worktree: "id:" + wtId }
   };
   state.worktrees.push(row);
+  if (state.autoOpenDefaultTerminalOnCreate) {
+    const n = ++state.nextTerm;
+    state.terminals.push({
+      handle: "term_default_" + n,
+      worktreeId: wtId,
+      worktreePath: realWtRoot,
+      hostId: "host_local",
+      ptyId: "pty_default_" + n,
+      incarnationId: "inc_default_" + n,
+      paneKey: "tab_default_" + n + ":leaf_default_" + n,
+      tabId: "tab_default_" + n,
+      leafId: "leaf_default_" + n,
+      connected: true,
+      writable: true,
+      agentIdentity: null
+    });
+  }
   writeState(state);
   ok({ worktree: row, worktreeId: wtId, path: realWtRoot, branch, address: row.address });
 }
@@ -185,6 +202,19 @@ if (g === "terminal" && s === "rename") {
   ok({ renamed: true, handle: flag("--terminal"), title: flag("--title") });
 }
 if (g === "terminal" && s === "close") {
+  if (args.includes("--all")) {
+    const wtSel = flag("--worktree");
+    const removed = [];
+    state.terminals = state.terminals.filter((t) => {
+      const match = wtSel && (t.worktreeId === wtSel || ("id:" + t.worktreeId) === wtSel);
+      if (match) removed.push(t.handle);
+      return !match;
+    });
+    const removedSet = new Set(removed);
+    state.agents = state.agents.filter((a) => !removedSet.has(a.terminalHandle));
+    writeState(state);
+    ok({ closed: removed.length, handles: removed });
+  }
   const handle = flag("--terminal");
   const idx = state.terminals.findIndex((t) => t.handle === handle);
   if (idx < 0) fail("terminal_not_found", "Not found");
@@ -936,4 +966,44 @@ test("new mode isolates router-opened grill (single & primary/deputy) and protot
     }
     assert.equal(res.task_worktree, undefined);
   }
+});
+
+test("worktree create and managed task worktree creation close Orca's auto-opened blank terminal", (t) => {
+  const fx = createGitFixture(t);
+  const st0 = JSON.parse(fs.readFileSync(fx.statePath, "utf8"));
+  st0.autoOpenDefaultTerminalOnCreate = true;
+  fs.writeFileSync(fx.statePath, JSON.stringify(st0, null, 2));
+
+  runCli(["setup", "init", "--scope", "global", "--pack", "mattpocock", "--apply"], fx.secEnv);
+  runCli(["router", "bind", "--workspace", fx.homeWsPath], fx.secEnv);
+  runCli([
+    "roster", "kickoff-confirm", "--workspace", fx.homeWsPath, "--pack", "mattpocock",
+    "--phase", "implementation", "--worktree-choice", "new"
+  ], fx.secEnv);
+
+  // 1. Standalone `worktree create` leaves ZERO terminals and ZERO agents in the new worktree
+  const created = runCli([
+    "worktree", "create",
+    "--workspace", fx.homeWsPath,
+    "--repo", "repo_stella",
+    "--name", "clean-wt",
+    "--no-parent",
+    "--approval-ref", "repo=repo_stella;name=clean-wt;parent=none"
+  ], fx.secEnv).result;
+  const createdWtId = created.result.worktreeId;
+  const stAfterCreate = JSON.parse(fs.readFileSync(fx.statePath, "utf8"));
+  const cleanWtTerms = stAfterCreate.terminals.filter((x) => x.worktreeId === createdWtId);
+  const cleanWtAgents = stAfterCreate.agents.filter((x) => x.worktreeId === createdWtId);
+  assert.equal(cleanWtTerms.length, 0, "standalone worktree create must leave zero open terminals");
+  assert.equal(cleanWtAgents.length, 0, "standalone worktree create must leave zero open agents");
+
+  // 2. Managed task worktree creation for a worker leaves ONLY the launched agent terminal (no leftover blank shell)
+  const opened = runCli([
+    "router", "open", "--workspace", fx.homeWsPath, "--role", "backend", "--task", "t-clean"
+  ], fx.secEnv).result;
+  const taskWtId = opened.task_worktree.worktree_id;
+  const stAfterOpen = JSON.parse(fs.readFileSync(fx.statePath, "utf8"));
+  const taskWtTerms = stAfterOpen.terminals.filter((x) => x.worktreeId === taskWtId);
+  assert.equal(taskWtTerms.length, 1, "managed worktree open must not leave an extra blank default shell");
+  assert.equal(taskWtTerms[0].agentIdentity, "codex");
 });

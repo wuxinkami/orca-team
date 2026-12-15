@@ -4,7 +4,12 @@ import path from "node:path";
 import { OrcaTeamError } from "../core/errors.mjs";
 import { safeRealpath } from "../core/paths.mjs";
 
-import { computeSessionRef, deriveCanonicalPaneKey, isTerminalLive } from "./identity.mjs";
+import { shareRead } from "../core/read-phase.mjs";
+import { fetchHostLists, isCompleteHostList, limitHostReads, readStatus, uniqueWorkspaces } from "./host-lists.mjs";
+import {
+  completeTerminalShow, computeSessionRef, deriveCanonicalPaneKey, indexTerminalAgents,
+  indexWorkspaces, isTerminalLive, mergeTerminalProof, showTerminal
+} from "./identity.mjs";
 
 export function encodeWt2IdentityKey(hostId, worktreeInstanceId) {
   return `wt2:${encodeURIComponent(hostId)}:${encodeURIComponent(worktreeInstanceId)}`;
@@ -152,36 +157,28 @@ export function resolveWorkspaceFromRows({
   return deriveWorkspaceKey({ installationId, row: matches[0] });
 }
 
-export async function fetchAllWorktreePsRows(orcaClient) {
-  // Orca v1.4.290 `worktree ps` uses `--limit` and reports `totalCount` + `truncated` + `installationId`
-  let res = await orcaClient.worktreePs([]);
-  if (!res || res.ok !== true || !res.result) {
-    throw new OrcaTeamError("ERR_WORKTREE_PS_FAILED", "Failed to list Orca workspaces via worktree ps.", { res });
-  }
-
-  let rows = res.result.worktrees || res.result.workspaces || [];
-  if (res.result.truncated) {
-    const targetLimit =
-      typeof res.result.totalCount === "number" && res.result.totalCount > rows.length
-        ? res.result.totalCount
-        : Math.max(rows.length * 4, 200);
-    res = await orcaClient.worktreePs(["--limit", String(targetLimit)]);
-    if (!res || res.ok !== true || !res.result) {
-      throw new OrcaTeamError("ERR_WORKTREE_PS_FAILED", "Failed to expand truncated worktree ps listing.", { res });
+export function fetchAllWorktreePsRows(orcaClient) {
+  const client = limitHostReads(orcaClient);
+  return shareRead(client, "worktree ps", async () => {
+    let args = [];
+    for (;;) {
+      const res = await client.worktreePs(args);
+      const key = res?.result?.worktrees != null ? "worktrees" : "workspaces";
+      const rows = res?.result?.[key];
+      if (res?.ok !== true || !Array.isArray(rows)) {
+        throw new OrcaTeamError("ERR_WORKTREE_PS_FAILED", "Failed to list Orca workspaces via worktree ps.", { res });
+      }
+      if (isCompleteHostList(res, key)) {
+        return { installationId: res.result.installationId || null, rows };
+      }
+      const total = res.result.totalCount;
+      if (args.length || (!res.result.truncated && !(total > rows.length))) {
+        throw new OrcaTeamError("ERR_WORKSPACE_LIST_TRUNCATED", "Orca worktree ps is incomplete. Refusing to guess.");
+      }
+      const limit = Number.isSafeInteger(total) && total > rows.length ? total : Math.max(rows.length * 4, 200);
+      args = ["--limit", String(limit)];
     }
-    rows = res.result.worktrees || res.result.workspaces || [];
-    if (res.result.truncated) {
-      throw new OrcaTeamError(
-        "ERR_WORKSPACE_LIST_TRUNCATED",
-        `Orca worktree ps remains truncated (${rows.length}/${res.result.totalCount ?? "?"}); refusing to guess.`
-      );
-    }
-  }
-
-  return {
-    installationId: res.result.installationId || null,
-    rows
-  };
+  });
 }
 
 export async function resolveWorkspaceLive({
@@ -198,7 +195,7 @@ export async function resolveWorkspaceLive({
 
   if (!installationId) {
     // Only use explicit installationId from status if present — NEVER substitute ephemeral runtimeId!
-    const statusRes = await orcaClient.status();
+    const statusRes = await readStatus(orcaClient);
     installationId = statusRes?.result?.installationId || statusRes?.result?.runtime?.installationId || null;
   }
 
@@ -228,23 +225,6 @@ export function getRuntimeDir(workspaceKey, { homeDir = os.homedir() } = {}) {
   return path.join(homeDir, ".agents", "orca-team", "runtime", workspaceKey);
 }
 
-function rowMatchesWorkspace(row, { expectedWorktreeId, expectedWorktree, expectedWorkspaceRoot }) {
-  const rWtId = row.worktreeId || row.worktree || null;
-  const rPath = row.worktreePath || row.path || null;
-
-  if (expectedWorktreeId && rWtId) {
-    return rWtId === expectedWorktreeId || `id:${rWtId}` === expectedWorktree;
-  }
-  if (expectedWorktree && rWtId) {
-    return rWtId === expectedWorktree || `id:${rWtId}` === expectedWorktree;
-  }
-  if (expectedWorkspaceRoot && rPath) {
-    return safeRealpath(rPath) === safeRealpath(expectedWorkspaceRoot);
-  }
-  // Never assume match when host row omits workspace evidence!
-  return false;
-}
-
 export async function verifyLiveCaller({
   orcaClient,
   env = process.env,
@@ -255,23 +235,21 @@ export async function verifyLiveCaller({
   expectedEnvironment = null,
   allowedWorkspaces = null
 } = {}) {
-  const allowedList = Array.isArray(allowedWorkspaces) && allowedWorkspaces.length > 0
-    ? allowedWorkspaces
-    : ((expectedWorktreeId || expectedWorktree || expectedWorkspaceRoot)
-        ? [{ expectedWorktreeId, expectedWorktree, expectedWorkspaceRoot }]
-        : []);
-  const rowMatchesAnyAllowed = (row) => {
-    if (allowedList.length === 0) return true;
-    return allowedList.some((w) => rowMatchesWorkspace(row, {
-      expectedWorktreeId: w.expectedWorktreeId ?? w.worktreeId ?? null,
-      expectedWorktree: w.expectedWorktree ?? w.address?.worktree ?? w.worktree ?? null,
-      expectedWorkspaceRoot: w.expectedWorkspaceRoot ?? w.workspaceRoot ?? w.path ?? null
-    }));
-  };
-  const statusRes = await orcaClient.status();
-  if (!statusRes || statusRes.ok !== true || !statusRes.result) {
-    throw new OrcaTeamError("ERR_CALLER_UNVERIFIED", "Cannot verify caller: Orca status unavailable.");
-  }
+  const client = limitHostReads(orcaClient);
+  const requested = allowedWorkspaces?.length ? allowedWorkspaces : [{ expectedWorktreeId, expectedWorktree, expectedWorkspaceRoot }];
+  const allowedList = uniqueWorkspaces(requested.map(w => ({
+    worktreeId: w.expectedWorktreeId ?? w.worktreeId,
+    workspaceRoot: w.expectedWorkspaceRoot ?? w.workspaceRoot ?? w.path,
+    hostId: w.hostId || expectedHostId,
+    address: {
+      worktree: w.expectedWorktree ?? w.address?.worktree ?? w.worktree,
+      environment: w.address?.environment || expectedEnvironment
+    }
+  })));
+  const workspaces = allowedList.length ? allowedList : [{ hostId: expectedHostId, address: { environment: expectedEnvironment } }];
+  const locate = indexWorkspaces(allowedList);
+  const envHandle = env.ORCA_TERMINAL_HANDLE?.trim() || null;
+  const [statusRes, shown] = await Promise.all([readStatus(client), showTerminal(client, envHandle)]);
 
   const statusCaller = statusRes.result.caller || null;
   if (statusCaller && (statusCaller.live === false || statusCaller.refusal)) {
@@ -284,7 +262,6 @@ export async function verifyLiveCaller({
 
   const statusSessionId = statusCaller?.orcaSessionId ? String(statusCaller.orcaSessionId).replace(/^orca_session_id:/, "").trim() : null;
   const envSessionId = env.ORCA_AGENT_SESSION_ID ? env.ORCA_AGENT_SESSION_ID.replace(/^orca_session_id:/, "").trim() : null;
-  const envHandle = env.ORCA_TERMINAL_HANDLE ? env.ORCA_TERMINAL_HANDLE.trim() : null;
   const envPaneKey = env.ORCA_PANE_KEY ? env.ORCA_PANE_KEY.trim() : null;
   const envTabId = env.ORCA_TAB_ID ? env.ORCA_TAB_ID.trim() : null;
   const envWorktreeId = env.ORCA_WORKTREE_ID ? env.ORCA_WORKTREE_ID.trim() : null;
@@ -298,49 +275,18 @@ export async function verifyLiveCaller({
   }
   const sessionId = statusSessionId || envSessionId;
 
-  const listOpts = expectedWorktree
-    ? { worktree: expectedWorktree, environment: expectedEnvironment || undefined }
-    : {};
-
-  // 1. Terminal caller verified via terminal show + terminal list + agent list + cross-verifying pane/caller proof
   if (envHandle) {
-    let term = null;
-    if (typeof orcaClient.terminalShow === "function") {
-      try {
-        const showRes = await orcaClient.terminalShow(envHandle);
-        term = showRes?.result?.terminal || null;
-      } catch {
-        term = null;
-      }
-    }
-    const listSelectors = allowedList.length > 0
-      ? Array.from(new Set(allowedList.map((w) => w.expectedWorktree ?? w.address?.worktree ?? w.worktree).filter(Boolean)))
-      : (expectedWorktree ? [expectedWorktree] : [null]);
-    const listBatches = await Promise.all(
-      listSelectors.map(async (wtSel) => {
-        const opts = wtSel ? { worktree: wtSel, environment: expectedEnvironment || undefined } : {};
-        const [tRes, aRes] = await Promise.all([
-          orcaClient.terminalList(opts),
-          orcaClient.agentList(opts)
-        ]);
-        return {
-          terminals: tRes?.result?.terminals || [],
-          agents: aRes?.result?.agents || []
-        };
-      })
-    );
-    const terminals = listBatches.flatMap((b) => b.terminals);
-    const agents = listBatches.flatMap((b) => b.agents);
-
-    const listMatch = terminals.find((t) => t.handle === envHandle);
-    if (!term && !listMatch) {
+    const { terminals, agents } = await fetchHostLists({
+      orcaClient: client, workspaces, terminals: !completeTerminalShow(shown, envHandle)
+    });
+    const merged = mergeTerminalProof(envHandle, shown, terminals);
+    if (!merged) {
       throw new OrcaTeamError(
         "ERR_CALLER_UNVERIFIED",
         `ORCA_TERMINAL_HANDLE "${envHandle}" was not found among live host terminals.`,
         { envHandle }
       );
     }
-    const merged = { ...(listMatch || {}), ...(term || {}) };
     if (!isTerminalLive(merged)) {
       throw new OrcaTeamError(
         "ERR_CALLER_UNVERIFIED",
@@ -349,21 +295,21 @@ export async function verifyLiveCaller({
       );
     }
 
-    if (allowedList.length > 0) {
-      if (!rowMatchesAnyAllowed(merged)) {
-        throw new OrcaTeamError(
-          "ERR_CALLER_WRONG_WORKSPACE",
-          `Caller terminal "${envHandle}" does not belong to target workspace.`,
-          { envHandle, actualWorktreeId: merged.worktreeId || merged.worktree || null, actualPath: merged.worktreePath || null }
-        );
-      }
+    const owner = locate(merged);
+    if (allowedList.length && !owner) {
+      throw new OrcaTeamError(
+        "ERR_CALLER_WRONG_WORKSPACE",
+        `Caller terminal "${envHandle}" does not belong to target workspace.`,
+        { envHandle, actualWorktreeId: merged.worktreeId || merged.worktree || null, actualPath: merged.worktreePath || null }
+      );
     }
     const actualHost = merged.executionHostId || merged.hostId || null;
-    if (expectedHostId && actualHost && actualHost !== expectedHostId) {
+    const requiredHost = [expectedHostId, owner?.hostId].find(h => h && actualHost && h !== actualHost);
+    if (requiredHost) {
       throw new OrcaTeamError(
         "ERR_CALLER_WRONG_HOST",
-        `Caller terminal "${envHandle}" belongs to host "${actualHost}", not "${expectedHostId}".`,
-        { envHandle, actualHostId: actualHost, expectedHostId }
+        `Caller terminal "${envHandle}" belongs to host "${actualHost}", not "${requiredHost}".`,
+        { envHandle, actualHostId: actualHost, expectedHostId: requiredHost }
       );
     }
 
@@ -393,43 +339,29 @@ export async function verifyLiveCaller({
       );
     }
 
-    const matchingAgent = agents.find((a) => {
-      const aKind = a.kind || a.surface || null;
-      if (aKind === "chat") return false;
-      const aPaneKey = deriveCanonicalPaneKey(a);
-      if (hostPaneKey && aPaneKey && aPaneKey === hostPaneKey) return true;
-      if (merged.tabId && merged.leafId && a.tabId === merged.tabId && a.leafId === merged.leafId) return true;
-      if (a.terminalHandle && a.terminalHandle === envHandle) return true;
-      return false;
-    });
-
-    // If an agent session ID was injected or reported by host caller, it MUST strictly correlate with this terminal!
-    let verifiedHostSession = false;
-    if (sessionId) {
-      const sessionAgentRow = agents.find((a) => (a.orcaSessionId || "").replace(/^orca_session_id:/, "") === sessionId);
-      if (!sessionAgentRow) {
+    const targeted = workspaces.length === 1 && Boolean(workspaces[0].address?.worktree);
+    const matches = indexTerminalAgents(agents, { targeted, owner })(merged);
+    if (matches.length > 1) {
+      throw new OrcaTeamError("ERR_CALLER_AMBIGUOUS", "Multiple agents on the caller terminal.", { envHandle });
+    }
+    const matchingAgent = matches[0];
+    const effectiveOrcaSessionId =
+      (sessionId || matchingAgent?.orcaSessionId || "").replace(/^orca_session_id:/, "").trim() || null;
+    if (effectiveOrcaSessionId) {
+      const locations = agents.filter(a =>
+        (a.orcaSessionId || "").replace(/^orca_session_id:/, "").trim() === effectiveOrcaSessionId);
+      if (locations.length > 1) {
+        throw new OrcaTeamError("ERR_CALLER_AMBIGUOUS", "Caller session appears in multiple locations.", { sessionId: effectiveOrcaSessionId });
+      }
+      if (!matchingAgent || locations[0] !== matchingAgent) {
         throw new OrcaTeamError(
           "ERR_CALLER_CONFLICT",
-          `Agent session "${sessionId}" could not be verified on host for terminal "${envHandle}"; refusing mutating operation.`,
+          `Agent session "${sessionId}" could not be verified on host for terminal "${envHandle}".`,
           { envHandle, sessionId }
         );
-      }
-      const sessPaneKey = deriveCanonicalPaneKey(sessionAgentRow);
-      const samePane =
-        (hostPaneKey && sessPaneKey && hostPaneKey === sessPaneKey) ||
-        (merged.tabId && merged.leafId && sessionAgentRow.tabId === merged.tabId && sessionAgentRow.leafId === merged.leafId) ||
-        (sessionAgentRow.terminalHandle && sessionAgentRow.terminalHandle === envHandle);
-      if (!samePane) {
-        throw new OrcaTeamError(
-          "ERR_CALLER_CONFLICT",
-          `Injected agent session "${sessionId}" contradicts ORCA_TERMINAL_HANDLE "${envHandle}"; refusing mutating operation.`,
-          { envHandle, sessionId }
-        );
-      }
-      if (statusCaller?.live === true && statusSessionId === sessionId) {
-        verifiedHostSession = true;
       }
     }
+    const verifiedHostSession = Boolean(statusCaller?.live === true && statusSessionId && statusSessionId === effectiveOrcaSessionId);
 
     // Require cross-verifiable proof that command originated inside this window (not bare guessed ORCA_TERMINAL_HANDLE!)
     const paneCrossVerified = Boolean(envPaneKey && hostPaneKey && envPaneKey === hostPaneKey);
@@ -440,9 +372,6 @@ export async function verifyLiveCaller({
         { envHandle, hasEnvPaneKey: Boolean(envPaneKey), hasHostPaneKey: Boolean(hostPaneKey), hasLiveHostCaller: Boolean(statusCaller?.live) }
       );
     }
-
-    const effectiveOrcaSessionId =
-      (sessionId || matchingAgent?.orcaSessionId || "").replace(/^orca_session_id:/, "").trim() || null;
 
     // Official Orca terminal-identity.js:21 / agent-session-caller-env.js:84:
     // - Deliverable recipient address for Terminal is ALWAYS the terminal handle (`term_...`).
@@ -497,24 +426,7 @@ export async function verifyLiveCaller({
       );
     }
     const bareId = statusSessionId;
-    const chatSelectors = allowedList.length > 0
-      ? Array.from(new Set(allowedList.map((w) => w.expectedWorktree ?? w.address?.worktree ?? w.worktree).filter(Boolean)))
-      : (expectedWorktree ? [expectedWorktree] : [null]);
-    const chatBatches = await Promise.all(
-      chatSelectors.map(async (wtSel) => {
-        const opts = wtSel ? { worktree: wtSel, environment: expectedEnvironment || undefined } : {};
-        const aRes = await orcaClient.agentList(opts);
-        return aRes?.result?.agents || [];
-      })
-    );
-    const seenAgentKeys = new Set();
-    const agents = [];
-    for (const row of chatBatches.flat()) {
-      const k = `${row.worktreeId || ""}|${row.orcaSessionId || ""}|${row.tabId || ""}|${row.leafId || ""}`;
-      if (seenAgentKeys.has(k)) continue;
-      seenAgentKeys.add(k);
-      agents.push(row);
-    }
+    const { agents } = await fetchHostLists({ orcaClient: client, workspaces, terminals: false });
     const matching = agents.filter((a) => (a.orcaSessionId || "").replace(/^orca_session_id:/, "") === bareId);
     if (matching.length === 0) {
       throw new OrcaTeamError(
@@ -531,21 +443,21 @@ export async function verifyLiveCaller({
       );
     }
     const agentRow = matching[0];
-    if (allowedList.length > 0) {
-      if (!rowMatchesAnyAllowed(agentRow)) {
-        throw new OrcaTeamError(
-          "ERR_CALLER_WRONG_WORKSPACE",
-          `Caller session "${bareId}" does not belong to target workspace.`,
-          { sessionId: bareId, actualWorktreeId: agentRow.worktreeId || null }
-        );
-      }
+    const owner = locate(agentRow);
+    if (allowedList.length && !owner) {
+      throw new OrcaTeamError(
+        "ERR_CALLER_WRONG_WORKSPACE",
+        `Caller session "${bareId}" does not belong to target workspace.`,
+        { sessionId: bareId, actualWorktreeId: agentRow.worktreeId || null }
+      );
     }
     const actualHost = agentRow.executionHostId || agentRow.hostId || null;
-    if (expectedHostId && actualHost && actualHost !== expectedHostId) {
+    const requiredHost = [expectedHostId, owner?.hostId].find(h => h && actualHost && h !== actualHost);
+    if (requiredHost) {
       throw new OrcaTeamError(
         "ERR_CALLER_WRONG_HOST",
-        `Caller session "${bareId}" belongs to host "${actualHost}", not "${expectedHostId}".`,
-        { sessionId: bareId, actualHostId: actualHost, expectedHostId }
+        `Caller session "${bareId}" belongs to host "${actualHost}", not "${requiredHost}".`,
+        { sessionId: bareId, actualHostId: actualHost, expectedHostId: requiredHost }
       );
     }
 

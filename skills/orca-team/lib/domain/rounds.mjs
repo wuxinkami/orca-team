@@ -4,7 +4,7 @@ import { acquireWorkspaceLock, atomicWriteJson } from "../core/lock-store.mjs";
 import { loadRunnablePack } from "../packs/registry.mjs";
 import { assertRuntimeConsistent } from "../runtime/intents.mjs";
 import { assertControlCaller, getRosterPath, readRoster } from "../runtime/roster-store.mjs";
-import { allocateSessionLogPath, roundParticipants, writeRoundSessionLog } from "../runtime/session-log.mjs";
+import { allocateSessionLogPath, indexRoundParticipants, writeRoundSessionLog } from "../runtime/session-log.mjs";
 
 export function resolveWorkspacePackId({ runtimeDir, explicitPackId = null }) {
   if (explicitPackId) return { packId: explicitPackId, source: "cli" };
@@ -134,7 +134,10 @@ export function saveRosterWithSessionLogs({ runtimeDir, roster, roundIds = [], h
     const missing = [...ids].map(id => roster.rounds[id]).filter(round => round && !round.session_log_path);
     for (const round of missing) ensureLogPath(roster, round, homeDir, sessionDir);
     if (missing.length) atomicWriteJson(getRosterPath(runtimeDir), roster);
-    for (const roundId of ids) session_log_paths.push(syncRosterSessionLog({ roster, roundId, homeDir, sessionDir }));
+    const participants = indexRoundParticipants(roster, ids);
+    for (const roundId of ids) {
+      session_log_paths.push(writeRoundSessionLog({ roster, roundId, homeDir, sessionDir, participants: participants(roundId) }));
+    }
   } catch (err) {
     if (err.code === "ERR_PATH_ESCAPE" || typeof err.errno !== "number") throw err;
     return { session_log_paths, session_log_error: { code: err.code, message: err.message } };
@@ -211,6 +214,7 @@ export function startRound({ runtimeDir, workspace = null, caller, pack = null, 
 export function listRounds({ runtimeDir }) {
   const roster = readRoster(runtimeDir);
   const rounds = Object.values(roster?.rounds || {}).sort((a, b) => a.started_at.localeCompare(b.started_at));
+  const participants = indexRoundParticipants(roster || {}, rounds.map(round => round.round_id));
   return { active_round_id: roster?.active_round_id || null, rounds: rounds.map(round =>
-    ({ ...round, member_count: roundParticipants(roster, round.round_id).length })) };
+    ({ ...round, member_count: participants(round.round_id).length })) };
 }

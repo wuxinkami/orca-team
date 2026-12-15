@@ -7,7 +7,7 @@ import { readRoster } from "../runtime/roster-store.mjs";
 import { getPackKickoffConfirmation } from "./kickoff.mjs";
 import { listRoster } from "./roster.mjs";
 import { listPresetPacks, listRunnablePacks } from "../packs/registry.mjs";
-import { listRounds } from "./rounds.mjs";
+import { roundParticipants } from "../runtime/session-log.mjs";
 
 function activeRecords(runtimeDir, directory, suffix, include) {
   const dir = path.join(runtimeDir, directory);
@@ -36,10 +36,18 @@ function syncState(member, verified) {
 }
 
 export async function teamStatus({ workspace, runtimeDir, orcaClient, pack, activePackSource = null, homeDir = null }) {
-  const live = await listRoster({ workspace, runtimeDir, orcaClient, pack });
+  let live;
+  try {
+    live = await listRoster({ workspace, runtimeDir, orcaClient, pack });
+  } catch (error) {
+    if (!["ERR_HOST_UNAVAILABLE", "ERR_ORCA_CLI_FAILED", "ERR_ORCA_INVALID_JSON"].includes(error.code)) throw error;
+    // Keep the roster visible, with no claims about liveness or reclaim.
+    live = await listRoster({ workspace, runtimeDir, pack });
+  }
   const stored = readRoster(runtimeDir);
-  const { active_round_id, rounds } = listRounds({ runtimeDir });
-  const activeRound = rounds.find(round => round.round_id === active_round_id) || null;
+  const active_round_id = stored?.active_round_id || null;
+  const round = stored?.rounds?.[active_round_id];
+  const activeRound = round ? { ...round, member_count: roundParticipants(stored, active_round_id).length } : null;
   const runnablePacks = listRunnablePacks({ homeDir: homeDir || undefined, workspaceRoot: workspace?.workspaceRoot || null });
   const presetTemplates = listPresetPacks();
   const activePackId = pack?.pack_id || activeRound?.pack_id || null;
@@ -72,6 +80,7 @@ export async function teamStatus({ workspace, runtimeDir, orcaClient, pack, acti
     router: live.router,
     seats: live.seats.map(seat => ({ ...seat, sync_status: syncState(seat.current_member, live.host_verified) })),
     unmanaged: live.unmanaged,
+    reclaim_candidates: live.reclaim_candidates || [],
     pending_operations: Object.values(readPendingOps(runtimeDir).ops),
     handoffs: activeRecords(runtimeDir, "handoffs", ".state.json", record => record.stage !== "completed"),
     reviews: activeRecords(runtimeDir, "reviews", ".json", record => !record.summarized)
