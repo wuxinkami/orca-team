@@ -132,6 +132,7 @@ export interface MemberItem {
   terminalId: string | null;
   orcaSessionId: string | null;
   paneKey: string | null;
+  previousAliases?: string[];
   workspaceId: string;
   worktreeShortName: string;
   displayName: string;

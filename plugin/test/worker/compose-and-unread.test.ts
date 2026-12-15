@@ -175,8 +175,10 @@ test('fresh endpoint checks reject retired, missing and replaced roster members 
   const draft = { chatroomId: homeWorkspace.id, targetEndpointId: 'term_home', body: '请继续' };
   try {
     await f.write('ws_app/roster.json', roster(1));
+    f.cliData.agent = { agents: [{ kind: 'terminal', terminalId: 'term_home', orcaSessionId: 'session-1', worktreeId: 'legacy-home', hostId: 'local' }] };
     await f.host.request('chat.snapshot');
     await f.write('ws_app/roster.json', roster(2));
+    f.cliData.agent = { agents: [{ kind: 'terminal', terminalId: 'term_home', orcaSessionId: 'session-2', worktreeId: 'legacy-home', hostId: 'local' }] };
     const replaced = await f.host.request('chat.sendMention', draft);
     assert.equal(replaced.errorCode, 'target_inactive');
     assert.equal(replaced.fallbackAction.canFocusTarget, true);
@@ -186,6 +188,7 @@ test('fresh endpoint checks reject retired, missing and replaced roster members 
     assert.equal(retired.fallbackAction.canFocusTarget, false);
     await f.write('ws_app/roster.json', roster(2));
     f.host.respond('terminal.list', { terminals: [], truncated: false });
+    f.cliData.agent = { agents: [] };
     assert.equal((await f.host.request('chat.sendMention', draft)).errorCode, 'target_inactive');
     await f.write('ws_app/roster.json', roster(2, 'retired'));
     assert.equal((await f.host.request('chat.sendMention', draft)).errorCode, 'target_inactive');
@@ -303,6 +306,7 @@ test('selection credentials reject every changed field even after the replacemen
       member_id: 'backend-2', gen: 2, status: 'active', terminal_handle: 'term_home',
       orca_session_id: 'session-2', worktree_id: 'legacy-home',
     } } });
+    f.cliData.agent = { agents: [{ kind: 'terminal', terminalId: 'term_home', orcaSessionId: 'session-2', worktreeId: 'legacy-home', hostId: 'local' }] };
     await f.host.request('chat.snapshot');
     const current = { expectedMemberId: 'backend-2', expectedGen: 2, expectedOrcaSessionId: 'session-2' };
     for (const credentials of [

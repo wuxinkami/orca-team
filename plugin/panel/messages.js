@@ -6,8 +6,9 @@
  */
 
 import {
+  normalizeAvatarCacheKey,
   normalizeAvatarState,
-  renderPixelAvatarSvg,
+  renderPixelAvatarUse,
   resolveMemberAvatarFamily,
 } from './avatars.js';
 
@@ -361,13 +362,22 @@ function messageMatchesKeyword(message, loweredKeyword, memberIndex) {
   return false;
 }
 
+const roomMessagesCache = new WeakMap();
+
 export function getRoomMessages(snapshot) {
   if (!snapshot || !Array.isArray(snapshot.messages)) return [];
   const unassignedMode = isViewingUnassigned(snapshot);
   const selectedWorkspaceId = snapshot.selectedWorkspaceId ?? null;
+  const cacheKey = `${unassignedMode ? '1' : '0'}:${selectedWorkspaceId ?? ''}`;
+  const cachedEntry = roomMessagesCache.get(snapshot);
+  if (cachedEntry && cachedEntry.cacheKey === cacheKey && cachedEntry.messagesRef === snapshot.messages) {
+    return cachedEntry.result;
+  }
 
   const deduped = dedupeMessagesById(snapshot.messages);
-  const scoped = deduped.filter(({ msg }) => {
+  const scoped = [];
+  for (const entry of deduped) {
+    const { msg } = entry;
     const hasChatroomIds = Array.isArray(msg.chatroomIds);
     const roomIds = hasChatroomIds
       ? msg.chatroomIds.filter((id) => typeof id === 'string' && id && id !== UNASSIGNED_CHATROOM_ID)
@@ -376,31 +386,33 @@ export function getRoomMessages(snapshot) {
       ? roomIds.length === 0
       : (msg.chatroomId === null || msg.chatroomId === UNASSIGNED_CHATROOM_ID);
 
+    let keep;
     if (unassignedMode) {
-      return isOrphan || (!hasChatroomIds && msg.chatroomId === undefined);
+      keep = isOrphan || (!hasChatroomIds && msg.chatroomId === undefined);
+    } else if (isOrphan) {
+      keep = false;
+    } else if (hasChatroomIds) {
+      keep = !selectedWorkspaceId || roomIds.includes(selectedWorkspaceId);
+    } else if (typeof msg.chatroomId === 'string' && msg.chatroomId && selectedWorkspaceId && msg.chatroomId !== selectedWorkspaceId) {
+      keep = false;
+    } else {
+      keep = true;
     }
-    if (isOrphan) {
-      return false;
+    if (keep) {
+      scoped.push({ msg, index: entry.index, ms: parseCreatedMs(msg.createdAt) });
     }
-    if (hasChatroomIds) {
-      return !selectedWorkspaceId || roomIds.includes(selectedWorkspaceId);
-    }
-    if (typeof msg.chatroomId === 'string' && msg.chatroomId && selectedWorkspaceId && msg.chatroomId !== selectedWorkspaceId) {
-      return false;
-    }
-    return true;
-  });
+  }
 
   scoped.sort((a, b) => {
-    const aMs = parseCreatedMs(a.msg.createdAt);
-    const bMs = parseCreatedMs(b.msg.createdAt);
-    if (aMs !== null && bMs !== null && aMs !== bMs) {
-      return aMs - bMs;
+    if (a.ms !== null && b.ms !== null && a.ms !== b.ms) {
+      return a.ms - b.ms;
     }
     return a.index - b.index;
   });
 
-  return scoped.map((entry) => entry.msg);
+  const result = scoped.map((entry) => entry.msg);
+  roomMessagesCache.set(snapshot, { cacheKey, messagesRef: snapshot.messages, result });
+  return result;
 }
 
 export function filterTimelineMessages(snapshot, { activeChatroom = null, filters = null } = {}) {
@@ -582,11 +594,11 @@ function formatMessageTypeBadge(message) {
   return `<span class="msg-type-badge msg-type-${escapeHtml(key)}">${escapeHtml(label)}</span>`;
 }
 
-function renderMessageSenderAvatar(senderView) {
+function renderMessageSenderAvatar(senderView, usedAvatars = null) {
   if (senderView.isUser) {
     return `<span class="px-avatar-user" title="${escapeHtml(senderView.title)}" aria-label="用户直发">我</span>`;
   }
-  const svg = renderPixelAvatarSvg(senderView.modelFamily, senderView.avatarState.state);
+  const svg = renderPixelAvatarUse(senderView.modelFamily, senderView.avatarState.state, usedAvatars);
   const stateClass = senderView.avatarState.retired ? 'state-retired' : `state-${senderView.avatarState.state}`;
 
   if (senderView.endpointId) {
@@ -705,9 +717,16 @@ function renderEnvelopeBlock(message, expanded) {
 }
 
 function buildCollapsedBodyPreview(body) {
+  if (body.length <= LONG_BODY_MAX_CHARS && !body.includes('\n')) {
+    return { isLong: false, lineCount: 1, charCount: body.length, preview: body };
+  }
   const lines = body.split(/\r?\n/);
+  const exceedsLines = lines.length > LONG_BODY_MAX_LINES;
+  if (!exceedsLines && body.length <= LONG_BODY_MAX_CHARS) {
+    return { isLong: false, lineCount: lines.length, charCount: body.length, preview: body };
+  }
   const chars = [...body];
-  const isLong = lines.length > LONG_BODY_MAX_LINES || chars.length > LONG_BODY_MAX_CHARS;
+  const isLong = exceedsLines || chars.length > LONG_BODY_MAX_CHARS;
   if (!isLong) {
     return { isLong: false, lineCount: lines.length, charCount: chars.length, preview: body };
   }
@@ -723,6 +742,19 @@ function buildCollapsedBodyPreview(body) {
     charCount: chars.length,
     preview: `${preview}…`,
   };
+}
+
+const bubbleRenderCache = new WeakMap();
+const memberIndexCache = new WeakMap();
+
+function getCachedMemberIndex(activeChatroom) {
+  if (!activeChatroom || typeof activeChatroom !== 'object') return new Map();
+  const membersRef = activeChatroom.members;
+  const cached = memberIndexCache.get(activeChatroom);
+  if (cached && cached.membersRef === membersRef) return cached.index;
+  const index = buildMemberIndex(activeChatroom);
+  memberIndexCache.set(activeChatroom, { membersRef, index });
+  return index;
 }
 
 function renderMessageBody(message, expanded) {
@@ -759,7 +791,7 @@ function renderMessageBody(message, expanded) {
   `;
 }
 
-function renderMessageBubble(
+export function renderMessageBubble(
   message,
   {
     memberIndex,
@@ -768,16 +800,29 @@ function renderMessageBubble(
     copiedMessageId,
     unassignedMode = false,
     deferredHeldMessageIds = null,
+    usedAvatars = null,
   },
 ) {
+  const envExpanded = Boolean(expandedEnvelopes?.[message.id]);
+  const bodyExpanded = Boolean(expandedBodies?.[message.id]);
+  const isCopied = copiedMessageId === message.id;
+  const isDeferredHeld = Boolean(message?.id && deferredHeldMessageIds && deferredHeldMessageIds[String(message.id)] === true);
+  const useSprite = Boolean(usedAvatars);
+  const flagsKey = `${envExpanded ? 1 : 0}${bodyExpanded ? 1 : 0}${isCopied ? 1 : 0}${isDeferredHeld ? 1 : 0}${unassignedMode ? 1 : 0}${useSprite ? 1 : 0}`;
+
+  if (message && typeof message === 'object') {
+    const byIndex = bubbleRenderCache.get(message);
+    if (byIndex && byIndex.memberIndex === memberIndex && byIndex.flagsKey === flagsKey) {
+      if (usedAvatars && byIndex.avatarKey) usedAvatars.add(byIndex.avatarKey);
+      return byIndex.html;
+    }
+  }
+
   const senderView = resolveParticipantDisplay(message.sender, memberIndex);
   const recipientView = resolveParticipantDisplay(message.recipient, memberIndex);
   const deliveryState = resolveDeliveryState(message, deferredHeldMessageIds);
   const deliveryMeta = DELIVERY_META[deliveryState] || DELIVERY_META.queued;
   const timeText = formatMessageTime(message.createdAt);
-  const envExpanded = Boolean(expandedEnvelopes?.[message.id]);
-  const bodyExpanded = Boolean(expandedBodies?.[message.id]);
-  const isCopied = copiedMessageId === message.id;
   const deferredNoteHtml = deliveryState === 'deferred_held'
     ? '<div class="msg-deferred-note" role="status" data-region="deferred-delivery-note">宿主已收下，暂缓唤醒（如终端繁忙或有未发输入），不会自动重发。</div>'
     : '';
@@ -791,10 +836,14 @@ function renderMessageBubble(
       >引用</button>`
     : '';
 
-  return `
+  const avatarKey = !senderView.isUser
+    ? normalizeAvatarCacheKey(senderView.modelFamily, senderView.avatarState.state).cacheKey
+    : null;
+
+  const html = `
     <article class="msg-row" data-message-id="${escapeHtml(message.id || '')}">
       <div class="msg-avatar-col">
-        ${renderMessageSenderAvatar(senderView)}
+        ${renderMessageSenderAvatar(senderView, usedAvatars)}
       </div>
       <div class="msg-body">
         <div class="msg-head">
@@ -827,6 +876,11 @@ function renderMessageBubble(
       </div>
     </article>
   `;
+
+  if (message && typeof message === 'object') {
+    bubbleRenderCache.set(message, { memberIndex, flagsKey, avatarKey, html });
+  }
+  return html;
 }
 
 function renderHistoryBar(snapshot, busy) {
@@ -858,11 +912,28 @@ function renderHistoryBar(snapshot, busy) {
   return '';
 }
 
-export function renderChatTimeline(state, { activeChatroom, formatBranchName }) {
+export function renderSingleMessageHtml(state, messageId, { activeChatroom, usedAvatars = null } = {}) {
+  if (!messageId || !state?.snapshot) return null;
+  const messages = getRoomMessages(state.snapshot);
+  const target = messages.find((m) => m && String(m.id) === String(messageId));
+  if (!target) return null;
+  const memberIndex = getCachedMemberIndex(activeChatroom);
+  return renderMessageBubble(target, {
+    memberIndex,
+    expandedEnvelopes: state.expandedEnvelopes,
+    expandedBodies: state.expandedBodies,
+    copiedMessageId: state.copiedMessageId,
+    unassignedMode: isViewingUnassigned(state.snapshot),
+    deferredHeldMessageIds: state.deferredHeldMessageIds,
+    usedAvatars,
+  });
+}
+
+export function renderChatTimeline(state, { activeChatroom, formatBranchName, filteredResult = null, usedAvatars = null }) {
   const { snapshot, busy, expandedEnvelopes, expandedBodies, copiedMessageId, filters } = state;
   const unassignedMode = isViewingUnassigned(snapshot);
-  const filteredResult = filterTimelineMessages(snapshot, { activeChatroom, filters });
-  const { messages, hasActiveFilters } = filteredResult;
+  const resolvedFilter = filteredResult ?? filterTimelineMessages(snapshot, { activeChatroom, filters });
+  const { messages, hasActiveFilters } = resolvedFilter;
   const historyBarHtml = renderHistoryBar(snapshot, busy);
 
   const unassignedIntroHtml = unassignedMode
@@ -934,7 +1005,7 @@ export function renderChatTimeline(state, { activeChatroom, formatBranchName }) 
     `;
   }
 
-  const memberIndex = buildMemberIndex(activeChatroom);
+  const memberIndex = getCachedMemberIndex(activeChatroom);
   const listHtml = messages
     .map((msg) => renderMessageBubble(msg, {
       memberIndex,
@@ -943,6 +1014,7 @@ export function renderChatTimeline(state, { activeChatroom, formatBranchName }) 
       copiedMessageId,
       unassignedMode,
       deferredHeldMessageIds: state.deferredHeldMessageIds,
+      usedAvatars,
     }))
     .join('');
 

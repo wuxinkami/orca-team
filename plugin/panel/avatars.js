@@ -586,18 +586,23 @@ function stamp(grid, x, y, pattern, palette, mirrorWidth = 0, opacity = 1) {
   }
 }
 
+const innerCache = new Map();
 const svgCache = new Map();
+const symbolCache = new Map();
+const useCache = new Map();
 
-export function renderPixelAvatarSvg(modelFamily, state = 'idle') {
+export function normalizeAvatarCacheKey(modelFamily, state = 'idle') {
   const key = typeof modelFamily === 'string' && Object.hasOwn(MODEL_PROFILES, modelFamily)
     ? modelFamily
     : 'default';
   const expr = typeof state === 'string' && Object.hasOwn(EXPRESSIONS, state)
     ? state
     : normalizeAvatarState(state).state;
+  return { key, expr, cacheKey: `${key}:${expr}`, symbolId: `tc-av-${key}-${expr}` };
+}
 
-  const cacheKey = `${key}:${expr}`;
-  const cached = svgCache.get(cacheKey);
+function buildAvatarInnerMarkup(key, expr, cacheKey) {
+  const cached = innerCache.get(cacheKey);
   if (cached) return cached;
 
   const { hair, iris, ribbon } = MODEL_PROFILES[key];
@@ -643,18 +648,97 @@ export function renderPixelAvatarSvg(modelFamily, state = 'idle') {
     stamp(grid, 28, 24, '.G.\nGYG\n.G.', palette);
   }
 
-  const runs = [];
+  // Paint full background once with a single <rect>, merge stacked identical horizontal runs into
+  // maximal vertical rectangles, then emit one <path> per fill color (100% pixel-identical).
+  const colorSegments = new Map();
+  let activeRuns = new Map();
+  const flushRun = (run) => {
+    let segs = colorSegments.get(run.color);
+    if (!segs) {
+      segs = [];
+      colorSegments.set(run.color, segs);
+    }
+    segs.push(`M${run.start} ${run.y}h${run.w}v${run.h}H${run.start}z`);
+  };
   for (let y = 0; y < GRID_SIZE; y++) {
     const row = grid[y];
+    const nextActive = new Map();
     for (let start = 0; start < GRID_SIZE;) {
       let end = start + 1;
       while (end < GRID_SIZE && row[end] === row[start]) end++;
-      runs.push(`<rect x="${start}" y="${y}" width="${end - start}" height="1" fill="${row[start]}"/>`);
+      const color = row[start];
+      if (color !== NIGHT_BG) {
+        const w = end - start;
+        const runKey = `${color}:${start}:${w}`;
+        const prev = activeRuns.get(runKey);
+        if (prev) {
+          prev.h++;
+          nextActive.set(runKey, prev);
+          activeRuns.delete(runKey);
+        } else {
+          nextActive.set(runKey, { start, y, w, h: 1, color });
+        }
+      }
       start = end;
     }
+    for (const finished of activeRuns.values()) flushRun(finished);
+    activeRuns = nextActive;
   }
+  for (const finished of activeRuns.values()) flushRun(finished);
 
-  const svg = `<svg viewBox="0 0 32 32" shape-rendering="crispEdges" aria-hidden="true">${runs.join('')}</svg>`;
+  const parts = [`<rect width="32" height="32" fill="${NIGHT_BG}"/>`];
+  for (const [color, segs] of colorSegments) {
+    parts.push(`<path fill="${color}" d="${segs.join('')}"/>`);
+  }
+  const inner = parts.join('');
+  innerCache.set(cacheKey, inner);
+  return inner;
+}
+
+export function renderPixelAvatarSvg(modelFamily, state = 'idle') {
+  const { key, expr, cacheKey } = normalizeAvatarCacheKey(modelFamily, state);
+  const cached = svgCache.get(cacheKey);
+  if (cached) return cached;
+  const inner = buildAvatarInnerMarkup(key, expr, cacheKey);
+  const svg = `<svg viewBox="0 0 32 32" shape-rendering="crispEdges" aria-hidden="true">${inner}</svg>`;
   svgCache.set(cacheKey, svg);
   return svg;
+}
+
+export function renderPixelAvatarSymbol(modelFamily, state = 'idle') {
+  const { key, expr, cacheKey, symbolId } = normalizeAvatarCacheKey(modelFamily, state);
+  const cached = symbolCache.get(cacheKey);
+  if (cached) return cached;
+  const inner = buildAvatarInnerMarkup(key, expr, cacheKey);
+  const symbol = `<symbol id="${symbolId}" viewBox="0 0 32 32" shape-rendering="crispEdges">${inner}</symbol>`;
+  symbolCache.set(cacheKey, symbol);
+  return symbol;
+}
+
+export function renderPixelAvatarUse(modelFamily, state = 'idle', usedAvatars = null) {
+  if (!usedAvatars) {
+    return renderPixelAvatarSvg(modelFamily, state);
+  }
+  const { key, expr, cacheKey, symbolId } = normalizeAvatarCacheKey(modelFamily, state);
+  usedAvatars.add(cacheKey);
+  let cached = useCache.get(cacheKey);
+  if (!cached) {
+    cached = `<svg viewBox="0 0 32 32" shape-rendering="crispEdges" aria-hidden="true"><use href="#${symbolId}"/></svg>`;
+    useCache.set(cacheKey, cached);
+  }
+  return cached;
+}
+
+export function renderAvatarSpriteDefs(usedAvatars) {
+  if (!usedAvatars || usedAvatars.size === 0) {
+    return '<svg class="tc-avatar-sprite" data-region="avatar-sprite" width="0" height="0" style="position:absolute;width:0;height:0;overflow:hidden;pointer-events:none" aria-hidden="true"><defs></defs></svg>';
+  }
+  const symbols = [];
+  for (const cacheKey of usedAvatars) {
+    const sep = cacheKey.indexOf(':');
+    const key = sep >= 0 ? cacheKey.slice(0, sep) : 'default';
+    const expr = sep >= 0 ? cacheKey.slice(sep + 1) : 'idle';
+    symbols.push(renderPixelAvatarSymbol(key, expr));
+  }
+  return `<svg class="tc-avatar-sprite" data-region="avatar-sprite" width="0" height="0" style="position:absolute;width:0;height:0;overflow:hidden;pointer-events:none" aria-hidden="true"><defs>${symbols.join('')}</defs></svg>`;
 }

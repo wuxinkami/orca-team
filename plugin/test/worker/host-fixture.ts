@@ -29,7 +29,7 @@ export function mockHost(options: { minor?: number; missing?: string[] } = {}) {
   const events = new Map<string, (payload: any) => unknown>();
   const settingListeners = new Set<(change: { key: string }) => void>();
   const storage = new Map<string, any>();
-  const settings: Record<string, any> = { orcaCliPath: '/custom/orca-ide', pollIntervalSec: 6 };
+  const settings: Record<string, any> = { orcaCliPath: '/custom/orca-ide', pollIntervalSec: 15 };
   const posts: { event: string; payload: any }[] = [];
   const calls: { method: string; params: unknown }[] = [];
   const logs: string[] = [];

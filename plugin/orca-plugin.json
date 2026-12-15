@@ -28,7 +28,7 @@
     ],
     "settings": [
       { "key": "orcaCliPath", "title": "Orca CLI 路径", "type": "string", "default": "", "description": "可选：Orca IDE CLI 的绝对路径。Linux 不使用系统裸 orca 命令。" },
-      { "key": "pollIntervalSec", "title": "刷新间隔（秒）", "type": "integer", "default": 6, "minimum": 3, "maximum": 30 }
+      { "key": "pollIntervalSec", "title": "刷新间隔（秒）", "type": "integer", "default": 15, "minimum": 3, "maximum": 60 }
     ]
   }
 }

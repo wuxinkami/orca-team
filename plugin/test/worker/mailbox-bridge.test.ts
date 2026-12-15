@@ -258,12 +258,12 @@ test('mailbox polling is single-flight, waits after completion, backs off when h
     release();
     const results = await Promise.all(requests);
     assert.deepEqual(results[0], results[11]);
-    await f.clock.advance(5999);
+    await f.clock.advance(14_999);
     assert.equal(calls, 1);
     await f.clock.advance(1);
     assert.equal(calls, 2);
     await f.host.request('chat.setPanelVisible', { visible: false });
-    await f.clock.advance(29_999);
+    await f.clock.advance(74_999);
     assert.equal(calls, 2);
     await f.clock.advance(1);
     assert.equal(calls, 3);
@@ -452,4 +452,61 @@ test('loadMore after the inbox phase of an in-flight refresh fetches the expande
     assert.equal(result.snapshot.messages.length, 200);
     assert.equal(limits.at(-1), 200);
   } finally { release?.(); await f.close(); }
+});
+
+test('reclaimed member previous_endpoints keep pre-reboot messages attributed to the same participant', async () => {
+  const f = await mailboxFixture();
+  const roster = {
+    ...basicRoster,
+    members: {
+      mem_pm: {
+        member_id: 'mem_pm',
+        seat_id: 'seat_pm',
+        role: 'pm',
+        gen: 1,
+        status: 'active',
+        worktree_id: 'legacy-home',
+        display_name: '项目经理',
+        terminal_handle: 'term_pm',
+        address: 'term_pm',
+        orca_session_id: 'pm-session',
+        previous_endpoints: [
+          {
+            address: 'term_pm_before_reboot',
+            terminal_handle: 'term_pm_before_reboot',
+            mail_sender_address: 'orca_session_id:pm-session-before-reboot',
+            orca_session_id: 'pm-session-before-reboot',
+          },
+        ],
+      },
+    },
+  };
+  try {
+    await f.write('ws_app/roster.json', roster);
+    f.cliData.orchestration = {
+      messages: [
+        message('before-reboot', {
+          from_handle: 'term_pm_before_reboot',
+          from_orca_session_id: 'pm-session-before-reboot',
+          to_handle: 'term_dev',
+        }),
+        message('after-reboot', {
+          from_handle: 'term_pm',
+          from_orca_session_id: 'pm-session',
+          to_handle: 'term_dev',
+          created_at: '2026-12-12T02:00:00Z',
+        }),
+      ],
+    };
+    const snapshot = await f.host.request('chat.snapshot');
+    assert.equal(snapshot.unassignedCount, 0);
+    assert.equal(snapshot.messages.length, 2);
+    const before = snapshot.messages.find((m: any) => m.id === 'before-reboot');
+    const after = snapshot.messages.find((m: any) => m.id === 'after-reboot');
+    assert.equal(before.sender.memberId, 'mem_pm');
+    assert.equal(after.sender.memberId, 'mem_pm');
+    assert.equal(before.sender.mentionHandle, after.sender.mentionHandle);
+    assert.equal(before.chatroomId, homeWorkspace.id);
+    assert.equal(after.chatroomId, homeWorkspace.id);
+  } finally { await f.close(); }
 });

@@ -15,7 +15,25 @@ import {
   isViewingUnassigned,
   UNASSIGNED_CHATROOM_ID,
 } from './messages.js';
-import { findWorkspaceById, renderTeamChatView, resolveActiveChatroom } from './view.js';
+import {
+  renderPixelAvatarSymbol,
+} from './avatars.js';
+import {
+  findWorkspaceById,
+  renderAvatarSpriteDefs,
+  renderBanners,
+  renderComposerSlot,
+  renderHeader,
+  renderHoverIdentityCard,
+  renderMainBody,
+  renderMemberStripSlot,
+  renderMessageFilterBar,
+  renderSingleMessage,
+  renderTeamChatView,
+  renderWorktreeFilterBar,
+  resolveActiveChatroom,
+} from './view.js';
+import { filterTimelineMessages } from './messages.js';
 
 function parseTimestampMs(value) {
   if (typeof value === 'number' && Number.isFinite(value)) return value;
@@ -284,10 +302,66 @@ export function createTeamChatPanel({
     },
   };
 
-  function emit() {
+  const regionCache = {
+    header: null,
+    worktreeFilters: null,
+    banners: null,
+    memberStrip: null,
+    memberStripAvatars: null,
+    messageFilters: null,
+    mainBody: null,
+    mainBodyAvatars: null,
+    composer: null,
+    composerAvatars: null,
+  };
+
+  function invalidateRegions(change = 'full') {
+    if (change === 'composer') {
+      regionCache.composer = null;
+      regionCache.composerAvatars = null;
+      return;
+    }
+    if (change === 'hover-card') {
+      regionCache.memberStrip = null;
+      regionCache.memberStripAvatars = null;
+      return;
+    }
+    if (change === 'header') {
+      regionCache.header = null;
+      return;
+    }
+    if (change === 'banners') {
+      regionCache.banners = null;
+      return;
+    }
+    if (change === 'filters') {
+      regionCache.messageFilters = null;
+      regionCache.mainBody = null;
+      regionCache.mainBodyAvatars = null;
+      return;
+    }
+    if (change && typeof change === 'object' && (change.type === 'message' || change.type === 'messages')) {
+      regionCache.mainBody = null;
+      regionCache.mainBodyAvatars = null;
+      return;
+    }
+    regionCache.header = null;
+    regionCache.worktreeFilters = null;
+    regionCache.banners = null;
+    regionCache.memberStrip = null;
+    regionCache.memberStripAvatars = null;
+    regionCache.messageFilters = null;
+    regionCache.mainBody = null;
+    regionCache.mainBodyAvatars = null;
+    regionCache.composer = null;
+    regionCache.composerAvatars = null;
+  }
+
+  function emit(change = 'full') {
     if (destroyed) return;
+    invalidateRegions(change);
     for (const listener of [...listeners]) {
-      listener();
+      listener(change);
     }
   }
 
@@ -296,8 +370,8 @@ export function createTeamChatPanel({
       return reconcileIntervalMs;
     }
     const pollSec = typeof state.snapshot?.pollIntervalSec === 'number' && Number.isFinite(state.snapshot.pollIntervalSec)
-      ? Math.max(3, Math.min(30, state.snapshot.pollIntervalSec))
-      : 6;
+      ? Math.max(3, Math.min(60, state.snapshot.pollIntervalSec))
+      : 15;
     return Math.max(15_000, pollSec * 3000);
   }
 
@@ -1040,7 +1114,7 @@ export function createTeamChatPanel({
       mentionTrigger: null,
       sendError: null,
     };
-    emit();
+    emit('composer');
   }
 
   async function handleSendMention() {
@@ -1054,7 +1128,7 @@ export function createTeamChatPanel({
         ...state.composer,
         safetyError: BROADCAST_BLOCK_MESSAGE,
       };
-      emit();
+      emit('composer');
       return;
     }
 
@@ -1068,7 +1142,7 @@ export function createTeamChatPanel({
         mentionTrigger: null,
         safetyError: '请先选择单个活跃成员（输入 @ 或点击 @ 成员）',
       };
-      emit();
+      emit('composer');
       return;
     }
 
@@ -1078,7 +1152,7 @@ export function createTeamChatPanel({
         ...state.composer,
         safetyError: '请输入要发送的消息内容',
       };
-      emit();
+      emit('composer');
       return;
     }
 
@@ -1301,13 +1375,16 @@ export function createTeamChatPanel({
       await clipboard.writeText(text);
       if (destroyed) return;
       clearCopyFeedbackTimer();
+      const prevCopiedId = state.copiedMessageId;
       state.copiedMessageId = msgId;
-      emit();
+      emit(prevCopiedId && prevCopiedId !== msgId
+        ? { type: 'messages', ids: [prevCopiedId, msgId] }
+        : { type: 'message', id: msgId });
       copyFeedbackTimer = clock.setTimeout(() => {
         copyFeedbackTimer = null;
         if (!destroyed && state.copiedMessageId === msgId) {
           state.copiedMessageId = null;
-          emit();
+          emit({ type: 'message', id: msgId });
         }
       }, 1800);
     } catch (error) {
@@ -1317,25 +1394,27 @@ export function createTeamChatPanel({
         kind: 'copy-error',
         text: `复制失败：${error instanceof Error ? error.message : String(error || '无法写入剪贴板')}`,
       };
-      emit();
+      emit('banners');
     }
   }
 
   async function dispatch(action) {
     if (destroyed || !action || typeof action.type !== 'string') return;
     switch (action.type) {
-      case 'toggle-dropdown':
+      case 'toggle-dropdown': {
+        const hadOtherOverlay = state.orgTreeOpen || Boolean(state.hoveredMemberEndpointId);
         state.dropdownOpen = !state.dropdownOpen;
         if (state.dropdownOpen) {
           state.orgTreeOpen = false;
           state.hoveredMemberEndpointId = null;
         }
-        emit();
+        emit(hadOtherOverlay ? 'full' : 'header');
         return;
+      }
       case 'close-dropdown':
         if (state.dropdownOpen) {
           state.dropdownOpen = false;
-          emit();
+          emit('header');
         }
         return;
       case 'toggle-org-tree':
@@ -1344,12 +1423,12 @@ export function createTeamChatPanel({
           state.dropdownOpen = false;
           state.hoveredMemberEndpointId = null;
         }
-        emit();
+        emit('full');
         return;
       case 'close-org-tree':
         if (state.orgTreeOpen) {
           state.orgTreeOpen = false;
-          emit();
+          emit('full');
         }
         return;
       case 'show-hover-card': {
@@ -1357,7 +1436,7 @@ export function createTeamChatPanel({
         if (!endpointId || state.orgTreeOpen || state.dropdownOpen) return;
         if (state.hoveredMemberEndpointId !== endpointId) {
           state.hoveredMemberEndpointId = endpointId;
-          emit();
+          emit('hover-card');
         }
         return;
       }
@@ -1366,13 +1445,14 @@ export function createTeamChatPanel({
         const targetId = typeof action.endpointId === 'string' ? action.endpointId.trim() : '';
         if (state.hoveredMemberEndpointId && (!targetId || state.hoveredMemberEndpointId === targetId)) {
           state.hoveredMemberEndpointId = null;
-          emit();
+          emit('hover-card');
         }
         return;
       }
       case 'mention-member': {
         const endpointId = typeof action.endpointId === 'string' ? action.endpointId.trim() : '';
         const handle = typeof action.mentionHandle === 'string' ? action.mentionHandle.trim() : '';
+        const hadOverlay = Boolean(state.hoveredMemberEndpointId || state.orgTreeOpen);
         state.hoveredMemberEndpointId = null;
         state.orgTreeOpen = false;
         const chatroom = resolveActiveChatroom(state.snapshot);
@@ -1401,7 +1481,7 @@ export function createTeamChatPanel({
             safetyError: endpointId ? '该成员已退场或暂不可用，请从下方选择活跃成员' : state.composer.safetyError,
           };
         }
-        emit();
+        emit(hadOverlay ? 'full' : 'composer');
         return;
       }
       case 'composer-input': {
@@ -1419,7 +1499,7 @@ export function createTeamChatPanel({
           safetyError: broadcastBlocked ? BROADCAST_BLOCK_MESSAGE : null,
           sendError: null,
         };
-        emit();
+        emit('composer');
         return;
       }
       case 'toggle-mention-popover': {
@@ -1431,7 +1511,7 @@ export function createTeamChatPanel({
           mentionActiveIndex: 0,
           mentionTrigger: null,
         };
-        emit();
+        emit('composer');
         return;
       }
       case 'close-mention-popover': {
@@ -1443,7 +1523,7 @@ export function createTeamChatPanel({
             mentionActiveIndex: 0,
             mentionTrigger: null,
           };
-          emit();
+          emit('composer');
         }
         return;
       }
@@ -1458,7 +1538,7 @@ export function createTeamChatPanel({
           ...state.composer,
           mentionActiveIndex: nextIdx,
         };
-        emit();
+        emit('composer');
         return;
       }
       case 'mention-confirm-active': {
@@ -1484,7 +1564,7 @@ export function createTeamChatPanel({
           safetyError: detectBroadcastMention(nextDraft) ? BROADCAST_BLOCK_MESSAGE : null,
           sendError: null,
         };
-        emit();
+        emit('composer');
         return;
       }
       case 'pick-mention': {
@@ -1508,7 +1588,7 @@ export function createTeamChatPanel({
           safetyError: detectBroadcastMention(nextDraft) ? BROADCAST_BLOCK_MESSAGE : null,
           sendError: null,
         };
-        emit();
+        emit('composer');
         return;
       }
       case 'clear-mention-target': {
@@ -1518,7 +1598,7 @@ export function createTeamChatPanel({
             target: null,
             sendError: null,
           };
-          emit();
+          emit('composer');
         }
         return;
       }
@@ -1531,7 +1611,7 @@ export function createTeamChatPanel({
             ...state.composer,
             quote: null,
           };
-          emit();
+          emit('composer');
         }
         return;
       }
@@ -1543,7 +1623,7 @@ export function createTeamChatPanel({
         return;
       case 'toggle-retired-section':
         state.retiredSectionOpen = !state.retiredSectionOpen;
-        emit();
+        emit('full');
         return;
       case 'toggle-envelope': {
         const msgId = typeof action.messageId === 'string' ? action.messageId.trim() : '';
@@ -1552,7 +1632,7 @@ export function createTeamChatPanel({
           ...state.expandedEnvelopes,
           [msgId]: !state.expandedEnvelopes[msgId],
         };
-        emit();
+        emit({ type: 'message', id: msgId });
         return;
       }
       case 'toggle-body': {
@@ -1562,7 +1642,7 @@ export function createTeamChatPanel({
           ...state.expandedBodies,
           [msgId]: !state.expandedBodies[msgId],
         };
-        emit();
+        emit({ type: 'message', id: msgId });
         return;
       }
       case 'load-more':
@@ -1589,7 +1669,7 @@ export function createTeamChatPanel({
           : null;
         if (state.filters.memberEndpointId !== nextMember) {
           state.filters = { ...state.filters, memberEndpointId: nextMember };
-          emit();
+          emit('filters');
         }
         return;
       }
@@ -1597,7 +1677,7 @@ export function createTeamChatPanel({
         const nextKeyword = typeof action.keyword === 'string' ? action.keyword : '';
         if (state.filters.keyword !== nextKeyword) {
           state.filters = { ...state.filters, keyword: nextKeyword };
-          emit();
+          emit('filters');
         }
         return;
       }
@@ -1606,7 +1686,7 @@ export function createTeamChatPanel({
           ? action.enabled
           : !state.filters.importantOnly;
         state.filters = { ...state.filters, importantOnly: nextImportant };
-        emit();
+        emit('filters');
         return;
       }
       case 'mark-read': {
@@ -1633,7 +1713,7 @@ export function createTeamChatPanel({
         if (hadWorktreeFilter) {
           await handleSetWorktreeFilter(null);
         } else {
-          emit();
+          emit('filters');
         }
         return;
       }
@@ -1652,7 +1732,7 @@ export function createTeamChatPanel({
       case 'dismiss-notice':
         if (state.notice) {
           state.notice = null;
-          emit();
+          emit('banners');
         }
         return;
       case 'refresh-snapshot':
@@ -1664,8 +1744,100 @@ export function createTeamChatPanel({
     }
   }
 
+  function ensureFilterAndMainRegions() {
+    if (regionCache.messageFilters !== null && regionCache.mainBody !== null) return;
+    const snapshot = state.snapshot;
+    const unassignedMode = isViewingUnassigned(snapshot);
+    const activeChatroom = resolveActiveChatroom(snapshot);
+    const filteredResult = snapshot && snapshot.cli?.status === 'ready' && (unassignedMode || activeChatroom)
+      ? filterTimelineMessages(snapshot, { activeChatroom, filters: state.filters })
+      : null;
+    if (regionCache.messageFilters === null) {
+      regionCache.messageFilters = renderMessageFilterBar(state, filteredResult);
+    }
+    if (regionCache.mainBody === null) {
+      const avatars = new Set();
+      regionCache.mainBody = renderMainBody(state, { filteredResult, usedAvatars: avatars });
+      regionCache.mainBodyAvatars = avatars;
+    }
+  }
+
+  function getRegionRender(region, id = null) {
+    if (region === 'composer') {
+      if (regionCache.composer === null) {
+        const avatars = new Set();
+        regionCache.composer = renderComposerSlot(state, avatars);
+        regionCache.composerAvatars = avatars;
+      }
+      return { html: regionCache.composer, usedAvatars: regionCache.composerAvatars };
+    }
+    if (region === 'hover-card') {
+      const avatars = new Set();
+      const html = renderHoverIdentityCard(state, avatars);
+      return { html, usedAvatars: avatars };
+    }
+    if (region === 'header') {
+      if (regionCache.header === null) regionCache.header = renderHeader(state);
+      return { html: regionCache.header, usedAvatars: null };
+    }
+    if (region === 'worktree-filters') {
+      if (regionCache.worktreeFilters === null) regionCache.worktreeFilters = renderWorktreeFilterBar(state);
+      return { html: regionCache.worktreeFilters, usedAvatars: null };
+    }
+    if (region === 'banners') {
+      if (regionCache.banners === null) regionCache.banners = renderBanners(state);
+      return { html: regionCache.banners, usedAvatars: null };
+    }
+    if (region === 'member-strip') {
+      if (regionCache.memberStrip === null) {
+        const avatars = new Set();
+        regionCache.memberStrip = renderMemberStripSlot(state, avatars);
+        regionCache.memberStripAvatars = avatars;
+      }
+      return { html: regionCache.memberStrip, usedAvatars: regionCache.memberStripAvatars };
+    }
+    if (region === 'message-filters') {
+      ensureFilterAndMainRegions();
+      return { html: regionCache.messageFilters, usedAvatars: null };
+    }
+    if (region === 'chat-feed') {
+      ensureFilterAndMainRegions();
+      return { html: regionCache.mainBody, usedAvatars: regionCache.mainBodyAvatars };
+    }
+    if (region === 'message') {
+      const avatars = new Set();
+      const html = renderSingleMessage(state, id, avatars);
+      return { html, usedAvatars: avatars };
+    }
+    return { html: getHtml(), usedAvatars: null };
+  }
+
   function getHtml() {
-    return renderTeamChatView(state);
+    const header = getRegionRender('header').html;
+    const worktreeFilters = getRegionRender('worktree-filters').html;
+    const banners = getRegionRender('banners').html;
+    const strip = getRegionRender('member-strip');
+    const messageFilters = getRegionRender('message-filters').html;
+    const mainBody = getRegionRender('chat-feed');
+    const composer = getRegionRender('composer');
+    const allAvatars = new Set();
+    for (const set of [strip.usedAvatars, mainBody.usedAvatars, composer.usedAvatars]) {
+      if (!set) continue;
+      for (const key of set) allAvatars.add(key);
+    }
+    const spriteHtml = renderAvatarSpriteDefs(allAvatars);
+    return `
+    <section class="tc-pane" data-variant="B" data-panel="team-chat">
+      ${spriteHtml}
+      ${header}
+      ${worktreeFilters}
+      ${banners}
+      ${strip.html}
+      ${messageFilters}
+      ${mainBody.html}
+      ${composer.html}
+    </section>
+  `;
   }
 
   function getState() {
@@ -1712,6 +1884,7 @@ export function createTeamChatPanel({
     dispatch,
     setVisible,
     getHtml,
+    getRegionRender,
     getState,
     subscribe,
   };
@@ -1855,15 +2028,411 @@ export function mountPanelToDom({
     }
   }
 
-  function render() {
+  let lastChangeHint = 'full';
+  const renderedRegionHtml = new Map();
+  const renderedMessageHtml = new Map();
+  const installedSpriteKeys = new Set();
+
+  function canPatchDom() {
+    return Boolean(
+      typeof root.querySelector === 'function'
+      && typeof doc?.createElement === 'function'
+      && root.querySelector('[data-panel="team-chat"]'),
+    );
+  }
+
+  function parseSingleElement(html) {
+    const trimmed = typeof html === 'string' ? html.trim() : '';
+    if (!trimmed) return null;
+    const container = doc.createElement('div');
+    container.innerHTML = trimmed;
+    return container.firstElementChild || null;
+  }
+
+  function syncSpriteSymbols(usedAvatars) {
+    if (!usedAvatars || usedAvatars.size === 0) return;
+    const spriteDefs = root.querySelector('[data-region="avatar-sprite"] defs');
+    if (!spriteDefs || typeof spriteDefs.insertAdjacentHTML !== 'function') return;
+    const missing = [];
+    for (const cacheKey of usedAvatars) {
+      if (installedSpriteKeys.has(cacheKey)) continue;
+      installedSpriteKeys.add(cacheKey);
+      const sep = cacheKey.indexOf(':');
+      const key = sep >= 0 ? cacheKey.slice(0, sep) : 'default';
+      const expr = sep >= 0 ? cacheKey.slice(sep + 1) : 'idle';
+      missing.push(renderPixelAvatarSymbol(key, expr));
+    }
+    if (missing.length > 0) {
+      spriteDefs.insertAdjacentHTML('beforeend', missing.join(''));
+    }
+  }
+
+  function patchComposerInPlace(composerHtml, usedAvatars) {
+    syncSpriteSymbols(usedAvatars);
+    if (renderedRegionHtml.get('composer') === composerHtml) return true;
+    const current = root.querySelector('[data-region="composer"]');
+    const nextEl = parseSingleElement(composerHtml);
+    if (!current || !nextEl) return false;
+
+    const currentMode = current.getAttribute?.('data-composer-mode');
+    const nextMode = nextEl.getAttribute?.('data-composer-mode');
+    if (currentMode === 'active' && nextMode === 'active') {
+      const currentInput = current.querySelector?.('[data-composer-input="body"]');
+      const nextInput = nextEl.querySelector?.('[data-composer-input="body"]');
+      if (currentInput && nextInput && typeof current.insertBefore === 'function') {
+        // Patch optional regions BEFORE the textarea without ever detaching or blurring the focused textarea!
+        const syncSlot = (selector) => {
+          const oldNode = current.querySelector?.(selector) ?? null;
+          const newNode = nextEl.querySelector?.(selector) ?? null;
+          if (!oldNode && !newNode) return;
+          if (oldNode && !newNode) {
+            oldNode.remove?.();
+          } else if (!oldNode && newNode) {
+            current.insertBefore(newNode, currentInput);
+          } else if (oldNode.outerHTML !== newNode.outerHTML) {
+            oldNode.replaceWith?.(newNode);
+          }
+        };
+        syncSlot('[data-region="mention-popover"]');
+        syncSlot('[data-region="composer-quote"]');
+        syncSlot('[data-region="selected-target"]');
+        syncSlot('[data-region="composer-safety-alert"]');
+        syncSlot('[data-region="composer-send-error"]');
+
+        const nextDraft = nextInput.value ?? nextInput.textContent ?? '';
+        if (currentInput.value !== nextDraft) {
+          currentInput.value = nextDraft;
+        }
+        const nextPlaceholder = nextInput.getAttribute?.('placeholder') ?? '';
+        if (currentInput.getAttribute?.('placeholder') !== nextPlaceholder) {
+          currentInput.setAttribute?.('placeholder', nextPlaceholder);
+        }
+        const nextDisabled = nextInput.hasAttribute?.('disabled') ?? false;
+        if (Boolean(currentInput.disabled) !== nextDisabled) {
+          currentInput.disabled = nextDisabled;
+        }
+
+        const currentFooter = current.querySelector?.('.composer-footer');
+        const nextFooter = nextEl.querySelector?.('.composer-footer');
+        if (currentFooter && nextFooter && currentFooter.outerHTML !== nextFooter.outerHTML) {
+          currentFooter.replaceWith?.(nextFooter);
+        }
+        renderedRegionHtml.set('composer', composerHtml);
+        return true;
+      }
+    }
+
+    if (typeof current.replaceWith === 'function') {
+      current.replaceWith(nextEl);
+      renderedRegionHtml.set('composer', composerHtml);
+      return true;
+    }
+    return false;
+  }
+
+  function patchHoverCardInPlace(hoverHtml, usedAvatars) {
+    syncSpriteSymbols(usedAvatars);
+    const strip = root.querySelector('[data-region="member-strip"]');
+    if (!strip) return false;
+    const existing = strip.querySelector?.('[data-region="member-hover-card"]') ?? null;
+    const nextEl = parseSingleElement(hoverHtml);
+    if (!existing && !nextEl) return true;
+    if (existing && !nextEl) {
+      existing.remove?.();
+      return true;
+    }
+    if (!existing && nextEl) {
+      if (typeof strip.appendChild !== 'function') return false;
+      strip.appendChild(nextEl);
+      return true;
+    }
+    if (existing.outerHTML !== nextEl.outerHTML && typeof existing.replaceWith === 'function') {
+      existing.replaceWith(nextEl);
+    }
+    return true;
+  }
+
+  function patchSingleMessageInPlace(messageId) {
+    const { html, usedAvatars } = panel.getRegionRender('message', messageId);
+    if (!html) return false;
+    syncSpriteSymbols(usedAvatars);
+    const list = root.querySelector('[data-region="message-timeline"] .msg-list');
+    if (!list || typeof list.querySelectorAll !== 'function') return false;
+    let existing = null;
+    for (const child of list.querySelectorAll('article[data-message-id]')) {
+      if (child.getAttribute?.('data-message-id') === String(messageId)) {
+        existing = child;
+        break;
+      }
+    }
+    if (!existing || typeof existing.replaceWith !== 'function') return false;
+    const nextEl = parseSingleElement(html);
+    if (!nextEl) return false;
+    existing.replaceWith(nextEl);
+    renderedMessageHtml.set(String(messageId), html);
+    return true;
+  }
+
+  function reconcileMsgList(existingFeed, nextFeed) {
+    const oldList = existingFeed.querySelector?.('.msg-list');
+    const newList = nextFeed.querySelector?.('.msg-list');
+    if (!oldList || !newList || typeof oldList.insertBefore !== 'function') return false;
+
+    const oldOverlay = existingFeed.querySelector?.('[data-region="org-overlay"]');
+    const newOverlay = nextFeed.querySelector?.('[data-region="org-overlay"]');
+    if (oldOverlay && !newOverlay) oldOverlay.remove?.();
+    else if (!oldOverlay && newOverlay) existingFeed.insertBefore(newOverlay, existingFeed.firstChild);
+    else if (oldOverlay && newOverlay && oldOverlay.outerHTML !== newOverlay.outerHTML) oldOverlay.replaceWith?.(newOverlay);
+
+    const oldTimeline = existingFeed.querySelector?.('[data-region="message-timeline"]');
+    const newTimeline = nextFeed.querySelector?.('[data-region="message-timeline"]');
+    if (!oldTimeline || !newTimeline) return false;
+    const oldMode = oldTimeline.getAttribute?.('data-view-mode');
+    const newMode = newTimeline.getAttribute?.('data-view-mode');
+    if (oldMode !== newMode) return false;
+
+    const syncTimelineHeader = (selector) => {
+      const o = oldTimeline.querySelector?.(selector);
+      const n = newTimeline.querySelector?.(selector);
+      if (o && !n) o.remove?.();
+      else if (!o && n) oldTimeline.insertBefore(n, oldList);
+      else if (o && n && o.outerHTML !== n.outerHTML) o.replaceWith?.(n);
+    };
+    syncTimelineHeader('[data-region="unassigned-banner"]');
+    syncTimelineHeader('.timeline-history-bar');
+
+    const existingById = new Map();
+    for (const el of [...(oldList.children || [])]) {
+      const id = el.getAttribute?.('data-message-id');
+      if (id) existingById.set(id, el);
+    }
+
+    const nextIds = new Set();
+    const nextChildren = [...(newList.children || [])];
+    let cursor = oldList.firstElementChild;
+    for (const nextChild of nextChildren) {
+      const id = nextChild.getAttribute?.('data-message-id');
+      if (!id) return false;
+      nextIds.add(id);
+      const nextHtml = nextChild.outerHTML;
+      const existing = existingById.get(id);
+      if (existing) {
+        if (renderedMessageHtml.get(id) !== nextHtml) {
+          existing.replaceWith?.(nextChild);
+          renderedMessageHtml.set(id, nextHtml);
+          cursor = nextChild.nextElementSibling;
+        } else {
+          if (existing !== cursor) {
+            oldList.insertBefore(existing, cursor);
+          } else {
+            cursor = existing.nextElementSibling;
+          }
+        }
+      } else {
+        oldList.insertBefore(nextChild, cursor);
+        renderedMessageHtml.set(id, nextHtml);
+      }
+    }
+    for (const [id, el] of existingById) {
+      if (!nextIds.has(id)) {
+        el.remove?.();
+        renderedMessageHtml.delete(id);
+      }
+    }
+    return true;
+  }
+
+  function patchFilterBarInPlace(filterHtml) {
+    if (renderedRegionHtml.get('message-filters') === filterHtml) return true;
+    const current = root.querySelector('[data-region="message-filters"]');
+    const nextEl = parseSingleElement(filterHtml);
+    if (!current || !nextEl) return false;
+
+    const currentInput = current.querySelector?.('[data-filter-input="keyword"]');
+    const nextInput = nextEl.querySelector?.('[data-filter-input="keyword"]');
+    if (currentInput && nextInput) {
+      const nextVal = nextInput.getAttribute?.('value') ?? '';
+      if (currentInput.value !== nextVal) currentInput.value = nextVal;
+      const oldBtn = current.querySelector?.('[data-action="toggle-important-filter"]');
+      const newBtn = nextEl.querySelector?.('[data-action="toggle-important-filter"]');
+      if (oldBtn && newBtn && oldBtn.outerHTML !== newBtn.outerHTML) oldBtn.replaceWith?.(newBtn);
+      const oldSub = current.querySelector?.('.filter-row-sub');
+      const newSub = nextEl.querySelector?.('.filter-row-sub');
+      if (oldSub && newSub && oldSub.outerHTML !== newSub.outerHTML) oldSub.replaceWith?.(newSub);
+      renderedRegionHtml.set('message-filters', filterHtml);
+      return true;
+    }
+    if (typeof current.replaceWith === 'function') {
+      current.replaceWith(nextEl);
+      renderedRegionHtml.set('message-filters', filterHtml);
+      return true;
+    }
+    return false;
+  }
+
+  function fullRender() {
+    const saved = captureDomPreservation();
+    const html = panel.getHtml();
+    root.innerHTML = html;
+    renderedRegionHtml.clear();
+    renderedMessageHtml.clear();
+    installedSpriteKeys.clear();
+    if (typeof root.querySelectorAll === 'function') {
+      for (const sym of root.querySelectorAll('[data-region="avatar-sprite"] symbol[id]')) {
+        const id = sym.getAttribute?.('id') || '';
+        const match = id.match(/^tc-av-([^-]+)-(.+)$/);
+        if (match) installedSpriteKeys.add(`${match[1]}:${match[2]}`);
+      }
+      for (const art of root.querySelectorAll('[data-region="message-timeline"] .msg-list article[data-message-id]')) {
+        const id = art.getAttribute?.('data-message-id');
+        if (id) renderedMessageHtml.set(id, art.outerHTML);
+      }
+    }
+    renderedRegionHtml.set('header', panel.getRegionRender('header').html);
+    renderedRegionHtml.set('worktree-filters', panel.getRegionRender('worktree-filters').html);
+    renderedRegionHtml.set('banners', panel.getRegionRender('banners').html);
+    renderedRegionHtml.set('member-strip', panel.getRegionRender('member-strip').html);
+    renderedRegionHtml.set('message-filters', panel.getRegionRender('message-filters').html);
+    renderedRegionHtml.set('chat-feed', panel.getRegionRender('chat-feed').html);
+    renderedRegionHtml.set('composer', panel.getRegionRender('composer').html);
+    restoreDomPreservation(saved);
+  }
+
+  function tryPatchFullInPlace() {
+    const headerR = panel.getRegionRender('header');
+    const wtR = panel.getRegionRender('worktree-filters');
+    const bannersR = panel.getRegionRender('banners');
+    const stripR = panel.getRegionRender('member-strip');
+    const filtersR = panel.getRegionRender('message-filters');
+    const feedR = panel.getRegionRender('chat-feed');
+    const composerR = panel.getRegionRender('composer');
+
+    // Require matching optional top-level region presence; structural mode changes do fullRender().
+    const hasWtDom = Boolean(root.querySelector('[data-region="worktree-filters"]'));
+    const hasWtNext = Boolean(wtR.html.trim());
+    const hasStripDom = Boolean(root.querySelector('[data-region="member-strip"]'));
+    const hasStripNext = Boolean(stripR.html.trim());
+    const hasFiltersDom = Boolean(root.querySelector('[data-region="message-filters"]'));
+    const hasFiltersNext = Boolean(filtersR.html.trim());
+    if (hasWtDom !== hasWtNext || hasStripDom !== hasStripNext || hasFiltersDom !== hasFiltersNext) {
+      return false;
+    }
+
+    syncSpriteSymbols(stripR.usedAvatars);
+    syncSpriteSymbols(feedR.usedAvatars);
+    syncSpriteSymbols(composerR.usedAvatars);
+
+    const replaceSimple = (key, selector, html) => {
+      if (renderedRegionHtml.get(key) === html) return true;
+      const el = root.querySelector(selector);
+      const next = parseSingleElement(html);
+      if (!el || !next || typeof el.replaceWith !== 'function') return false;
+      el.replaceWith(next);
+      renderedRegionHtml.set(key, html);
+      return true;
+    };
+
+    if (!replaceSimple('header', '[data-region="header"]', headerR.html)) return false;
+    if (hasWtNext && !replaceSimple('worktree-filters', '[data-region="worktree-filters"]', wtR.html)) return false;
+    if (!replaceSimple('banners', '[data-region="banners"]', bannersR.html)) return false;
+    if (hasStripNext && !replaceSimple('member-strip', '[data-region="member-strip"]', stripR.html)) return false;
+    if (hasFiltersNext && !patchFilterBarInPlace(filtersR.html)) return false;
+
+    if (renderedRegionHtml.get('chat-feed') !== feedR.html) {
+      const existingFeed = root.querySelector('[data-region="chat-feed"]');
+      const nextFeed = parseSingleElement(feedR.html);
+      if (!existingFeed || !nextFeed) return false;
+      if (!reconcileMsgList(existingFeed, nextFeed)) {
+        if (typeof existingFeed.replaceWith !== 'function') return false;
+        const saved = captureDomPreservation();
+        existingFeed.replaceWith(nextFeed);
+        renderedMessageHtml.clear();
+        if (typeof root.querySelectorAll === 'function') {
+          for (const art of root.querySelectorAll('[data-region="message-timeline"] .msg-list article[data-message-id]')) {
+            const id = art.getAttribute?.('data-message-id');
+            if (id) renderedMessageHtml.set(id, art.outerHTML);
+          }
+        }
+        restoreDomPreservation(saved);
+      }
+      renderedRegionHtml.set('chat-feed', feedR.html);
+    }
+
+    if (!patchComposerInPlace(composerR.html, composerR.usedAvatars)) return false;
+    return true;
+  }
+
+  function render(change = lastChangeHint) {
     if (composing) {
       pendingRenderAfterCompose = true;
+      lastChangeHint = 'full';
       return;
     }
     pendingRenderAfterCompose = false;
-    const saved = captureDomPreservation();
-    root.innerHTML = panel.getHtml();
-    restoreDomPreservation(saved);
+
+    if (!canPatchDom()) {
+      fullRender();
+      return;
+    }
+
+    if (change === 'composer') {
+      const { html, usedAvatars } = panel.getRegionRender('composer');
+      if (patchComposerInPlace(html, usedAvatars)) return;
+    } else if (change === 'hover-card') {
+      const { html, usedAvatars } = panel.getRegionRender('hover-card');
+      if (patchHoverCardInPlace(html, usedAvatars)) return;
+    } else if (change === 'banners') {
+      const { html } = panel.getRegionRender('banners');
+      const el = root.querySelector('[data-region="banners"]');
+      const next = parseSingleElement(html);
+      if (el && next && typeof el.replaceWith === 'function') {
+        if (renderedRegionHtml.get('banners') !== html) {
+          el.replaceWith(next);
+          renderedRegionHtml.set('banners', html);
+        }
+        return;
+      }
+    } else if (change === 'header') {
+      const { html } = panel.getRegionRender('header');
+      const el = root.querySelector('[data-region="header"]');
+      const next = parseSingleElement(html);
+      if (el && next && typeof el.replaceWith === 'function') {
+        if (renderedRegionHtml.get('header') !== html) {
+          el.replaceWith(next);
+          renderedRegionHtml.set('header', html);
+        }
+        return;
+      }
+    } else if (change && typeof change === 'object' && change.type === 'message') {
+      if (patchSingleMessageInPlace(change.id)) return;
+    } else if (change && typeof change === 'object' && change.type === 'messages') {
+      if (change.ids.every((id) => patchSingleMessageInPlace(id))) return;
+    } else if (change === 'filters') {
+      const filterRender = panel.getRegionRender('message-filters');
+      const feedRender = panel.getRegionRender('chat-feed');
+      syncSpriteSymbols(feedRender.usedAvatars);
+      if (patchFilterBarInPlace(filterRender.html)) {
+        const existingFeed = root.querySelector('[data-region="chat-feed"]');
+        const nextFeed = parseSingleElement(feedRender.html);
+        if (existingFeed && nextFeed) {
+          if (reconcileMsgList(existingFeed, nextFeed)) {
+            renderedRegionHtml.set('chat-feed', feedRender.html);
+            return;
+          }
+          if (typeof existingFeed.replaceWith === 'function') {
+            const saved = captureDomPreservation();
+            existingFeed.replaceWith(nextFeed);
+            renderedRegionHtml.set('chat-feed', feedRender.html);
+            restoreDomPreservation(saved);
+            return;
+          }
+        }
+      }
+    } else if (change === 'full') {
+      if (tryPatchFullInPlace()) return;
+    }
+
+    fullRender();
   }
 
   function applyTheme(colorScheme) {
@@ -1873,13 +2442,14 @@ export function mountPanelToDom({
   }
 
   let lastTheme = null;
-  const unsubRender = panel.subscribe(() => {
+  const unsubRender = panel.subscribe((change) => {
+    lastChangeHint = change ?? 'full';
     const nextTheme = panel.getState().theme;
     if (nextTheme && nextTheme !== lastTheme) {
       lastTheme = nextTheme;
       applyTheme(nextTheme);
     }
-    render();
+    render(lastChangeHint);
   });
 
   function handleRootClick(event) {

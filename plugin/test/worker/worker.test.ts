@@ -136,20 +136,20 @@ test('polling waits after completion, backs off while hidden, and stops on deact
   const refreshCount = () => host.calls.filter(call => call.method === 'workspace.list').length;
   try {
     await host.request('chat.snapshot');
-    await clock.advance(5999);
+    await clock.advance(14999);
     assert.equal(refreshCount(), 1);
     await clock.advance(1);
     assert.equal(refreshCount(), 2);
     assert.deepEqual(await host.request('chat.setPanelVisible', { visible: false }), { visible: false });
-    await clock.advance(6000);
+    await clock.advance(15000);
     assert.equal(refreshCount(), 2);
-    await clock.advance(24000);
+    await clock.advance(60000);
     assert.equal(refreshCount(), 3);
     await host.request('chat.setPanelVisible', { visible: true });
     await clock.advance(100);
     assert.equal(refreshCount(), 4);
     worker.dispose();
-    await clock.advance(60000);
+    await clock.advance(90000);
     assert.equal(refreshCount(), 4);
   } finally { worker.dispose(); }
 });

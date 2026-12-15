@@ -6,7 +6,7 @@
 
 import {
   normalizeAvatarState,
-  renderPixelAvatarSvg,
+  renderPixelAvatarUse,
   resolveMemberAvatarFamily,
 } from './avatars.js';
 import { isViewingUnassigned } from './messages.js';
@@ -234,7 +234,7 @@ export function buildQuoteRef(message, activeChatroom) {
   return { quote, defaultTarget };
 }
 
-function renderMentionPopover(composer, activeChatroom) {
+function renderMentionPopover(composer, activeChatroom, usedAvatars = null) {
   if (!composer.mentionOpen) return '';
   const options = getActiveMentionMembers(activeChatroom, composer.mentionQuery);
   const activeIdx = options.length > 0
@@ -254,7 +254,7 @@ function renderMentionPopover(composer, activeChatroom) {
     const handle = formatMemberMentionHandle(member);
     const familyInfo = resolveMemberAvatarFamily(member);
     const avatarState = normalizeAvatarState(member.state, false);
-    const svg = renderPixelAvatarSvg(familyInfo.family, avatarState.state);
+    const svg = renderPixelAvatarUse(familyInfo.family, avatarState.state, usedAvatars);
     const stateLabel = STATE_LABELS[avatarState.state] || STATE_LABELS.idle;
     const isActive = index === activeIdx;
     const subParts = [];
@@ -289,7 +289,7 @@ function renderMentionPopover(composer, activeChatroom) {
   `;
 }
 
-export function renderComposer(state, { activeChatroom }) {
+export function renderComposer(state, { activeChatroom, usedAvatars = null }) {
   const snapshot = state?.snapshot;
   const unassignedMode = isViewingUnassigned(snapshot);
 
@@ -399,7 +399,7 @@ export function renderComposer(state, { activeChatroom }) {
 
   return `
     <footer class="tc-composer-slot tc-composer" data-region="composer" data-composer-mode="active" aria-label="安全单成员直发输入区">
-      ${renderMentionPopover(composer, activeChatroom)}
+      ${renderMentionPopover(composer, activeChatroom, usedAvatars)}
       ${quoteHtml}
       ${targetHtml}
       ${safetyHtml}

@@ -5,7 +5,8 @@
 
 import {
   normalizeAvatarState,
-  renderPixelAvatarSvg,
+  renderAvatarSpriteDefs,
+  renderPixelAvatarUse,
   resolveMemberAvatarFamily,
 } from './avatars.js';
 import { renderComposer } from './composer.js';
@@ -14,6 +15,7 @@ import {
   getFilterableMembers,
   isViewingUnassigned,
   renderChatTimeline,
+  renderSingleMessageHtml,
   UNASSIGNED_CHATROOM_ID,
 } from './messages.js';
 
@@ -96,11 +98,11 @@ function buildMemberTooltip(member, familyInfo, avatarState, cliMeta) {
   return parts.join(' · ');
 }
 
-function renderMemberAvatarButton(member, { showCliBadge = false, surface = 'strip' } = {}) {
+function renderMemberAvatarButton(member, { showCliBadge = false, surface = 'strip', usedAvatars = null } = {}) {
   const familyInfo = resolveMemberAvatarFamily(member);
   const avatarState = normalizeAvatarState(member.state, isMemberRetired(member));
   const cliMeta = getCliMeta(member.agentCli);
-  const svg = renderPixelAvatarSvg(familyInfo.family, avatarState.state);
+  const svg = renderPixelAvatarUse(familyInfo.family, avatarState.state, usedAvatars);
   const tooltip = buildMemberTooltip(member, familyInfo, avatarState, cliMeta);
   const stateClass = avatarState.retired ? 'state-retired' : `state-${avatarState.state}`;
   const cliBadgeHtml = showCliBadge
@@ -422,7 +424,7 @@ function renderWorkspaceMenu(snapshot, selectedId) {
   `;
 }
 
-function renderHeader(state) {
+export function renderHeader(state) {
   const { snapshot, dropdownOpen, busy } = state;
   const workspaces = flattenWorkspaces(snapshot);
   const unassignedMode = isViewingUnassigned(snapshot);
@@ -515,7 +517,7 @@ function renderHeader(state) {
   `;
 }
 
-function renderWorktreeFilterBar(state) {
+export function renderWorktreeFilterBar(state) {
   const { snapshot } = state;
   const chatroom = resolveActiveChatroom(snapshot);
   const worktrees = getWorktreeFilterOptions(chatroom);
@@ -569,7 +571,7 @@ function renderWorktreeFilterBar(state) {
   return `<div class="wt-filter-row" role="tablist" aria-label="按工作树筛选" data-region="worktree-filters">${pills.join('')}</div>`;
 }
 
-function renderMemberStripSlot(state) {
+export function renderMemberStripSlot(state, usedAvatars = null) {
   const { snapshot, orgTreeOpen } = state;
   if (isViewingUnassigned(snapshot)) return '';
   const chatroom = resolveActiveChatroom(snapshot);
@@ -603,7 +605,7 @@ function renderMemberStripSlot(state) {
       const shortName = (member.displayName || member.endpointId || '').replace(/-0\d$/, '');
       items.push(`
         <div class="strip-item" data-strip-member="${escapeHtml(member.endpointId || '')}">
-          ${renderMemberAvatarButton(member, { showCliBadge: true, surface: 'strip' })}
+          ${renderMemberAvatarButton(member, { showCliBadge: true, surface: 'strip', usedAvatars })}
           <span class="strip-item-cap mono" title="${escapeHtml(formatMentionHandle(member))}">${escapeHtml(shortName)}</span>
         </div>
       `);
@@ -634,7 +636,7 @@ function renderMemberStripSlot(state) {
         </span>
         <span class="mono">${displayCount} ${orgTreeOpen ? '▴' : '▾'}</span>
       </button>
-      ${renderHoverIdentityCard(state)}
+      ${renderHoverIdentityCard(state, usedAvatars)}
     </section>
   `;
 }
@@ -758,7 +760,7 @@ function groupMembersByWorktree(chatroom, members) {
   });
 }
 
-function renderOrgMemberRow(member, { isOrcaTeam }) {
+function renderOrgMemberRow(member, { isOrcaTeam, usedAvatars = null }) {
   const familyInfo = resolveMemberAvatarFamily(member);
   const avatarState = normalizeAvatarState(member.state, isMemberRetired(member));
   const cliMeta = getCliMeta(member.agentCli);
@@ -784,7 +786,7 @@ function renderOrgMemberRow(member, { isOrcaTeam }) {
       data-workspace-id="${escapeHtml(member.workspaceId || '')}"
       data-org-member="${escapeHtml(member.endpointId || '')}"
     >
-      ${renderMemberAvatarButton(member, { showCliBadge: false, surface: 'org-tree' })}
+      ${renderMemberAvatarButton(member, { showCliBadge: false, surface: 'org-tree', usedAvatars })}
       <div class="org-node-body">
         <div class="org-node-top">
           <span class="org-node-handle mono" title="${escapeHtml(handle)}">${escapeHtml(handle)}</span>
@@ -805,7 +807,7 @@ function renderOrgMemberRow(member, { isOrcaTeam }) {
   `;
 }
 
-function renderOrgTreeContent(chatroom, selectedWorktreeId, retiredSectionOpen) {
+function renderOrgTreeContent(chatroom, selectedWorktreeId, retiredSectionOpen, usedAvatars = null) {
   const { active, retired } = getScopedMembers(chatroom, selectedWorktreeId);
 
   if (active.length === 0 && retired.length === 0) {
@@ -843,7 +845,7 @@ function renderOrgTreeContent(chatroom, selectedWorktreeId, retiredSectionOpen) 
             <span class="org-tier-count mono">${control.length}</span>
           </div>
           <div class="org-tier-list root-tier">
-            ${control.map((m) => renderOrgMemberRow(m, { isOrcaTeam: true })).join('')}
+            ${control.map((m) => renderOrgMemberRow(m, { isOrcaTeam: true, usedAvatars })).join('')}
           </div>
         </section>
       `);
@@ -857,7 +859,7 @@ function renderOrgTreeContent(chatroom, selectedWorktreeId, retiredSectionOpen) 
             <span class="org-tier-count mono">${management.length}</span>
           </div>
           <div class="org-tier-list root-tier">
-            ${management.map((m) => renderOrgMemberRow(m, { isOrcaTeam: true })).join('')}
+            ${management.map((m) => renderOrgMemberRow(m, { isOrcaTeam: true, usedAvatars })).join('')}
           </div>
         </section>
       `);
@@ -874,7 +876,7 @@ function renderOrgTreeContent(chatroom, selectedWorktreeId, retiredSectionOpen) 
               <span class="org-tier-count mono">${group.members.length}</span>
             </div>
             <div class="org-tier-list">
-              ${group.members.map((m) => renderOrgMemberRow(m, { isOrcaTeam: true })).join('')}
+              ${group.members.map((m) => renderOrgMemberRow(m, { isOrcaTeam: true, usedAvatars })).join('')}
             </div>
           </div>
         `;
@@ -899,7 +901,7 @@ function renderOrgTreeContent(chatroom, selectedWorktreeId, retiredSectionOpen) 
             <span class="org-tier-count mono">${unmanaged.length}</span>
           </div>
           <div class="org-tier-list">
-            ${unmanaged.map((m) => renderOrgMemberRow(m, { isOrcaTeam: true })).join('')}
+            ${unmanaged.map((m) => renderOrgMemberRow(m, { isOrcaTeam: true, usedAvatars })).join('')}
           </div>
         </section>
       `);
@@ -916,7 +918,7 @@ function renderOrgTreeContent(chatroom, selectedWorktreeId, retiredSectionOpen) 
             <span class="org-tier-count mono">${sorted.length}</span>
           </div>
           <div class="org-tier-list root-tier">
-            ${sorted.map((m) => renderOrgMemberRow(m, { isOrcaTeam: false })).join('')}
+            ${sorted.map((m) => renderOrgMemberRow(m, { isOrcaTeam: false, usedAvatars })).join('')}
           </div>
         </section>
       `);
@@ -936,7 +938,7 @@ function renderOrgTreeContent(chatroom, selectedWorktreeId, retiredSectionOpen) 
           <span class="mono">${retiredSectionOpen ? '▴' : '▾'}</span>
         </button>
         ${retiredSectionOpen
-          ? `<div class="org-tier-list org-retired-list">${retired.map((m) => renderOrgMemberRow(m, { isOrcaTeam: Boolean(chatroom.isOrcaTeam) })).join('')}</div>`
+          ? `<div class="org-tier-list org-retired-list">${retired.map((m) => renderOrgMemberRow(m, { isOrcaTeam: Boolean(chatroom.isOrcaTeam), usedAvatars })).join('')}</div>`
           : ''}
       </section>
     `);
@@ -945,7 +947,7 @@ function renderOrgTreeContent(chatroom, selectedWorktreeId, retiredSectionOpen) 
   return `<div class="org-tree">${sections.join('')}</div>`;
 }
 
-function renderOrgOverlay(state) {
+export function renderOrgOverlay(state, usedAvatars = null) {
   if (!state.orgTreeOpen) return '';
   const chatroom = resolveActiveChatroom(state.snapshot);
   if (!chatroom) return '';
@@ -969,7 +971,7 @@ function renderOrgOverlay(state) {
         <button type="button" class="overlay-org-close" data-action="close-org-tree" aria-label="收起组织架构树">收起 ▴</button>
       </div>
       <div class="overlay-org-scroll">
-        ${renderOrgTreeContent(chatroom, selectedWtId, Boolean(state.retiredSectionOpen))}
+        ${renderOrgTreeContent(chatroom, selectedWtId, Boolean(state.retiredSectionOpen), usedAvatars)}
       </div>
     </div>
   `;
@@ -987,7 +989,7 @@ function resolveMemberWorktreePath(chatroom, member) {
   return null;
 }
 
-function renderHoverIdentityCard(state) {
+export function renderHoverIdentityCard(state, usedAvatars = null) {
   if (state.orgTreeOpen || state.dropdownOpen || !state.hoveredMemberEndpointId) return '';
   const chatroom = resolveActiveChatroom(state.snapshot);
   if (!chatroom || !Array.isArray(chatroom.members)) return '';
@@ -1022,7 +1024,7 @@ function renderHoverIdentityCard(state) {
     >
       <div class="hover-card-head">
         <div class="hover-card-identity">
-          ${renderMemberAvatarButton(member, { showCliBadge: false, surface: 'hover-card' })}
+          ${renderMemberAvatarButton(member, { showCliBadge: false, surface: 'hover-card', usedAvatars })}
           <div class="hover-card-titles">
             <div class="hover-card-handle mono" title="${escapeHtml(handle)}">${escapeHtml(handle)}</div>
             <div class="hover-card-sub">
@@ -1067,9 +1069,9 @@ function renderHoverIdentityCard(state) {
   `;
 }
 
-function renderMainBody(state) {
+export function renderMainBody(state, { filteredResult = null, usedAvatars = null } = {}) {
   const { snapshot, loading, loadError, busy } = state;
-  const orgOverlayHtml = renderOrgOverlay(state);
+  const orgOverlayHtml = renderOrgOverlay(state, usedAvatars);
 
   if (loading && !snapshot) {
     return `
@@ -1142,14 +1144,14 @@ function renderMainBody(state) {
   return `
     <main class="tc-body-anchor" data-region="chat-feed">
       ${orgOverlayHtml}
-      ${renderChatTimeline(state, { activeChatroom: selected, formatBranchName })}
+      ${renderChatTimeline(state, { activeChatroom: selected, formatBranchName, filteredResult, usedAvatars })}
     </main>
   `;
 }
 
-function renderComposerSlot(state) {
+export function renderComposerSlot(state, usedAvatars = null) {
   const activeChatroom = resolveActiveChatroom(state?.snapshot);
-  return renderComposer(state, { activeChatroom });
+  return renderComposer(state, { activeChatroom, usedAvatars });
 }
 
 function collectDataWarnings(snapshot) {
@@ -1173,7 +1175,7 @@ function collectDataWarnings(snapshot) {
   return warnings;
 }
 
-function renderBanners(state) {
+export function renderBanners(state) {
   const { snapshot, notice, busy } = state;
   const parts = [];
   const activeChatroom = resolveActiveChatroom(snapshot);
@@ -1224,14 +1226,14 @@ function renderBanners(state) {
   return `<div class="tc-banners" data-region="banners">${parts.join('')}</div>`;
 }
 
-function renderMessageFilterBar(state) {
+export function renderMessageFilterBar(state, filteredResult = null) {
   const { snapshot, filters } = state;
   if (!snapshot || snapshot.cli?.status !== 'ready') return '';
   const unassignedMode = isViewingUnassigned(snapshot);
   const chatroom = resolveActiveChatroom(snapshot);
   if (!unassignedMode && !chatroom) return '';
 
-  const filtered = filterTimelineMessages(snapshot, { activeChatroom: chatroom, filters });
+  const filtered = filteredResult ?? filterTimelineMessages(snapshot, { activeChatroom: chatroom, filters });
   const keyword = typeof filters?.keyword === 'string' ? filters.keyword : '';
   const memberEndpointId = typeof filters?.memberEndpointId === 'string' && filters.memberEndpointId ? filters.memberEndpointId : '';
   const importantOnly = Boolean(filters?.importantOnly);
@@ -1300,16 +1302,41 @@ function renderMessageFilterBar(state) {
   `;
 }
 
+export function renderSingleMessage(state, messageId, usedAvatars = null) {
+  const activeChatroom = resolveActiveChatroom(state?.snapshot);
+  return renderSingleMessageHtml(state, messageId, { activeChatroom, usedAvatars });
+}
+
+export { renderAvatarSpriteDefs };
+
 export function renderTeamChatView(state) {
+  const usedAvatars = new Set();
+  const snapshot = state?.snapshot;
+  const unassignedMode = isViewingUnassigned(snapshot);
+  const activeChatroom = resolveActiveChatroom(snapshot);
+  const filteredResult = snapshot && snapshot.cli?.status === 'ready' && (unassignedMode || activeChatroom)
+    ? filterTimelineMessages(snapshot, { activeChatroom, filters: state.filters })
+    : null;
+
+  const headerHtml = renderHeader(state);
+  const worktreeFilterHtml = renderWorktreeFilterBar(state);
+  const bannersHtml = renderBanners(state);
+  const memberStripHtml = renderMemberStripSlot(state, usedAvatars);
+  const filterBarHtml = renderMessageFilterBar(state, filteredResult);
+  const mainBodyHtml = renderMainBody(state, { filteredResult, usedAvatars });
+  const composerHtml = renderComposerSlot(state, usedAvatars);
+  const spriteHtml = renderAvatarSpriteDefs(usedAvatars);
+
   return `
     <section class="tc-pane" data-variant="B" data-panel="team-chat">
-      ${renderHeader(state)}
-      ${renderWorktreeFilterBar(state)}
-      ${renderBanners(state)}
-      ${renderMemberStripSlot(state)}
-      ${renderMessageFilterBar(state)}
-      ${renderMainBody(state)}
-      ${renderComposerSlot(state)}
+      ${spriteHtml}
+      ${headerHtml}
+      ${worktreeFilterHtml}
+      ${bannersHtml}
+      ${memberStripHtml}
+      ${filterBarHtml}
+      ${mainBodyHtml}
+      ${composerHtml}
     </section>
   `;
 }
