@@ -246,7 +246,8 @@ export function preparePacket({ ctx, homeDir, flags, multi, eff, env = process.e
       : (recipientSeat?.display_name || targetMemberRec?.display_name || verifiedTargetRole || "未受管会话"),
     member_id: targetMemberRec?.member_id || null,
     gen: targetMemberRec?.gen ?? null,
-    address: targetMemberRec?.address || inferredToAddress || null
+    address: targetMemberRec?.address || inferredToAddress || null,
+    seat_role_tier: recipientSeat?.seat_role_tier || null
   };
   const freshPolicy = packConf?.fresh_worker_per_task ?? eff.fresh_worker_per_task ?? false;
   const targetWtId = targetMemberRec?.worktree_id || recipientSeat?.worktree_id || (inferredTaskId ? roster?.tasks?.[inferredTaskId]?.managed_worktree_id : null) || null;

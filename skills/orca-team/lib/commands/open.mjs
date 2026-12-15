@@ -346,7 +346,8 @@ export async function openConfiguredMembers({ ctx, homeDir, role, requested = []
             display_name: item.seat?.display_name || name,
             member_id: item.member.member_id,
             gen: item.member.gen,
-            address: item.member.address
+            address: item.member.address,
+            seat_role_tier: item.seat?.seat_role_tier || null
           },
           workspaceRoot: ctx.workspace.workspaceRoot,
           pack,

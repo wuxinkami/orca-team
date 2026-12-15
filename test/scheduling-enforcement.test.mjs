@@ -838,6 +838,148 @@ test("mattpocock enforces fresh_worker_per_task on grill so each map/ticket/spec
   assert.ok(dTicket.delivery?.messageId || dTicket.messageId);
 });
 
+test("primary and deputy roles receive direct-PM-report and no-deputy-stop-notice constraints across open, dispatch, quick-send, and direct closure", (t) => {
+  const { wsDir, statePath, baseEnv, bind } = createCliFixture(t);
+  runCli(["setup", "init", "--scope", "global", "--pack", "mattpocock", "--apply"], baseEnv);
+  runCli(["setup", "pack", "use", "mattpocock", "--scope", "global"], baseEnv);
+  runCli(["setup", "set-role", "--scope", "global", "--pack", "mattpocock", "--role", "grill", "--candidate", "deputy_claude", "--agent", "claude", "--apply"], baseEnv);
+  runCli(["setup", "set-role", "--scope", "global", "--pack", "mattpocock", "--role", "pm", "--candidate", "co_claude", "--agent", "claude", "--apply"], baseEnv);
+
+  const plan = runCli(["roster", "kickoff-plan", "--workspace", wsDir, "--pack", "mattpocock"], baseEnv).result;
+  runCli([
+    "roster", "kickoff-confirm", "--workspace", wsDir, "--pack", "mattpocock",
+    "--phase", "implementation", "--plan-hash", plan.plan_hash, "--worktree-choice", "local"
+  ], baseEnv);
+
+  // Open primary + deputy PM with forwarded task
+  const pmOpen = runCli([
+    "router", "open", "--workspace", wsDir, "--pack", "mattpocock",
+    "--role", "pm", "--task", "t01",
+    "--candidate", "codex", "--candidate", "co_claude", "--lead", "codex",
+    "--forward-text", "统筹决策票 #962", "--json"
+  ], baseEnv).result;
+  assert.equal(pmOpen.opened.length, 2);
+  const [pmPrimary, pmDeputy] = pmOpen.opened;
+  const pmPrimaryMail = readState(statePath).messages.find((m) => m.id === pmPrimary.receipt.messageId);
+  const pmDeputyMail = readState(statePath).messages.find((m) => m.id === pmDeputy.receipt.messageId);
+  assert.match(pmPrimaryMail.body, /主副身份约束（主 PM）：如有副 PM 参与，须等所有副 PM 都回复后再汇总统一上报给用户/);
+  assert.match(pmPrimaryMail.body, /主副席位收尾：收到主 grill.*由 PM 决定是否直接关闭主副全部席位（主角色无需再向副角色通知停工）/);
+  assert.match(pmDeputyMail.body, /主副身份约束（副 PM）：只与主 PM 内部协作并及时回复意见.*不等待主 PM 另发停工通知/);
+
+  // Open primary + deputy grill with forwarded task
+  const grillOpen = runCli([
+    "router", "open", "--workspace", wsDir, "--pack", "mattpocock",
+    "--role", "grill", "--task", "t01-962",
+    "--candidate", "codex", "--candidate", "deputy_claude", "--lead", "codex",
+    "--forward-text", "解票 #962", "--json"
+  ], baseEnv).result;
+  assert.equal(grillOpen.opened.length, 2);
+  const [grillPrimary, grillDeputy] = grillOpen.opened;
+  assert.equal(grillPrimary.seat.seat_role_tier, "lead");
+  assert.equal(grillDeputy.seat.seat_role_tier, "member");
+
+  const gpOpenMail = readState(statePath).messages.find((m) => m.id === grillPrimary.receipt.messageId);
+  const gdOpenMail = readState(statePath).messages.find((m) => m.id === grillDeputy.receipt.messageId);
+  assert.match(gpOpenMail.body, /主副身份约束（主 grill）：如有副 grill 参与，须等所有副 grill 都回复后再汇总统一上报给用户或 PM.*直接联系 PM 汇报.*由 PM 决定是否直接关闭主副 grill，主 grill 无需再向副 grill 通知停工/);
+  assert.match(gdOpenMail.body, /主副身份约束（副 grill）：只与主 grill 内部协作并及时回复意见.*不等待主 grill 另发停工通知/);
+
+  // Formal dispatch from primary PM to primary & deputy grill also carries exact tier constraints
+  const pmEnv = memberCliEnv(baseEnv, pmPrimary.member);
+  const gpEnv = memberCliEnv(baseEnv, grillPrimary.member);
+  const gdEnv = memberCliEnv(baseEnv, grillDeputy.member);
+
+  const dLead = runCli([
+    "dispatch", "--workspace", wsDir, "--to", grillPrimary.member.member_id, "--task", "t01-962", "--body", "请主持访谈 #962"
+  ], pmEnv).result;
+  const dLeadMsgId = dLead.delivery?.messageId || dLead.messageId;
+  const dLeadMail = readState(statePath).messages.find((m) => m.id === dLeadMsgId);
+  assert.match(dLeadMail.body, /主副身份约束（主 grill）.*主 grill 无需再向副 grill 通知停工/);
+
+  const dDeputy = runCli([
+    "dispatch", "--workspace", wsDir, "--to", grillDeputy.member.member_id, "--task", "t01-962", "--body", "请协助主 grill 讨论 #962"
+  ], pmEnv).result;
+  const dDeputyMsgId = dDeputy.delivery?.messageId || dDeputy.messageId;
+  const dDeputyMail = readState(statePath).messages.find((m) => m.id === dDeputyMsgId);
+  assert.match(dDeputyMail.body, /主副身份约束（副 grill）.*不等待主 grill 另发停工通知/);
+
+  // Internal quick-send between primary and deputy grill carries each recipient's tier constraint
+  const askDeputy = runCli([
+    "mail", "quick-send", "--workspace", wsDir, "--to", grillDeputy.member.member_id,
+    "--subject", "内部对齐", "--type", "question", "--body", "请评估签名包边界"
+  ], gpEnv).result;
+  assert.match(readState(statePath).messages.find((m) => m.id === askDeputy.messageId).body, /主副身份约束（副 grill）/);
+
+  const replyLead = runCli([
+    "mail", "quick-send", "--workspace", wsDir, "--to", grillPrimary.member.member_id,
+    "--subject", "内部意见", "--type", "status", "--body", "同意当前边界方案"
+  ], gdEnv).result;
+  assert.match(readState(statePath).messages.find((m) => m.id === replyLead.messageId).body, /主副身份约束（主 grill）.*无需再向副 grill 通知停工/);
+
+  // Primary grill reports completion directly to PM without notifying deputy grill to stop work
+  const doneFile = path.join(wsDir, "..", "grill-962-done.txt");
+  fs.writeFileSync(doneFile, [
+    "schema: orca-team/packet/v1",
+    "kind: receipt",
+    "packet_id: pkt_grill_962_done",
+    `workspace_key: ${bind.result.workspace_key}`,
+    `from_address: ${grillPrimary.member.address}`,
+    `in_reply_to_packet: ${dLead.packet_id}`,
+    "phase: completed",
+    "writes_stopped: true",
+    "",
+    "已落盘 #962 结论并更新地图，直接向主 PM 汇报，未向副 grill 发停工通知。"
+  ].join("\n"));
+  runCli(["mail", "reply", "--workspace", wsDir, "--msg-id", dLeadMsgId, "--packet-file", doneFile], gpEnv);
+
+  // Router/controller closes BOTH primary and deputy grill directly after PM's closure decision (no stop notice needed for terminal deputy)
+  const closedLead = runCli(["member", "close", "--workspace", wsDir, "--member", grillPrimary.member.member_id], baseEnv).result;
+  const closedDeputy = runCli(["member", "close", "--workspace", wsDir, "--member", grillDeputy.member.member_id], baseEnv).result;
+  assert.equal(closedLead.member.status, "retired");
+  assert.equal(closedDeputy.member.status, "retired");
+
+  // Direct composeMailEnvelope coverage for reviewer (default pack), zero-PM custom pack, and non-primary-deputy role
+  const defaultPack = loadBuiltinPack("default");
+  const revLeadEnv = composeMailEnvelope({
+    sender: { role: "pm", address: "term_pm" },
+    recipient: { role: "reviewer", address: "term_rev_1", seat_role_tier: "lead" },
+    pack: defaultPack,
+    body: "请主审汇总"
+  });
+  const revDepEnv = composeMailEnvelope({
+    sender: { role: "pm", address: "term_pm" },
+    recipient: { role: "reviewer", address: "term_rev_2", seat_role_tier: "member" },
+    pack: defaultPack,
+    body: "请副审独立核对"
+  });
+  assert.match(revLeadEnv, /主副身份约束（主 reviewer）：如有副 reviewer 参与，须等所有副 reviewer 都回复后再汇总统一上报给 PM.*直接联系 PM 汇报.*主 reviewer 无需再向副 reviewer 通知停工/);
+  assert.match(revDepEnv, /主副身份约束（副 reviewer）：只与主 reviewer 内部协作并及时回复意见.*不等待主 reviewer 另发停工通知/);
+
+  const zeroPmPack = {
+    pack_id: "custom_zero_pm",
+    manifest: { pm_role: null, design_lead_role: null },
+    roles: {
+      analyst: { primary_deputy_mode: true, multi_candidate_lead_mode: false },
+      writer: { primary_deputy_mode: false, multi_candidate_lead_mode: false }
+    }
+  };
+  const zeroPmLead = composeMailEnvelope({
+    sender: { role: "unmanaged", address: "term_u" },
+    recipient: { role: "analyst", address: "term_a1", seat_role_tier: "lead" },
+    pack: zeroPmPack,
+    body: "分析任务"
+  });
+  assert.match(zeroPmLead, /主副身份约束（主 analyst）：如有副 analyst 参与，须等所有副 analyst 都回复后再汇总统一上报给用户或原发起方.*直接联系原发起方汇报，由原发起方决定是否直接关闭主副 analyst/);
+  assert.doesNotMatch(zeroPmLead, /PM/);
+
+  const plainWorker = composeMailEnvelope({
+    sender: { role: "unmanaged", address: "term_u" },
+    recipient: { role: "writer", address: "term_w1" },
+    pack: zeroPmPack,
+    body: "普通单人任务"
+  });
+  assert.doesNotMatch(plainWorker, /主副身份约束/);
+});
+
 test("chat and terminal handoff supports all 4 surface transitions, chat logical retirement without faking process exit, and surface mismatch recording", async (t) => {
   const env = makeDomainEnv(t);
   const { runtimeDir, wsRoot, homeDir, workspace, orcaClient, caller, state } = env;

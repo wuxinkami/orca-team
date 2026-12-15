@@ -264,9 +264,17 @@ test("the two pack manifests bind their own documents, role aliases and entry ro
   assert.match(mattGrillDoc, /完成建图并发布子票后，立即停写、回报并关闭本席位/);
   assert.match(mattGrillDoc, /只认领并解决分派给自己的这一张决策票/);
   assert.match(mattGrillDoc, /开启了主副则每张票开主副组，单 Agent 则每张票开单个 `grill`/);
+  assert.match(mattGrillDoc, /主 `grill`.*须等所有副 `grill` 都回复后再汇总统一上报给用户或 PM.*直接联系 PM 汇报.*由 PM 决定是否直接关闭主副 `grill`.*不再向副 `grill` 通知停工/);
+  assert.match(mattGrillDoc, /副 `grill`.*只与主 `grill` 内部协作并及时回复意见.*不等待主 `grill` 通知停工/);
   assert.match(mattProtoDoc, /`new` 模式下.*子 Orca Worktree.*`local` 模式下全部共用同一工作区/);
   assert.match(mattRouterDoc, /`new` 模式下仅 `router` 与 `pm` 留在主工作区.*`grill`、`prototype`.*`local` 模式下全部留在同一工作区/);
   assert.match(mattPmDoc, /建图席位建完图即退役.*新开干净 `grill`/);
+  assert.match(mattPmDoc, /主副席位收尾.*收到主 `grill`.*由 PM 决定是否关闭该任务的主副全部席位.*无需等待主角色向副角色通知停工/);
+  assert.match(mattPmDoc, /主 PM 须等所有副 PM 都回复后再汇总统一上报给用户.*副 PM 只与主 PM 内部协作.*不等待主 PM 停工通知/);
+  assert.match(fs.readFileSync(matt.roles.reviewer.path, "utf8"), /主审须等所有副审都登记并回复后再.*无需再向副审通知停工.*由 PM 决定是否直接关闭主副席位.*副审回复并提交后停写待命/);
+  assert.match(fs.readFileSync(loadBuiltinPack("default").roles.pm.path, "utf8"), /由 PM 直接决定是否关闭对应主副全部席位.*主角色无需再向副角色通知停工[\s\S]*主 PM 须等所有副 PM 都回复后再汇总统一上报给用户/);
+  assert.match(fs.readFileSync(loadBuiltinPack("default").roles.reviewer.path, "utf8"), /主审须等所有副审都登记并回复后再汇总统一上报给 PM.*无需再向副审通知停工.*由 PM 决定是否直接关闭主副席位.*不等待主审停工通知/);
+  assert.match(fs.readFileSync(path.join(skillRoot, "SKILL.md"), "utf8"), /主副协作与收尾[\s\S]*须等所有副角色都回复后再汇总统一上报给用户或 PM[\s\S]*直接联系 PM 汇报[\s\S]*不再向副角色通知停工[\s\S]*不等待主角色停工通知/);
   assert.match(fs.readFileSync(matt.roles.research.path, "utf8"), /不替其他角色做日常仓库代码搜索/);
   assert.match(mattPmDoc, /frontend.*backend/);
   const prompt = buildMinimalLaunchPrompt({ role: "pm", packId: "default", seatId: "s1", memberId: "m2", gen: 2, isHandoff: true });

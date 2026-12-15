@@ -949,7 +949,8 @@ function buildVerificationMail({ ho, roster, seat, member, handler = null, pack 
       display_name: seat.display_name || member.role,
       member_id: member.member_id,
       gen: member.gen,
-      address: member.address
+      address: member.address,
+      seat_role_tier: seat.seat_role_tier || null
     },
     workspaceRoot: ws,
     pack: verifyPack,

@@ -92,7 +92,8 @@ export async function mailCommand({ sub, flags, multi = {}, homeDir, context }) 
         display_name: recipientIsRouter ? "router" : (recipient.display_name || recipient.role || "未受管会话"),
         member_id: recipient.member_id || null,
         gen: recipient.gen ?? null,
-        address: recipient.address
+        address: recipient.address,
+        seat_role_tier: recipientSeat?.seat_role_tier || null
       },
       workspaceRoot: ctx.workspace.workspaceRoot,
       pack: recipientPack,
