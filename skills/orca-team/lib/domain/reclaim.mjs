@@ -8,6 +8,7 @@ import { safeJoinUnder } from "../core/paths.mjs";
 import { verifyRenameReceipt } from "../orca-cli.mjs";
 import {
   callerMatchesRecord,
+  computeSessionRef,
   mailAddressMatchesRecord,
   sessionRefsMatch,
   verifyMemberAbsent
@@ -24,6 +25,15 @@ import {
   hasInFlightMailForTarget,
   resolveJoinTargetLiveInstance
 } from "./roster.mjs";
+import {
+  canAutoRebindFromLiveHost,
+  normalizeAgentId,
+  normalizeProviderSessionId,
+  normalizeProviderSessionPath,
+  prepareReviewCascadeUpdates,
+  prepareTranslatorCascadeUpdate
+} from "./session-binding.mjs";
+import { fetchHostLists } from "../orca/host-lists.mjs";
 import {
   classifyReclaimContinuity,
   isReclaimEligibleMember,
@@ -272,75 +282,6 @@ function resolveReclaimTargetMember({
   );
 }
 
-function prepareReviewCascadeUpdates(runtimeDir, member) {
-  const updates = [];
-  const reviewsDir = path.join(runtimeDir, "reviews");
-  if (!fs.existsSync(reviewsDir)) return updates;
-  for (const file of fs.readdirSync(reviewsDir).filter((name) => name.endsWith(".json"))) {
-    const reviewPath = safeJoinUnder(runtimeDir, "reviews", file);
-    const review = readJsonIfExists(reviewPath, null);
-    if (!review || review.summarized) continue;
-    let changed = false;
-    for (const [cid, detail] of Object.entries(review.participant_details || {})) {
-      if (!detail?.managed || detail.member_id !== member.member_id) continue;
-      const prevAddresses = Array.isArray(detail.previous_addresses) ? [...detail.previous_addresses] : [];
-      if (detail.address && detail.address !== member.address && !prevAddresses.includes(detail.address)) {
-        prevAddresses.push(detail.address);
-      }
-      if (prevAddresses.length > 0) detail.previous_addresses = prevAddresses;
-      detail.address = member.address;
-      detail.surface = member.surface;
-      detail.session_ref = member.session_ref;
-      if (review.lead === cid) {
-        review.lead_address = member.address;
-        review.lead_session_ref = member.session_ref;
-      }
-      changed = true;
-    }
-    if (changed) updates.push({ reviewPath, review });
-  }
-  return updates;
-}
-
-function prepareTranslatorCascadeUpdate(runtimeDir, member) {
-  const translatorsPath = path.join(runtimeDir, "translators.json");
-  const store = readJsonIfExists(translatorsPath, null);
-  if (!store || !store.bindings || typeof store.bindings !== "object") {
-    return { changed: false, translatorsPath, store: null, count: 0 };
-  }
-  let count = 0;
-  const nextBindings = {};
-  for (const [key, binding] of Object.entries(store.bindings)) {
-    if (!binding || !binding.active) {
-      nextBindings[key] = binding;
-      continue;
-    }
-    let nextKey = key;
-    let touched = false;
-    const copy = { ...binding };
-    if (copy.speaker_member_id === member.member_id) {
-      copy.speaker_address = member.address;
-      copy.speaker_session_ref = member.session_ref;
-      touched = true;
-    }
-    if (copy.translator_member_id === member.member_id) {
-      copy.translator_address = member.address;
-      copy.translator_session_ref = member.session_ref;
-      nextKey = `${member.address}::${copy.round_id}`;
-      touched = true;
-    }
-    if (touched) count++;
-    nextBindings[nextKey] = copy;
-  }
-  if (count === 0) return { changed: false, translatorsPath, store: null, count: 0 };
-  return {
-    changed: true,
-    translatorsPath,
-    store: { ...store, bindings: nextBindings },
-    count
-  };
-}
-
 export async function reclaimMember({
   runtimeDir,
   orcaClient,
@@ -467,20 +408,47 @@ export async function reclaimMember({
     assertControlCaller(preRoster, caller, { targetSeat: preSeat, targetMember: preTarget, action: "reclaim" });
   }
 
-  // 6. Verify old instance is truly dead/gone on host (prevents stealing live seats or bypassing /clear drift protection!).
-  const snapshot = structuredClone(preTarget);
-  const absence = await verifyMemberAbsent(orcaClient, snapshot, targetSeatWs, {
-    ignoreTargetTerminal: targetInfo.surface === "terminal" ? targetInfo : null,
-    presentErrorCode: "ERR_MEMBER_STILL_LIVE",
-    presentErrorMessage: `Old instance of "${preTarget.member_id}" (${preTarget.address}) is still live on Orca host; refusing reclaim (for /clear or context full, use handoff instead).`
-  });
-
-  // 7. Check continuity vs explicit user approval requirement.
+  // 6. Check continuity and verify old instance is truly gone (or dropped to plain shell for exact same-session resume).
   const continuity = classifyReclaimContinuity({
     member: preTarget,
     targetInfo,
     memberWorkspace: targetSeatWs
   });
+  const snapshot = structuredClone(preTarget);
+  let absence;
+  try {
+    absence = await verifyMemberAbsent(orcaClient, snapshot, targetSeatWs, {
+      ignoreTargetTerminal: targetInfo.surface === "terminal" ? targetInfo : null,
+      presentErrorCode: "ERR_MEMBER_STILL_LIVE",
+      presentErrorMessage: `Old instance of "${preTarget.member_id}" (${preTarget.address}) is still live on Orca host; refusing reclaim (for /clear or context full, use handoff instead).`
+    });
+  } catch (err) {
+    if (err?.code === "ERR_MEMBER_STILL_LIVE" && continuity.reason === "same_session_restart") {
+      // Allow same-session reclaim when user exited the CLI back to a plain bash shell without closing the old tab,
+      // while STILL rejecting split-brain duplicates or an old terminal still running the agent!
+      const { terminals, agents } = await fetchHostLists({ orcaClient, workspaces: [targetSeatWs], fresh: true });
+      const guard = canAutoRebindFromLiveHost({
+        roster: preRoster,
+        member: preTarget,
+        isRouter: false,
+        memberWorkspace: targetSeatWs,
+        targetEndpoint: targetInfo,
+        terminals,
+        agents
+      });
+      if (!guard.allowed) throw err;
+      absence = {
+        checked_at: new Date().toISOString(),
+        host_id: expectedHost,
+        worktree: targetSeatWs?.address?.worktree || null,
+        terminal_evidence: "old_terminal_agent_exited"
+      };
+    } else {
+      throw err;
+    }
+  }
+
+  // 7. Check explicit user approval requirement.
   const cleanApproval = approvalRef && String(approvalRef).trim() ? String(approvalRef).trim() : null;
   if (continuity.requiresApproval && !cleanApproval) {
     throw new OrcaTeamError(
@@ -613,14 +581,36 @@ export async function reclaimMember({
       current.address = targetInfo.deliverable;
       current.terminal_handle = targetInfo.terminalHandle;
       current.mail_sender_address = targetInfo.mailSender;
-      current.orca_session_id = normalizeBareSessionId(targetInfo.orcaSessionId);
+      current.orca_session_id = normalizeBareSessionId(targetInfo.orcaSessionId) || (continuity.reason === "same_session_restart" ? normalizeBareSessionId(current.orca_session_id) : null);
+      const nextProvId = normalizeProviderSessionId(targetInfo.providerSessionId);
+      const nextProvPath = normalizeProviderSessionPath(targetInfo.providerSessionPath);
+      if (nextProvId) {
+        current.provider_session_id = nextProvId;
+        const normAg = normalizeAgentId(targetInfo.providerSessionAgent || targetInfo.agent || current.agent);
+        if (normAg) current.provider_session_agent = normAg;
+      } else if (continuity.reason !== "same_session_restart") {
+        delete current.provider_session_id;
+        delete current.provider_session_path;
+        delete current.provider_session_agent;
+      }
+      if (nextProvPath) current.provider_session_path = nextProvPath;
       current.pty_id = targetInfo.ptyId;
       current.incarnation_id = targetInfo.incarnationId;
       current.pane_key = targetInfo.paneKey;
       current.tab_id = targetInfo.tabId;
       current.leaf_id = targetInfo.leafId;
       current.host_id = targetInfo.hostId || current.host_id || null;
-      current.session_ref = targetInfo.sessionRef;
+      current.session_ref =
+        computeSessionRef({
+          surface: targetInfo.surface,
+          handle: targetInfo.deliverable,
+          ptyId: targetInfo.ptyId || null,
+          incarnationId: targetInfo.incarnationId || null,
+          paneKey: targetInfo.paneKey || null,
+          tabId: targetInfo.tabId || null,
+          leafId: targetInfo.leafId || null,
+          orcaSessionId: current.orca_session_id
+        }) || targetInfo.sessionRef;
       if (targetInfo.agent) current.agent = targetInfo.agent;
       if (targetInfo.model) current.model = targetInfo.model;
       if (targetInfo.effort) current.effort = targetInfo.effort;

@@ -151,6 +151,7 @@ export function buildCanonicalSchedule({ effective, pack = effective.pack, sched
     ...Object.keys(canonicalEffectiveRoles).filter((r) => !excluded.has(r))
   ])).sort();
 
+  const hasRuntimeRouting = Boolean(effective?.sources?.runtime);
   const diskRoles = {};
   const diskRoleHashes = {};
   const startingRoles = {};
@@ -172,8 +173,9 @@ export function buildCanonicalSchedule({ effective, pack = effective.pack, sched
     diskRoles[roleName] = diskRole;
     diskRoleHashes[roleName] = computeDiskRoleHash(pack.pack_id, roleName, diskRole);
 
-    // Preserve earlier in-round confirmed overrides for roles whose disk configuration has not drifted.
-    const priorApproved = priorConfirmation?.approved_schedule?.roles?.[roleName];
+    // When a per-team on-disk runtime routing.json exists, it is the single authoritative source of truth.
+    // Only fall back to preserving prior in-round overrides for synthetic in-memory schedules without a runtime file.
+    const priorApproved = !hasRuntimeRouting ? priorConfirmation?.approved_schedule?.roles?.[roleName] : null;
     const priorDiskHash = priorConfirmation?.source_disk_role_hashes?.[roleName];
     if (priorApproved && priorDiskHash === diskRoleHashes[roleName]) {
       startingRoles[roleName] = structuredClone(priorApproved);
@@ -188,6 +190,7 @@ export function buildCanonicalSchedule({ effective, pack = effective.pack, sched
   if (scheduleInput && typeof scheduleInput.fresh_worker_per_task === "boolean") {
     freshWorkerPerTask = scheduleInput.fresh_worker_per_task;
   } else if (
+    !hasRuntimeRouting &&
     priorConfirmation &&
     priorConfirmation.source_disk_fresh_worker_per_task !== undefined &&
     Boolean(priorConfirmation.source_disk_fresh_worker_per_task) === diskFresh
@@ -482,13 +485,14 @@ export function confirmKickoffSchedule({
   }
 }
 
-export function reloadDiskEffectiveIfApplicable({ effective, homeDir = null, workspaceRoot = null, packId = null } = {}) {
+export function reloadDiskEffectiveIfApplicable({ effective, homeDir = null, workspaceRoot = null, packId = null, runtimeDir = null } = {}) {
   if (!effective || !effective.sources) return effective;
   return loadEffectiveConfig({
     homeDir: homeDir || undefined,
     workspaceRoot: workspaceRoot || null,
     packId: packId || effective.active_pack || null,
-    allowUninitialized: true
+    allowUninitialized: true,
+    runtimeDir
   });
 }
 
@@ -540,15 +544,19 @@ export function assertKickoffApprovedForLaunch({
     );
   }
 
-  // ADR 0006: Once the round's Session Schedule is confirmed, it is the single authoritative binding table
-  // for this round. Editing strategy routing.json on disk updates defaults for future rounds and NEVER
-  // silently alters the active round's bindings; any role/candidate not in the confirmed Session Schedule
-  // is rejected below until the user explicitly re-confirms.
-  const approvedRole = conf.approved_schedule?.roles?.[canonicalRole];
-  if (!approvedRole || !approvedRole.enabled) {
+  // ADR 0010 (updated): Per-round kickoff and phase confirmation gates remain enforced above,
+  // while the team's on-disk runtime routing.json (`effective.roles`) is the single authoritative
+  // source of truth for active role/candidate/model/effort/surface bindings.
+  // Fall back to `conf.approved_schedule` only when no `effective.roles` was supplied (synthetic domain tests).
+  const hasEffectiveRoles = Boolean(effective && typeof effective.roles === "object" && effective.roles !== null);
+  const authoritativeRole = hasEffectiveRoles
+    ? ((pack?.manifest?.role_aliases ? canonicalRoutingRoles(effective.roles, pack) : effective.roles)[canonicalRole] || null)
+    : (conf.approved_schedule?.roles?.[canonicalRole] || null);
+  const authorityLabel = hasEffectiveRoles ? "this team's runtime routing file" : "the active round's Session Schedule";
+  if (!authoritativeRole || !authoritativeRole.enabled) {
     throw new OrcaTeamError(
       "ERR_KICKOFF_ROLE_UNAPPROVED",
-      `Role "${canonicalRole}" is not enabled/approved in the active round's Session Schedule; re-confirm with the user first.`,
+      `Role "${canonicalRole}" is not enabled in ${authorityLabel}.`,
       { packId: pack.pack_id, role: canonicalRole }
     );
   }
@@ -561,7 +569,7 @@ export function assertKickoffApprovedForLaunch({
   });
   const launchModel = normLaunch.model;
   const launchEffort = normLaunch.effort;
-  const approvedCands = Object.values(approvedRole.candidates || {}).filter((c) => c.enabled);
+  const approvedCands = Object.values(authoritativeRole.candidates || {}).filter((c) => c.enabled);
   const matched = approvedCands.find((c) => {
     const normApproved = normalizeAgentModelEffort({ agent: c.agent, model: c.model || null, effort: c.effort || null });
     return (
@@ -575,7 +583,7 @@ export function assertKickoffApprovedForLaunch({
   if (!matched) {
     throw new OrcaTeamError(
       "ERR_KICKOFF_PLAN_MISMATCH",
-      `Launch parameters for role "${canonicalRole}" (${candidate?.agent || "unknown"} / ${launchModel || "CLI default"} / ${launchEffort || "default"} / ${launchSurface || "auto"}) do not match the confirmed Session Schedule. Show the updated table to the user and run "roster kickoff-confirm".`,
+      `Launch parameters for role "${canonicalRole}" (${candidate?.agent || "unknown"} / ${launchModel || "CLI default"} / ${launchEffort || "default"} / ${launchSurface || "auto"}) do not match ${authorityLabel}.`,
       {
         packId: pack.pack_id,
         role: canonicalRole,
@@ -590,17 +598,28 @@ export function assertKickoffApprovedForLaunch({
       }
     );
   }
-  return { approved: true, confirmation: conf, approvedRole, approvedCandidate: matched };
+  return { approved: true, confirmation: conf, approvedRole: authoritativeRole, approvedCandidate: matched };
 }
 
 export function resolveEffectiveRoleFromSchedule({ roster, effective, pack, role }) {
   const canonicalRole = normalizeRoleKey(role, pack);
-  const diskRole = effective?.roles?.[canonicalRole] || null;
+  if (effective && typeof effective.roles === "object" && effective.roles !== null) {
+    const canonicalEffectiveRoles = pack?.manifest?.role_aliases
+      ? canonicalRoutingRoles(effective.roles, pack)
+      : effective.roles;
+    const diskRole = canonicalEffectiveRoles[canonicalRole] || null;
+    return diskRole
+      ? {
+          ...diskRole,
+          candidates: { ...(diskRole.candidates || {}) },
+          from_confirmed_schedule: false
+        }
+      : null;
+  }
   const conf = getPackKickoffConfirmation(roster, pack.pack_id);
   if (conf && conf.pack_id === pack.pack_id) {
     const approvedRole = conf.approved_schedule?.roles?.[canonicalRole];
     if (approvedRole) {
-      // Strictly use the active round's confirmed Session Schedule candidates (never silently pull unconfirmed disk edits).
       return {
         ...approvedRole,
         candidates: { ...(approvedRole.candidates || {}) },
@@ -608,7 +627,7 @@ export function resolveEffectiveRoleFromSchedule({ roster, effective, pack, role
       };
     }
   }
-  return diskRole ? { ...diskRole, from_confirmed_schedule: false } : null;
+  return null;
 }
 
 export function parseScheduleInput({ scheduleJson = null, fromJsonPath = null } = {}) {

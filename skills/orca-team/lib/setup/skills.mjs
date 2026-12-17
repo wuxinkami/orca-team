@@ -7,6 +7,7 @@ import { loadEffectiveConfig, normalizeRoleKey } from "../config/routing.mjs";
 import { atomicWriteJson } from "../core/lock-store.mjs";
 import { safeRealpath } from "../core/paths.mjs";
 import { canonicalRoutingRoles } from "../config/routing.mjs";
+import { SUPPORTED_HOOK_TARGETS, setupSessionHooks } from "./hooks.mjs";
 
 export function getCliSkillDirs(homeDir, env = process.env) {
   const claudeBase = env.CLAUDE_CONFIG_DIR ? path.resolve(env.CLAUDE_CONFIG_DIR) : path.join(homeDir, ".claude");
@@ -117,11 +118,29 @@ function updateSkills({
   };
 }
 
+function resolveHookTargetsForLink(targets = []) {
+  const mapped = new Set();
+  for (const raw of targets) {
+    const clean = String(raw || "").trim().toLowerCase();
+    if (!clean) continue;
+    if (SUPPORTED_HOOK_TARGETS.includes(clean)) {
+      mapped.add(clean);
+    } else if (clean === "agy" || clean === "gemini") {
+      mapped.add("antigravity");
+    } else if (clean === "shared") {
+      mapped.add("codex");
+      mapped.add("pi");
+    }
+  }
+  return [...mapped];
+}
+
 export function setupLink({
   skillRoot,
   homeDir = os.homedir(),
   targets = [],
   apply = false,
+  includeHooks = true,
   env = process.env
 } = {}) {
   const skillsParent = path.dirname(safeRealpath(skillRoot));
@@ -202,8 +221,23 @@ export function setupLink({
     }
   }
 
+  let sessionHooks = null;
+  if (includeHooks) {
+    const hookTargets = resolveHookTargetsForLink(targets);
+    if (hookTargets.length > 0) {
+      sessionHooks = setupSessionHooks({
+        skillRoot,
+        homeDir,
+        targets: hookTargets,
+        apply: Boolean(apply),
+        env
+      });
+    }
+  }
+
   return {
     applied: Boolean(apply),
-    results
+    results,
+    ...(sessionHooks ? { session_hooks: sessionHooks } : {})
   };
 }

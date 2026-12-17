@@ -5,6 +5,7 @@ import { createOrcaClient, resolveOrcaCli } from "../orca-cli.mjs";
 import { loadHostConfig } from "../config.mjs";
 import { getRuntimeDir, resolveWorkspaceLive, verifyLiveCaller } from "../workspace.mjs";
 import { readRoster } from "../runtime/roster-store.mjs";
+import { autoBindOrRebindCaller } from "../domain/session-binding.mjs";
 import { getActiveManagedWorktrees, lookupHomeForWorktree, managedWorktreeToWorkspaceObject } from "../domain/worktrees.mjs";
 
 export function getClient(homeDir, { forMail = false } = {}) {
@@ -13,7 +14,7 @@ export function getClient(homeDir, { forMail = false } = {}) {
   return createOrcaClient({ command: resolved.command, source: resolved.source });
 }
 
-export async function resolveContext(flags, { homeDir, forMail = false, requireCaller = true } = {}) {
+export async function resolveContext(flags, { homeDir, forMail = false, requireCaller = true, autoRebindCaller = true } = {}) {
   const orcaClient = getClient(homeDir, { forMail });
   const physicalWorkspace = await resolveWorkspaceLive({
     orcaClient,
@@ -70,6 +71,21 @@ export async function resolveContext(flags, { homeDir, forMail = false, requireC
       expectedEnvironment: workspace.address.environment,
       allowedWorkspaces
     });
+    if (storedRoster) {
+      try {
+        await autoBindOrRebindCaller({
+          runtimeDir,
+          workspace,
+          callerWorkspace: physicalWorkspace,
+          caller,
+          orcaClient,
+          allowRebind: Boolean(autoRebindCaller),
+          homeDir
+        });
+      } catch {
+        // Never break a caller command if opportunistic session pin/rebind hits transient lock contention.
+      }
+    }
   }
   return {
     orcaClient,

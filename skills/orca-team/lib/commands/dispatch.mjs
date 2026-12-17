@@ -3,6 +3,9 @@ import { normalizeRoleKey } from "../config/routing.mjs";
 import { packetMailOptions, resolveMailTarget, sendPacketMail } from "../domain/mail.mjs";
 import { assertFreshWorkerPolicyAllowed } from "../domain/policy.mjs";
 import { listRoster, readRoster } from "../domain/roster.mjs";
+import { autoSyncAndRebindTeamFromHost, captureRosterFingerprints } from "../domain/session-binding.mjs";
+import { getActiveManagedWorktrees, managedWorktreeToWorkspaceObject } from "../domain/worktrees.mjs";
+import { fetchHostLists, uniqueWorkspaces } from "../orca/host-lists.mjs";
 import { mintPacketId, parsePacket } from "../protocol/packet.mjs";
 import { readImmutablePacketSnapshot } from "../protocol/snapshots.mjs";
 import { packetConfig, preparePacket, sealPacket } from "./packet.mjs";
@@ -19,12 +22,68 @@ function verifySnapshot(existing, record) {
 export async function dispatchCommand({ flags, multi, homeDir, context }) {
   const ctx = context ?? await resolveContext(flags, { homeDir, forMail: true });
   const eff = packetConfig(ctx, homeDir, flags);
-  const liveRoster = await listRoster(ctx);
+  let liveRoster = await listRoster(ctx);
   const packetId = flags["packet-id"] ?? mintPacketId();
   const previous = readImmutablePacketSnapshot(ctx.runtimeDir, packetId);
   const previousHeader = previous ? parsePacket(previous.raw_packet).header : {};
   const selector = flags.to || flags["to-member"] || flags["to-address"] || previousHeader.to_address;
-  const target = resolveMailTarget(liveRoster, selector, eff.pack);
+  const bareOrcaId = (v) => (typeof v === "string" ? v.replace(/^orca_session_id:/, "").trim() || null : null);
+  const trySyncDispatchTarget = async () => {
+    if (!ctx?.orcaClient || !ctx?.workspace) return null;
+    const stored = readRoster(ctx.runtimeDir);
+    if (!stored) return null;
+    const expectedFingerprints = captureRosterFingerprints(stored);
+    const teamWorkspaces = uniqueWorkspaces([
+      ctx.workspace,
+      ...getActiveManagedWorktrees(stored).map((wt) => managedWorktreeToWorkspaceObject(wt, ctx.workspace))
+    ]);
+    const { terminals, agents } = await fetchHostLists({ orcaClient: ctx.orcaClient, workspaces: teamWorkspaces, fresh: true });
+    return autoSyncAndRebindTeamFromHost({
+      runtimeDir: ctx.runtimeDir,
+      workspace: ctx.workspace,
+      orcaClient: ctx.orcaClient,
+      terminals,
+      agents,
+      expectedFingerprints,
+      homeDir,
+      allowRebind: true,
+      allowRename: true
+    });
+  };
+  let target;
+  try {
+    target = resolveMailTarget(liveRoster, selector, eff.pack);
+    const targetOrca = bareOrcaId(target?.orca_session_id);
+    const hasResumedSibling = Boolean(
+      targetOrca &&
+      Array.isArray(liveRoster?.unmanaged) &&
+      liveRoster.unmanaged.some(
+        (u) => u && u.surface === "terminal" && u.deliverable !== false && u.address && u.address !== target.address && bareOrcaId(u.orca_session_id) === targetOrca
+      )
+    );
+    if (hasResumedSibling) {
+      try {
+        const syncRes = await trySyncDispatchTarget();
+        if (syncRes && syncRes.rebound.length > 0) {
+          liveRoster = await listRoster(ctx);
+          target = resolveMailTarget(liveRoster, selector, eff.pack);
+        }
+      } catch {
+        // Best-effort sync before dispatch.
+      }
+    }
+  } catch (err) {
+    if (err?.code !== "ERR_RECIPIENT_NOT_DELIVERABLE" || !ctx?.orcaClient || !ctx?.workspace) throw err;
+    let syncRes = null;
+    try {
+      syncRes = await trySyncDispatchTarget();
+    } catch {
+      throw err;
+    }
+    if (!syncRes || syncRes.rebound.length === 0) throw err;
+    liveRoster = await listRoster(ctx);
+    target = resolveMailTarget(liveRoster, selector, eff.pack);
+  }
   const targetRole = target.role ? normalizeRoleKey(target.role, eff.pack) : null;
   if ((flags["to-address"] && flags["to-address"] !== target.address) ||
       (flags["to-member"] && flags["to-member"] !== target.member_id) ||

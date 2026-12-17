@@ -1,7 +1,7 @@
 import fs from "node:fs";
 import path from "node:path";
 import { OrcaTeamError } from "../errors.mjs";
-import { normalizeRoleKey, resolveActiveOrchestration, safeRealpath } from "../config.mjs";
+import { loadEffectiveConfig, normalizeRoleKey, resolveActiveOrchestration, safeRealpath } from "../config.mjs";
 import { callerSeatPackId, workspaceConfig } from "./round.mjs";
 import { callerMatchesRecord, mailAddressMatchesRecord } from "../workspace.mjs";
 import { acquireWorkspaceLock, safeJoinUnder, writeExclusiveFile } from "../lock.mjs";
@@ -157,10 +157,27 @@ export function preparePacket({ ctx, homeDir, flags, multi, eff, env = process.e
   // Separate old-gen handoff stop action skills from unrelated role business defaults so they never pollute each other.
   const targetPackId = resolvedTarget.seat?.pack_id || targetMemberRec?.pack_id || eff.pack.pack_id;
   const packConf = getPackKickoffConfirmation(roster, targetPackId);
+  let targetEff = eff;
+  if (targetPackId && targetPackId !== eff.pack.pack_id) {
+    try {
+      targetEff = loadEffectiveConfig({
+        homeDir,
+        workspaceRoot: ctx.workspace.workspaceRoot,
+        packId: targetPackId,
+        allowUninitialized: true,
+        runtimeDir: ctx.runtimeDir
+      });
+    } catch {
+      targetEff = eff;
+    }
+  }
+  const diskRoleSkills = roleKey ? targetEff?.roles?.[roleKey]?.default_skills : null;
   const approvedRoleSkills = roleKey ? packConf?.approved_schedule?.roles?.[roleKey]?.default_skills : null;
   const roleDefaults = kind === "handoff"
     ? []
-    : (Array.isArray(approvedRoleSkills) ? approvedRoleSkills : (eff.roles?.[roleKey]?.default_skills || []));
+    : (targetEff?.roles
+        ? (Array.isArray(diskRoleSkills) ? diskRoleSkills : [])
+        : (Array.isArray(approvedRoleSkills) ? approvedRoleSkills : []));
 
   // Preserve the original orchestration and skills when continuing a task.
   const continuesPacketId = flags["continues-packet"] || null;
@@ -249,7 +266,7 @@ export function preparePacket({ ctx, homeDir, flags, multi, eff, env = process.e
     address: targetMemberRec?.address || inferredToAddress || null,
     seat_role_tier: recipientSeat?.seat_role_tier || null
   };
-  const freshPolicy = packConf?.fresh_worker_per_task ?? eff.fresh_worker_per_task ?? false;
+  const freshPolicy = targetEff?.fresh_worker_per_task ?? packConf?.fresh_worker_per_task ?? false;
   const targetWtId = targetMemberRec?.worktree_id || recipientSeat?.worktree_id || (inferredTaskId ? roster?.tasks?.[inferredTaskId]?.managed_worktree_id : null) || null;
   const targetTaskWorktree = (targetWtId && roster?.managed_worktrees?.[targetWtId])
     || (inferredTaskId && roster?.tasks?.[inferredTaskId]?.worktree_mode === "new" ? roster.tasks[inferredTaskId] : null);

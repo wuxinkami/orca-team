@@ -243,7 +243,8 @@ function makeDomainEnv(t) {
 }
 
 test("kickoff confirmation hard-blocks unconfirmed/stale/mismatched/phase-gated launches and persists confirmed schedule into session ledger", (t) => {
-  const { root, homeDir, wsDir, statePath, baseEnv } = createCliFixture(t);
+  const { root, homeDir, wsDir, statePath, baseEnv, bind } = createCliFixture(t);
+  const runtimeRoutingPath = path.join(homeDir, ".agents", "orca-team", "runtime", bind.result.workspace_key, "orchestrations", "default", "routing.json");
 
   // 1. Unconfirmed router open MUST fail with ERR_KICKOFF_CONFIRMATION_REQUIRED + full markdown_plan
   const blockedOpen = runCli(["router", "open", "--workspace", wsDir, "--role", "pm", "--json"], baseEnv, { expectOk: false });
@@ -306,20 +307,39 @@ test("kickoff confirmation hard-blocks unconfirmed/stale/mismatched/phase-gated 
   const mismatch = runCli(["router", "open", "--workspace", wsDir, "--role", "backend", "--surface", "chat", "--json"], baseEnv, { expectOk: false });
   assert.equal(mismatch.error.code, "ERR_KICKOFF_PLAN_MISMATCH");
 
-  // 5. Per ADR 0006: mutating disk routing.json mid-round updates defaults for future rounds / next kickoff-plan
-  //    and NEVER silently mutates the active round's confirmed Session Schedule!
+  // 5. Per ADR 0010 (updated): editing source workspace/global defaults is ignored by an existing team,
+  //    while editing THIS team's on-disk runtime routing.json is immediately authoritative for active-round launches,
+  //    status, and kickoff-plan without requiring a redundant kickoff-confirm!
   const patchFile = path.join(root, "mutate-backend.json");
   fs.writeFileSync(patchFile, JSON.stringify({
     backend: { default_candidate: "primary", candidates: { primary: { agent: "codex", model: "o3", enabled: true } } }
   }));
   runCli(["setup", "set-role", "--scope", "workspace", "--workspace", wsDir, "--from-json", patchFile, "--apply"], baseEnv);
+  const runtimeBeforeEdit = JSON.parse(fs.readFileSync(runtimeRoutingPath, "utf8"));
+  assert.equal(runtimeBeforeEdit.roles.backend.candidates.primary, undefined, "source workspace edit MUST NOT leak into existing team runtime copy");
+  const planAfterSourceEdit = runCli(["roster", "kickoff-plan", "--workspace", wsDir], baseEnv).result;
+  assert.doesNotMatch(planAfterSourceEdit.markdown_plan, /o3/);
+  const unseededSourceCand = runCli(["router", "open", "--workspace", wsDir, "--role", "backend", "--candidate", "primary", "--json"], baseEnv, { expectOk: false });
+  assert.equal(unseededSourceCand.error.code, "ERR_CANDIDATE_NOT_FOUND");
+
+  const runtimeRouting = JSON.parse(fs.readFileSync(runtimeRoutingPath, "utf8"));
+  runtimeRouting.roles.backend.candidates = runtimeRouting.roles.backend.candidates || {};
+  runtimeRouting.roles.backend.candidates.primary = { agent: "codex", model: "o3", surface: "terminal", enabled: true };
+  runtimeRouting.roles.backend.default_candidate = "primary";
+  fs.writeFileSync(runtimeRoutingPath, JSON.stringify(runtimeRouting, null, 2) + "\n");
   const openedBe = runCli(["router", "open", "--workspace", wsDir, "--role", "backend", "--json"], baseEnv).result;
   assert.equal(openedBe.opened_count, 1);
-  assert.equal(openedBe.opened[0].member.model, "gpt-6.1-sol", "active round MUST obey confirmed Session Schedule, not mid-round disk edit");
-  const unapprovedDiskCand = runCli(["router", "open", "--workspace", wsDir, "--role", "backend", "--candidate", "primary", "--json"], baseEnv, { expectOk: false });
-  assert.ok(["ERR_CANDIDATE_NOT_FOUND", "ERR_KICKOFF_PLAN_MISMATCH"].includes(unapprovedDiskCand.error.code));
+  assert.equal(openedBe.opened[0].member.model, "o3", "active round MUST immediately obey this team's on-disk runtime routing.json");
+  const openedPrimary = runCli(["router", "open", "--workspace", wsDir, "--role", "backend", "--candidate", "primary", "--json"], baseEnv).result;
+  assert.equal(openedPrimary.opened_count, 1);
+  assert.equal(openedPrimary.opened[0].member.model, "o3");
+  const mismatchAfterRuntimeEdit = runCli(["router", "open", "--workspace", wsDir, "--role", "backend", "--surface", "chat", "--json"], baseEnv, { expectOk: false });
+  assert.equal(mismatchAfterRuntimeEdit.error.code, "ERR_KICKOFF_PLAN_MISMATCH");
   const refreshedPlan = runCli(["roster", "kickoff-plan", "--workspace", wsDir], baseEnv).result;
   assert.match(refreshedPlan.markdown_plan, /o3/);
+  const liveStatus = runCli(["status", "--workspace", wsDir], baseEnv).result;
+  assert.equal(liveStatus.session_schedule.roles.backend.default_candidate, "primary");
+  assert.equal(liveStatus.session_schedule.roles.backend.candidates.primary.model, "o3");
 
   // 6. mattpocock must be independently configured before use, and then enforces phase confirmation gate:
   const mpUnconfigured = runCli(["roster", "kickoff-plan", "--workspace", wsDir, "--pack", "mattpocock"], baseEnv, { expectOk: false });
@@ -674,8 +694,15 @@ test("unified code-generated mail envelope wraps all outbound channels, preserve
 
 test("fresh_worker_per_task policy configures global/workspace routing, injects into PM envelope, and code-enforces no worker reuse across completed tasks", (t) => {
   const { homeDir, wsDir, statePath, baseEnv, bind } = createCliFixture(t);
+  const runtimeRoutingPath = path.join(homeDir, ".agents", "orca-team", "runtime", bind.result.workspace_key, "orchestrations", "default", "routing.json");
 
-  // 1. Configure via setup set-policy (global -> true, workspace -> false, workspace -> inherit)
+  const initialStatus = runCli(["status", "--workspace", wsDir], baseEnv).result;
+  assert.equal(initialStatus.active_strategy_scope, "runtime");
+  assert.equal(initialStatus.runtime_routing_file, runtimeRoutingPath);
+  assert.equal(initialStatus.runtime_routing_present, true);
+  assert.ok(fs.existsSync(runtimeRoutingPath), "team creation must copy defaults into the runtime routing file");
+
+  // 1. Source defaults (global/workspace routing) only seed new teams; this team's runtime copy stays authoritative.
   const setGlobal = runCli(["setup", "set-policy", "--scope", "global", "--fresh-worker-per-task", "true", "--apply"], baseEnv).result;
   assert.equal(setGlobal.applied, true);
   assert.equal(setGlobal.after_fresh_worker_per_task, true);
@@ -686,13 +713,25 @@ test("fresh_worker_per_task policy configures global/workspace routing, injects 
   assert.equal(setWsFalse.after_fresh_worker_per_task, false);
   const planFalse = runCli(["roster", "kickoff-plan", "--workspace", wsDir], baseEnv).result;
   assert.equal(planFalse.fresh_worker_per_task, false);
-  assert.equal(planFalse.fresh_worker_per_task_source, "workspace");
+  assert.equal(planFalse.fresh_worker_per_task_source, "runtime");
+  assert.equal(planFalse.runtime_routing_file, runtimeRoutingPath);
+  assert.match(planFalse.markdown_plan, /本团队临时路由/);
+  const runtimeSeed = JSON.parse(fs.readFileSync(runtimeRoutingPath, "utf8"));
+  assert.notEqual(runtimeSeed.fresh_worker_per_task, true, "global source edit MUST NOT leak into existing team runtime copy");
 
-  // Deleting workspace strategy folder falls back cleanly to global complete strategy (fresh_worker_per_task=true)
+  // Deleting the project source strategy folder does not affect this team's runtime snapshot.
   fs.rmSync(path.join(wsDir, ".agents", "orca-team", "orchestrations", "default"), { recursive: true, force: true });
+  const planAfterDelete = runCli(["roster", "kickoff-plan", "--workspace", wsDir], baseEnv).result;
+  assert.equal(planAfterDelete.fresh_worker_per_task, false);
+  assert.equal(planAfterDelete.fresh_worker_per_task_source, "runtime");
+
+  // Editing the team's runtime copy updates kickoff-plan defaults.
+  const runtimeTrue = JSON.parse(fs.readFileSync(runtimeRoutingPath, "utf8"));
+  runtimeTrue.fresh_worker_per_task = true;
+  fs.writeFileSync(runtimeRoutingPath, JSON.stringify(runtimeTrue, null, 2) + "\n");
   const planTrue = runCli(["roster", "kickoff-plan", "--workspace", wsDir], baseEnv).result;
   assert.equal(planTrue.fresh_worker_per_task, true);
-  assert.equal(planTrue.fresh_worker_per_task_source, "global");
+  assert.equal(planTrue.fresh_worker_per_task_source, "runtime");
 
   // Confirm kickoff with fresh_worker_per_task: true
   const confirmed = runCli(["roster", "kickoff-confirm", "--workspace", wsDir, "--plan-hash", planTrue.plan_hash, "--worktree-choice", "local"], baseEnv).result;
@@ -771,9 +810,13 @@ test("fresh_worker_per_task policy configures global/workspace routing, injects 
   ], pmEnv).result;
   assert.ok(d2.delivery?.messageId || d2.messageId);
 
-  // When policy is switched to fresh_worker_per_task: false (reuse mode) and re-confirmed, reusing a worker across tasks IS allowed!
-  runCli(["setup", "set-policy", "--scope", "workspace", "--workspace", wsDir, "--fresh-worker-per-task", "false", "--apply"], baseEnv);
+  // When runtime policy is switched to fresh_worker_per_task: false (reuse mode) and re-confirmed, reusing a worker across tasks IS allowed!
+  const runtimeReuse = JSON.parse(fs.readFileSync(runtimeRoutingPath, "utf8"));
+  runtimeReuse.fresh_worker_per_task = false;
+  fs.writeFileSync(runtimeRoutingPath, JSON.stringify(runtimeReuse, null, 2) + "\n");
   const planReuse = runCli(["roster", "kickoff-plan", "--workspace", wsDir], baseEnv).result;
+  assert.equal(planReuse.fresh_worker_per_task, false);
+  assert.equal(planReuse.fresh_worker_per_task_source, "runtime");
   runCli(["roster", "kickoff-confirm", "--workspace", wsDir, "--plan-hash", planReuse.plan_hash, "--worktree-choice", "local"], baseEnv);
   const reuseAllowed = runCli([
     "dispatch", "--workspace", wsDir,
@@ -1292,8 +1335,9 @@ test("roster reset closes standby terminals, guards unfinished dispatches, repor
 });
 
 test("Astra P1-1 & P1-2: failed kickoff-confirm --save-scope leaves routing untouched, default_skills persist, whole-table does not unlock gated phase, and in-session selections survive phase confirmation", (t) => {
-  const { homeDir, wsDir, statePath, baseEnv } = createCliFixture(t);
+  const { homeDir, wsDir, statePath, baseEnv, bind } = createCliFixture(t);
   const wsRoutingPath = path.join(wsDir, ".agents", "orca-team", "orchestrations", "default", "routing.json");
+  const runtimeRoutingPath = path.join(homeDir, ".agents", "orca-team", "runtime", bind.result.workspace_key, "orchestrations", "default", "routing.json");
 
   // 1. Unauthorized caller attempting kickoff-confirm --save-scope MUST fail with ZERO routing/roster side effects!
   const st = readState(statePath);
@@ -1347,11 +1391,12 @@ test("Astra P1-1 & P1-2: failed kickoff-confirm --save-scope leaves routing unto
   assert.equal(fs.existsSync(wsRoutingPath), false);
   assert.equal(fs.existsSync(wsMattRoutingPath), false);
 
-  // 4. Valid kickoff-confirm --save-scope atomically persists roles + default_skills + fresh_worker_per_task and does NOT go stale!
+  // 4. Valid kickoff-confirm --save-scope runtime atomically persists roles + default_skills + fresh_worker_per_task
+  //    into this team's runtime copy and does NOT pollute project/global default seeds or go stale!
   const validSave = runCli([
     "roster", "kickoff-confirm",
     "--workspace", wsDir,
-    "--save-scope", "workspace",
+    "--save-scope", "runtime",
     "--worktree-choice", "local",
     "--schedule-json", JSON.stringify({
       fresh_worker_per_task: true,
@@ -1359,16 +1404,20 @@ test("Astra P1-1 & P1-2: failed kickoff-confirm --save-scope leaves routing unto
     })
   ], baseEnv).result;
   assert.equal(validSave.fresh_worker_per_task, true);
-  const savedRouting = JSON.parse(fs.readFileSync(wsRoutingPath, "utf8"));
+  const savedRouting = JSON.parse(fs.readFileSync(runtimeRoutingPath, "utf8"));
   assert.equal(savedRouting.fresh_worker_per_task, true);
   assert.deepEqual(savedRouting.roles.frontend.default_skills, ["playwright-cli"]);
+  assert.equal(fs.existsSync(wsRoutingPath), false, "--save-scope runtime MUST NOT create workspace default routing.json");
   const feOpened = runCli(["router", "open", "--workspace", wsDir, "--role", "frontend", "--json"], baseEnv).result;
   assert.equal(feOpened.opened_count, 1);
 
-  // 5. Per ADR 0006: mutating fresh_worker_per_task on disk updates kickoff-plan defaults without mutating active round's Session Schedule!
-  runCli(["setup", "set-policy", "--scope", "workspace", "--workspace", wsDir, "--fresh-worker-per-task", "false", "--apply"], baseEnv);
+  // 5. Per ADR 0006: mutating fresh_worker_per_task in the team runtime copy updates kickoff-plan defaults without mutating active round's Session Schedule!
+  const runtimePolicyPatch = JSON.parse(fs.readFileSync(runtimeRoutingPath, "utf8"));
+  runtimePolicyPatch.fresh_worker_per_task = false;
+  fs.writeFileSync(runtimeRoutingPath, JSON.stringify(runtimePolicyPatch, null, 2) + "\n");
   const planAfterPolicy = runCli(["roster", "kickoff-plan", "--workspace", wsDir], baseEnv).result;
   assert.equal(planAfterPolicy.fresh_worker_per_task, false);
+  assert.equal(planAfterPolicy.fresh_worker_per_task_source, "runtime");
   const beOpened = runCli(["router", "open", "--workspace", wsDir, "--role", "backend", "--json"], baseEnv).result;
   assert.equal(beOpened.opened_count, 1);
 
@@ -2069,7 +2118,8 @@ function walkAllFiles(dir) {
 }
 
 test("setup form lists all configurable items (default global scope, per-pack independent routing, active_pack, fresh_worker_per_task, role table) and setup pack use honors --scope and configured gate", (t) => {
-  const { homeDir, wsDir, baseEnv } = createCliFixture(t);
+  const { homeDir, wsDir, baseEnv, bind } = createCliFixture(t);
+  const runtimeDefaultRoutingPath = path.join(homeDir, ".agents", "orca-team", "runtime", bind.result.workspace_key, "orchestrations", "default", "routing.json");
 
   // Configure non-default policy, skill, disabled role on default pack ONLY
   runCli(["setup", "set-policy", "--scope", "global", "--pack", "default", "--fresh-worker-per-task", "true", "--apply"], baseEnv);
@@ -2168,6 +2218,14 @@ test("setup form lists all configurable items (default global scope, per-pack in
   // Adding a deputy PM and a deputy reviewer shows (主) before (副) cleanly without candidate IDs, in BOTH setup form AND kickoff-plan!
   runCli(["setup", "set-role", "--scope", "global", "--pack", "default", "--role", "pm", "--candidate", "co_claude", "--agent", "claude", "--apply"], baseEnv);
   runCli(["setup", "set-role", "--scope", "global", "--pack", "default", "--role", "reviewer", "--candidate", "agy", "--agent", "antigravity", "--review-lead", "agy", "--review-participant", "agy", "--review-participant", "codex", "--apply"], baseEnv);
+  // setup form previews source defaults, while this live team's kickoff-plan reads its runtime routing copy.
+  const runtimeDefaultRouting = JSON.parse(fs.readFileSync(runtimeDefaultRoutingPath, "utf8"));
+  runtimeDefaultRouting.roles.pm = runtimeDefaultRouting.roles.pm || {};
+  runtimeDefaultRouting.roles.pm.candidates = { ...(runtimeDefaultRouting.roles.pm.candidates || {}), co_claude: { enabled: true, agent: "claude" } };
+  runtimeDefaultRouting.roles.reviewer = runtimeDefaultRouting.roles.reviewer || {};
+  runtimeDefaultRouting.roles.reviewer.candidates = { ...(runtimeDefaultRouting.roles.reviewer.candidates || {}), agy: { enabled: true, agent: "antigravity" } };
+  runtimeDefaultRouting.roles.reviewer.default_review = { lead: "agy", participants: ["agy", "codex"] };
+  fs.writeFileSync(runtimeDefaultRoutingPath, JSON.stringify(runtimeDefaultRouting, null, 2) + "\n");
   const pmDeputyMd = runCli(["setup", "form", "--workspace", wsDir, "--pack", "default"], baseEnv).result.markdown_form;
   assert.match(pmDeputyMd, /\| `pm\(主\)` \| 按需动态启用 \| `codex` \|.*最少1主0副，可以多副，主角色接管副角色统一汇总报告 \|/);
   assert.match(pmDeputyMd, /\| `pm\(副\)` \| 按需动态启用 \| `claude` \|.*副角色/);
@@ -2489,4 +2547,135 @@ test("setup ui opens temporary loopback configurator without Orca tab, writes dr
   })).json();
   assert.equal(cancelRes.ok, true);
   assert.equal(fs.existsSync(started2.draft_file), false);
+});
+
+test("mid-round edits to per-team runtime routing.json immediately govern open, handoff, dispatch skills/policy, status, and kickoff-plan without re-confirming", (t) => {
+  const { homeDir, wsDir, statePath, baseEnv, bind } = createCliFixture(t);
+  runCli(["setup", "init", "--scope", "global", "--pack", "mattpocock", "--apply"], baseEnv);
+  const runtimeMattRoutingPath = path.join(
+    homeDir, ".agents", "orca-team", "runtime", bind.result.workspace_key, "orchestrations", "mattpocock", "routing.json"
+  );
+  const globalMattRoutingPath = path.join(homeDir, ".agents", "orca-team", "orchestrations", "mattpocock", "routing.json");
+
+  // 1. Start mattpocock round and confirm kickoff + implementation with gpt-6.3-astra & reviewer codex+claude
+  runCli(["round", "start", "--workspace", wsDir, "--pack", "mattpocock", "--title", "路由热更回归"], baseEnv);
+  const initSchedule = {
+    fresh_worker_per_task: false,
+    roles: {
+      pm: { candidate_id: "codex", agent: "codex", model: "gpt-6.3-astra", surface: "terminal" },
+      backend: { candidate_id: "codex", agent: "codex", model: "gpt-6.3-astra", surface: "terminal", default_skills: [] },
+      merger: { candidate_id: "codex", agent: "codex", model: "gpt-6.3-astra", surface: "terminal" },
+      reviewer: {
+        default_candidate: "codex",
+        candidates: {
+          codex: { enabled: true, agent: "codex", model: "gpt-6.3-astra", surface: "terminal" },
+          claude: { enabled: true, agent: "claude", surface: "terminal" }
+        }
+      }
+    }
+  };
+  runCli([
+    "roster", "kickoff-confirm", "--workspace", wsDir, "--pack", "mattpocock",
+    "--phase", "implementation", "--worktree-choice", "local",
+    "--schedule-json", JSON.stringify(initSchedule)
+  ], baseEnv);
+
+  // Confirming with --schedule-json WITHOUT --save-scope MUST persist to runtime routing.json and leave global routing untouched!
+  const runtimeAfterConfirm = JSON.parse(fs.readFileSync(runtimeMattRoutingPath, "utf8"));
+  assert.equal(runtimeAfterConfirm.roles.backend.candidates.codex.model, "gpt-6.3-astra");
+  assert.equal(runtimeAfterConfirm.roles.merger.candidates.codex.model, "gpt-6.3-astra");
+  const globalAfterConfirm = JSON.parse(fs.readFileSync(globalMattRoutingPath, "utf8"));
+  assert.notEqual(globalAfterConfirm.roles.backend.candidates.codex.model, "gpt-6.3-astra");
+
+  // Launch initial PM + backend -> launches with gpt-6.3-astra
+  const pmOpen = runCli(["router", "open", "--workspace", wsDir, "--pack", "mattpocock", "--role", "pm", "--json"], baseEnv).result;
+  const beOld = runCli(["router", "open", "--workspace", wsDir, "--pack", "mattpocock", "--role", "backend", "--json"], baseEnv).result;
+  assert.equal(beOld.opened[0].member.model, "gpt-6.3-astra");
+
+  // 2. Directly edit THIS team's on-disk runtime routing.json mid-round WITHOUT running kickoff-confirm:
+  //    switch codex models to gpt-6.1-sol, reviewer to codex + agy (gemini-4-neon xhigh), add backend default_skills=["tdd"], fresh_worker_per_task=true
+  const tddSkillDir = path.join(homeDir, ".agents", "skills", "tdd");
+  fs.mkdirSync(tddSkillDir, { recursive: true });
+  fs.writeFileSync(path.join(tddSkillDir, "SKILL.md"), "---\nname: tdd\ndescription: test\n---\n");
+
+  const updatedRuntime = JSON.parse(fs.readFileSync(runtimeMattRoutingPath, "utf8"));
+  updatedRuntime.fresh_worker_per_task = true;
+  updatedRuntime.roles.backend.candidates.codex.model = "gpt-6.1-sol";
+  updatedRuntime.roles.backend.default_skills = ["tdd"];
+  updatedRuntime.roles.merger.candidates.codex.model = "gpt-6.1-sol";
+  updatedRuntime.roles.reviewer = {
+    enabled: true,
+    default_active: false,
+    default_candidate: "codex",
+    default_skills: [],
+    default_review: { lead: "codex", participants: ["codex", "agy"] },
+    candidates: {
+      codex: { enabled: true, agent: "codex", model: "gpt-6.1-sol", surface: "terminal" },
+      agy: { enabled: true, agent: "antigravity", model: "gemini-4-neon", effort: "xhigh", surface: "terminal" }
+    }
+  };
+  fs.writeFileSync(runtimeMattRoutingPath, JSON.stringify(updatedRuntime, null, 2) + "\n");
+
+  // 3. New opens IMMEDIATELY launch with gpt-6.1-sol & reviewer codex+agy without re-confirming!
+  const beNew = runCli(["member", "open", "--workspace", wsDir, "--pack", "mattpocock", "--role", "backend", "--json"], baseEnv).result;
+  assert.equal(beNew.opened[0].member.model, "gpt-6.1-sol");
+  const mergerNew = runCli(["member", "open", "--workspace", wsDir, "--pack", "mattpocock", "--role", "merger", "--json"], baseEnv).result;
+  assert.equal(mergerNew.opened[0].member.model, "gpt-6.1-sol");
+  const revNew = runCli([
+    "router", "open", "--workspace", wsDir, "--pack", "mattpocock", "--role", "reviewer",
+    "--candidate", "codex", "--candidate", "agy", "--lead", "codex", "--json"
+  ], baseEnv).result;
+  assert.equal(revNew.opened_count, 2);
+  assert.equal(revNew.opened[0].member.agent, "codex");
+  assert.equal(revNew.opened[0].member.model, "gpt-6.1-sol");
+  assert.equal(revNew.opened[1].member.agent, "antigravity");
+  assert.equal(revNew.opened[1].member.model, "gemini-4-neon-xhigh");
+  assert.equal(revNew.opened[1].member.effort, null);
+
+  // Removed candidate (`claude`) from runtime routing.json is rejected immediately, and surface spoofing is still blocked!
+  const removedCand = runCli(["router", "open", "--workspace", wsDir, "--pack", "mattpocock", "--role", "reviewer", "--candidate", "claude", "--json"], baseEnv, { expectOk: false });
+  assert.equal(removedCand.error.code, "ERR_CANDIDATE_NOT_FOUND");
+  const badSurf = runCli(["router", "open", "--workspace", wsDir, "--pack", "mattpocock", "--role", "backend", "--surface", "chat", "--json"], baseEnv, { expectOk: false });
+  assert.equal(badSurf.error.code, "ERR_KICKOFF_PLAN_MISMATCH");
+
+  // 4. Handoff of the OLD gpt-6.3-astra backend seat immediately spawns gen=2 with gpt-6.1-sol!
+  const hoReq = runCli(["handoff", "request", "--workspace", wsDir, "--seat", beOld.opened[0].seat.seat_id, "--reason", "upgrade"], baseEnv).result;
+  const oldBeEnv = memberCliEnv(baseEnv, beOld.opened[0].member);
+  const snapFile = path.join(wsDir, "..", "hot-route-snap.txt");
+  fs.writeFileSync(snapFile, [
+    "schema: orca-team/packet/v1", "kind: receipt", "packet_id: pkt_hot_ho",
+    `workspace_key: ${bind.result.workspace_key}`, `from_address: ${beOld.opened[0].member.address}`,
+    `handoff_id: ${hoReq.handoff.handoff_id}`, `in_reply_to_packet: ${hoReq.packet_id}`,
+    "phase: completed", "writes_frozen: true", "detached_writers_stopped: true", "",
+    "## 已完成\n完成。\n## 未完成\n无。\n## 已改文件与未提交状态\n无。\n## 已停后台写者\n无。\n## 已知风险与阻塞\n无。\n## 下一步与验证命令\n运行测试。"
+  ].join("\n"));
+  const hoReply = runCli(["mail", "reply", "--workspace", wsDir, "--msg-id", hoReq.delivery.messageId, "--packet-file", snapFile], oldBeEnv).result;
+  const replaced = runCli([
+    "handoff", "replace", "--workspace", wsDir,
+    "--handoff-id", hoReq.handoff.handoff_id,
+    "--source-msg-id", hoReply.messageId
+  ], baseEnv).result;
+  assert.equal(replaced.member.gen, 2);
+  assert.equal(replaced.member.model, "gpt-6.1-sol");
+
+  // 5. Dispatch immediately uses updated default_skills (tdd) & fresh_worker_per_task=true from runtime routing.json!
+  const pmEnv = memberCliEnv(baseEnv, pmOpen.opened[0].member);
+  runCli(["member", "assign-task", "--workspace", wsDir, "--task", "t_hot", "--member", pmOpen.opened[0].member.member_id], baseEnv);
+  const disp = runCli([
+    "dispatch", "--workspace", wsDir, "--pack", "mattpocock",
+    "--to", beNew.opened[0].member.member_id, "--task", "t_hot", "--body", "按新路由开发"
+  ], pmEnv).result;
+  const dispMail = readState(statePath).messages.find((m) => m.id === (disp.delivery?.messageId || disp.messageId));
+  assert.match(dispMail.body, /active_skills: \["tdd"\]/);
+  assert.match(dispMail.body, /本单激活技能：tdd/);
+  assert.match(dispMail.body, /不复用身份|fresh_worker_per_task=true/);
+
+  // 6. status & kickoff-plan both immediately reflect the live runtime routing.json!
+  const st = runCli(["status", "--workspace", wsDir, "--pack", "mattpocock"], baseEnv).result;
+  assert.equal(st.session_schedule.fresh_worker_per_task, true);
+  assert.equal(st.session_schedule.roles.backend.candidates.codex.model, "gpt-6.1-sol");
+  assert.equal(st.session_schedule.roles.reviewer.candidates.agy.model, "gemini-4-neon-xhigh");
+  const plan = runCli(["roster", "kickoff-plan", "--workspace", wsDir, "--pack", "mattpocock"], baseEnv).result;
+  assert.match(plan.markdown_plan, /gpt-6\.1-sol/);
+  assert.match(plan.markdown_plan, /gemini-4-neon-xhigh/);
 });

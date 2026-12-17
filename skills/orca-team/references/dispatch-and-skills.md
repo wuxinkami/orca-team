@@ -15,7 +15,7 @@ node "$team_cli" mail quick-send --workspace "$workspace" --to "$member" \
 
 ## 技能
 
-普通派工先用已确认的分工表，否则读 `routing.json` 的岗位默认技能。续派用 `--continues-packet`，未另指定技能或模式时沿用原单。动作技能见 `manifest.json` 的 `action_skills`，必需技能不可移除。
+普通派工读本团队临时路由（`status` 返回的 `runtime_routing_file`，即 `~/.agents/orca-team/runtime/<workspaceKey>/orchestrations/<策略>/routing.json`）的岗位默认技能。续派用 `--continues-packet`，未另指定技能或模式时沿用原单。动作技能见 `manifest.json` 的 `action_skills`，必需技能不可移除。
 
 | `--active-skills-mode` | 作用 |
 | --- | --- |

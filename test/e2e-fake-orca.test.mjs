@@ -646,14 +646,14 @@ test("a PM dispatches a writer, the successor verifies native handoff mail, and 
   const closeRetry = runCli(["handoff", "close-old", "--workspace", wsDir, "--handoff-id", hoId, "--stop-msg-id", aMsgId], secEnv);
   assert.equal(closeRetry.result.stage, "closed_old");
 
-  const patchFile = path.join(root, "disabled-candidate.json");
-  fs.writeFileSync(patchFile, JSON.stringify({ backend: { candidates: { paused: { agent: "codex", enabled: false } } } }));
-  runCli(["setup", "set-role", "--scope", "workspace", "--workspace", wsDir, "--from-json", patchFile, "--apply"], secEnv);
+  // Mid-team routing edits live in this team's runtime copy and take effect immediately; source defaults are only initial seeds.
+  const runtimeRoutingPath = path.join(homeDir, ".agents", "orca-team", "runtime", bindRes.result.workspace_key, "orchestrations", "default", "routing.json");
+  const runtimeRouting = JSON.parse(fs.readFileSync(runtimeRoutingPath, "utf8"));
+  runtimeRouting.roles.backend.candidates = runtimeRouting.roles.backend.candidates || {};
+  runtimeRouting.roles.backend.candidates.paused = { agent: "codex", enabled: false };
+  fs.writeFileSync(runtimeRoutingPath, JSON.stringify(runtimeRouting, null, 2) + "\n");
   const launchesBefore = hostCalls(logPath).filter(args => args[0] === "agent" && args[1] === "launch").length;
-  // Mid-round disk edit is NOT injected into active Session Schedule until re-confirmed
-  expectCliError(["handoff", "spawn-successor", "--workspace", wsDir, "--handoff-id", hoId, "--candidate", "paused"],
-    secEnv, "ERR_CANDIDATE_NOT_FOUND");
-  runCli(["roster", "kickoff-confirm", "--workspace", wsDir, "--phase=all", "--worktree-choice=local"], secEnv);
+  // Mid-round runtime edit takes effect immediately without re-running kickoff-confirm.
   expectCliError(["handoff", "spawn-successor", "--workspace", wsDir, "--handoff-id", hoId, "--candidate", "paused"],
     secEnv, "ERR_CANDIDATE_DISABLED");
   assert.equal(hostCalls(logPath).filter(args => args[0] === "agent" && args[1] === "launch").length, launchesBefore);
@@ -835,9 +835,15 @@ test("a PM dispatches a writer, the successor verifies native handoff mail, and 
   const loggedArgs = hostCalls(logPath);
   assert.ok(loggedArgs.some((a) => a[0] === "terminal" && a[1] === "close" && !a.includes("--worktree")));
   assert.ok(loggedArgs.some((a) => a[0] === "orchestration" && a[1] === "send" && a.includes("--full")));
-  // One send each for dispatch, freeze, verification and successor dispatch. The PM retry did not send twice.
+  // One send each for dispatch, freeze, verification and successor dispatch (PM retry did not send twice),
+  // plus automatic handoff-completion identity broadcasts to the 2 other live teammates (PM + reviewer).
   const sendCalls = loggedArgs.filter((a) => a[0] === "orchestration" && a[1] === "send");
-  assert.equal(sendCalls.length, 4);
+  const broadcastSends = sendCalls.filter((a) => {
+    const idx = a.indexOf("--subject");
+    return idx >= 0 && String(a[idx + 1] || "").startsWith("成员换代通知:");
+  });
+  assert.equal(broadcastSends.length, 2);
+  assert.equal(sendCalls.length - broadcastSends.length, 4);
 });
 
 test("one router command opens two standby PMs and reports the count when only one window opens", t => {

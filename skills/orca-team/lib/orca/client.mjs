@@ -195,10 +195,48 @@ export function buildCloseWorktreeTerminalsArgs({ worktree, environment } = {}) 
   return args;
 }
 
+export function buildCreateTerminalArgs({
+  worktree = null,
+  environment = null,
+  title = null,
+  command = null,
+  shell = null,
+  focus = false,
+  keepOpen = false
+} = {}) {
+  const args = ["terminal", "create"];
+  if (worktree && String(worktree).trim()) {
+    args.push("--worktree", String(worktree).trim());
+  }
+  if (environment && String(environment).trim()) {
+    args.push("--environment", String(environment).trim());
+  }
+  if (title && String(title).trim()) {
+    args.push("--title", String(title).trim());
+  }
+  if (command && String(command).trim()) {
+    args.push("--command", String(command).trim());
+  }
+  if (shell && String(shell).trim()) {
+    args.push("--shell", String(shell).trim());
+  }
+  if (focus) args.push("--focus");
+  if (keepOpen) args.push("--keep-open");
+  args.push("--json");
+  return args;
+}
+
 export function validateSendMailArgs(options = {}) {
-  const { to, type = "question", subject, bodyFile } = options;
+  const { to, from = null, type = "question", subject, bodyFile } = options;
   if (!to || typeof to !== "string" || !to.trim()) {
     throw new OrcaTeamError("ERR_MISSING_RECIPIENT", "orchestration send requires --to.");
+  }
+  let cleanFrom = null;
+  if (from !== null && from !== undefined) {
+    if (typeof from !== "string" || !from.trim() || from.trim().startsWith("-") || /\s/.test(from.trim())) {
+      throw new OrcaTeamError("ERR_INVALID_SENDER", `Invalid --from sender handle: "${from}".`, { from });
+    }
+    cleanFrom = from.trim();
   }
   if (FORBIDDEN_PEER_MAIL_TYPES.has(type) || !ALLOWED_PEER_MAIL_TYPES.has(type)) {
     throw new OrcaTeamError(
@@ -213,23 +251,28 @@ export function validateSendMailArgs(options = {}) {
   if (!bodyFile || typeof bodyFile !== "string" || !bodyFile.trim()) {
     throw new OrcaTeamError("ERR_MISSING_BODY_FILE", "orchestration send requires --body-file.");
   }
-  return { ...options, to: to.trim(), type, subject: subject.trim() };
+  return { ...options, to: to.trim(), ...(cleanFrom ? { from: cleanFrom } : {}), type, subject: subject.trim() };
 }
 
 export function buildSendMailArgs(options = {}) {
-  const { to, type, subject, bodyFile, retryRequest, threadId, full = true } = validateSendMailArgs(options);
+  const { to, from, type, subject, bodyFile, retryRequest, threadId, full = true } = validateSendMailArgs(options);
   const args = [
     "orchestration",
     "send",
     "--to",
-    to,
+    to
+  ];
+  if (from) {
+    args.push("--from", from);
+  }
+  args.push(
     "--type",
     type,
     "--subject",
     subject,
     "--body-file",
     bodyFile
-  ];
+  );
   if (threadId) {
     args.push("--thread-id", threadId);
   }
@@ -634,6 +677,7 @@ export function createOrcaClient({ command, source = null, runner = defaultRunne
     },
     terminalShow: (handle, opts = {}) => execJson(["terminal", "show", "--terminal", handle, "--json"], opts),
     launchAgent: (opts) => execJson(buildLaunchArgs(opts)),
+    createTerminal: (opts) => execJson(buildCreateTerminalArgs(opts)),
     renameMember: (opts) => execJson(buildRenameArgs(opts)),
     closeTerminal: (handle) => execJson(buildCloseTerminalArgs(handle)),
     closeWorktreeTerminals: (opts) => execJson(buildCloseWorktreeTerminalsArgs(opts)),

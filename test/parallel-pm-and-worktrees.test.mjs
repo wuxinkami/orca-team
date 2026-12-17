@@ -13,7 +13,18 @@ const REPO_ROOT = path.resolve(__dirname, "..");
 const CLI_PATH = path.join(REPO_ROOT, "skills", "orca-team", "scripts", "orca-team.mjs");
 
 const childEnv = { ...process.env };
-for (const key of ["ORCA_TAB_ID", "ORCA_WORKTREE_ID", "ORCA_TERMINAL_HANDLE", "ORCA_PANE_KEY", "ORCA_AGENT_SESSION_ID"]) {
+for (const key of [
+  "ORCA_TAB_ID",
+  "ORCA_WORKTREE_ID",
+  "ORCA_TERMINAL_HANDLE",
+  "ORCA_PANE_KEY",
+  "ORCA_AGENT_SESSION_ID",
+  "ANTIGRAVITY_SOURCE_METADATA",
+  "CODEX_THREAD_ID",
+  "ORCA_TEAM_PROVIDER_SESSION_ID",
+  "ORCA_TEAM_PROVIDER_SESSION_PATH",
+  "ORCA_TEAM_PROVIDER_SESSION_AGENT"
+]) {
   delete childEnv[key];
 }
 

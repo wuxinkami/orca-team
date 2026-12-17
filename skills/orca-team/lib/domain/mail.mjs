@@ -10,7 +10,7 @@ import { OrcaTeamError } from "../core/errors.mjs";
 import { acquireWorkspaceLock, atomicWriteJson, readJsonIfExists } from "../core/lock-store.mjs";
 import { safeJoinUnder, validateSafeId } from "../core/paths.mjs";
 import { callerMatchesRecord, sessionRefsMatch } from "../orca/identity.mjs";
-import { assertRuntimeConsistent, beginPendingOp, finishPendingOp } from "../runtime/intents.mjs";
+import { assertRuntimeConsistent, beginPendingOp, finishPendingOp, readPendingOps } from "../runtime/intents.mjs";
 import { isRoleName } from "../packs/manifest.mjs";
 import { loadPackForPreview, normalizePackRole } from "../packs/registry.mjs";
 import { parsePacket } from "../protocol/packet.mjs";
@@ -124,17 +124,26 @@ export function verifyPacketBeforeSend({
   const targetMember = resolveTargetMember();
 
   if (h.kind === "handoff") {
-    if (!isVerifiedOnDutyRouter(roster, caller)) {
-      throw new OrcaTeamError(
-        "ERR_UNAUTHORIZED",
-        "Only the on-duty router may send a handoff stop/snapshot control packet."
-      );
-    }
     if (!h.handoff_id) {
+      if (!isVerifiedOnDutyRouter(roster, caller)) {
+        throw new OrcaTeamError(
+          "ERR_UNAUTHORIZED",
+          "Only the on-duty router or the authorized handoff handler may send a handoff stop/snapshot control packet."
+        );
+      }
       throw new OrcaTeamError("ERR_MISSING_HANDOFF_ID", `Handoff control packet "${h.packet_id}" requires handoff_id.`);
     }
     const hoPath = safeJoinUnder(runtimeDir, "handoffs", `${validateSafeId(h.handoff_id, "handoff_id")}.state.json`);
     const ho = readJsonIfExists(hoPath, null);
+    const isAuthorizedHandoffSender =
+      isVerifiedOnDutyRouter(roster, caller) ||
+      Boolean(ho?.handler && callerMatchesRecord(caller, ho.handler, { allowUnpinnedSession: true }));
+    if (!isAuthorizedHandoffSender) {
+      throw new OrcaTeamError(
+        "ERR_UNAUTHORIZED",
+        "Only the on-duty router or the authorized handoff handler (e.g. active PM) may send a handoff stop/snapshot control packet."
+      );
+    }
     if (!ho || ho.stage !== "freezing") {
       throw new OrcaTeamError(
         "ERR_HANDOFF_CONTROL_MISMATCH",
@@ -149,12 +158,15 @@ export function verifyPacketBeforeSend({
       );
     }
     const oldMem = roster?.members?.[ho.old_member_id] || null;
-    const seat = oldMem?.seat_id ? roster?.seats?.[oldMem.seat_id] : null;
+    const isRouterTarget = ho.target_kind === "router";
+    const seat = !isRouterTarget && oldMem?.seat_id ? roster?.seats?.[oldMem.seat_id] : null;
+    const bindingMatches = isRouterTarget
+      ? Boolean(roster?.router_handoff_id === h.handoff_id && roster?.router?.member_id === oldMem?.member_id)
+      : Boolean(seat?.handoff_id === h.handoff_id && seat?.current_member_id === oldMem?.member_id);
     if (
       !oldMem ||
       oldMem.status !== "pending_handoff" ||
-      seat?.handoff_id !== h.handoff_id ||
-      seat?.current_member_id !== oldMem.member_id ||
+      !bindingMatches ||
       oldMem.address !== targetAddr ||
       ho.old_address !== targetAddr ||
       (h.to_member && h.to_member !== oldMem.member_id) ||
@@ -213,6 +225,25 @@ export function verifyPacketBeforeSend({
   };
 }
 
+function assertNoActiveLifecycleReservationForRecipient(runtimeDir, { memberId = null, seatId = null, address = null } = {}) {
+  if (!runtimeDir) return;
+  const pending = readPendingOps(runtimeDir);
+  const blocking = Object.values(pending.ops || {}).find((op) => {
+    if (!op || (op.kind !== "member_resume" && op.kind !== "member_close")) return false;
+    if (memberId && op.member_id === memberId) return true;
+    if (seatId && op.seat_id && op.seat_id === seatId) return true;
+    if (address && op.address && op.address === address) return true;
+    return false;
+  });
+  if (blocking) {
+    throw new OrcaTeamError(
+      "ERR_RECIPIENT_NOT_DELIVERABLE",
+      `Recipient "${memberId || address}" has an active "${blocking.kind}" operation in progress (${blocking.op_id}); wait before sending mail.`,
+      { op_id: blocking.op_id, kind: blocking.kind, memberId, seatId, address }
+    );
+  }
+}
+
 export function beginLockedMailDelivery({
   runtimeDir,
   packetId,
@@ -240,6 +271,11 @@ export function beginLockedMailDelivery({
         overrideTo: verifySend.overrideTo || null,
         liveDeliverableAddresses: verifySend.liveDeliverableAddresses || null,
         requireSnapshot: verifySend.requireSnapshot !== false
+      });
+      assertNoActiveLifecycleReservationForRecipient(runtimeDir, {
+        memberId: verified.targetMember?.member_id || verified.parsed?.header?.to_member || null,
+        seatId: verified.targetMember?.seat_id || verified.parsed?.header?.seat_id || null,
+        address: verified.to || verifySend.overrideTo || null
       });
     }
 
@@ -514,7 +550,13 @@ export async function fetchInboundMessageById({ orcaClient, callerAddress, calle
 function liveRecipients(view) {
   const entries = [];
   if (view.router && view.router.live_on_host !== false) {
-    entries.push({ ...view.router, role: "router" });
+    const routerRefOk =
+      !view.router.session_ref ||
+      !view.router.live_session_ref ||
+      sessionRefsMatch(view.router.session_ref, view.router.live_session_ref, { allowUnpinnedSession: true });
+    if (routerRefOk) {
+      entries.push({ ...view.router, role: "router" });
+    }
   }
   for (const seat of view.seats || []) {
     const member = seat.current_member;
@@ -663,6 +705,11 @@ export async function replyPacketMail({ ctx, rawText, msgId, stage, retryRequest
 export async function sendLightMail({ ctx, recipient, subject, body, type = "status", replyTo, retryRequest, verbatimUserTask = false }) {
   validateLightMail({ subject, type, body });
   if (!verbatimUserTask) assertNoReceiptHeaders(body);
+  assertNoActiveLifecycleReservationForRecipient(ctx?.runtimeDir, {
+    memberId: recipient?.member_id || null,
+    seatId: recipient?.seat_id || null,
+    address: recipient?.address || null
+  });
   const options = { to: recipient.address, subject, type, bodyFile: mailBodyPath(ctx.runtimeDir), retryRequest, full: true };
   if (replyTo) {
     const original = await fetchInboundMessageById({ orcaClient: ctx.orcaClient, callerAddress: ctx.caller.address,

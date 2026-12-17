@@ -4,7 +4,9 @@ import { readJsonIfExists } from "../core/lock-store.mjs";
 import { sessionRefsMatch } from "../orca/identity.mjs";
 import { readPendingOps } from "../runtime/intents.mjs";
 import { readRoster } from "../runtime/roster-store.mjs";
-import { getPackKickoffConfirmation } from "./kickoff.mjs";
+import { buildCanonicalSchedule, getPackKickoffConfirmation } from "./kickoff.mjs";
+import { getRuntimeRoutingPath, resolveKeepaliveConfig } from "../config/routing.mjs";
+import { getKeepaliveDaemonStatus } from "./keepalive.mjs";
 import { listRoster } from "./roster.mjs";
 import { listPresetPacks, listRunnablePacks } from "../packs/registry.mjs";
 import { roundParticipants } from "../runtime/session-log.mjs";
@@ -35,7 +37,7 @@ function syncState(member, verified) {
   return "synced";
 }
 
-export async function teamStatus({ workspace, runtimeDir, orcaClient, pack, activePackSource = null, homeDir = null }) {
+export async function teamStatus({ workspace, runtimeDir, orcaClient, pack, effective = null, activePackSource = null, activeStrategyScope = null, homeDir = null }) {
   let live;
   try {
     live = await listRoster({ workspace, runtimeDir, orcaClient, pack });
@@ -51,11 +53,37 @@ export async function teamStatus({ workspace, runtimeDir, orcaClient, pack, acti
   const runnablePacks = listRunnablePacks({ homeDir: homeDir || undefined, workspaceRoot: workspace?.workspaceRoot || null });
   const presetTemplates = listPresetPacks();
   const activePackId = pack?.pack_id || activeRound?.pack_id || null;
+  const runtimeRoutingFile = activePackId && runtimeDir ? getRuntimeRoutingPath(runtimeDir, activePackId) : null;
   const sessionSchedule = activePackId ? getPackKickoffConfirmation(stored, activePackId) : null;
+  const liveSchedule = (sessionSchedule && effective?.roles && pack && effective.pack?.pack_id === activePackId)
+    ? buildCanonicalSchedule({ effective, pack })
+    : null;
+  let keepaliveSummary = null;
+  if (homeDir) {
+    try {
+      const kaCfg = resolveKeepaliveConfig({ homeDir, workspaceRoot: workspace?.workspaceRoot || null });
+      const kaDaemon = getKeepaliveDaemonStatus({ homeDir });
+      keepaliveSummary = {
+        active: kaCfg.active,
+        default_minutes: kaCfg.default_minutes,
+        agents: kaCfg.agents,
+        roles: kaCfg.roles,
+        poll_interval_seconds: kaCfg.poll_interval_seconds,
+        daemon_running: kaDaemon.running,
+        daemon_pid: kaDaemon.pid,
+        ui_url: kaDaemon.ui_url
+      };
+    } catch {
+      keepaliveSummary = null;
+    }
+  }
   return {
     workspace_key: workspace.key,
     active_pack: activePackId,
     active_pack_source: activePackSource ?? activeRound?.pack_source ?? "config",
+    active_strategy_scope: activeStrategyScope,
+    runtime_routing_file: runtimeRoutingFile,
+    runtime_routing_present: runtimeRoutingFile ? fs.existsSync(runtimeRoutingFile) : false,
     active_pack_dir: pack?.pack_dir || null,
     active_pack_orchestration_path: pack?.orchestration_path || null,
     active_pack_configured: pack ? !pack.is_preset_template : false,
@@ -66,11 +94,11 @@ export async function teamStatus({ workspace, runtimeDir, orcaClient, pack, acti
           confirmation_id: sessionSchedule.confirmation_id,
           pack_id: sessionSchedule.pack_id || activePackId,
           round_id: sessionSchedule.round_id || active_round_id,
-          plan_hash: sessionSchedule.plan_hash,
+          plan_hash: liveSchedule ? liveSchedule.plan_hash : sessionSchedule.plan_hash,
           confirmed_phases: sessionSchedule.confirmed_phases || [],
-          fresh_worker_per_task: Boolean(sessionSchedule.fresh_worker_per_task),
+          fresh_worker_per_task: liveSchedule ? Boolean(liveSchedule.fresh_worker_per_task) : Boolean(sessionSchedule.fresh_worker_per_task),
           confirmed_at: sessionSchedule.confirmed_at,
-          roles: sessionSchedule.approved_schedule?.roles || {}
+          roles: liveSchedule ? liveSchedule.schedule.roles : (sessionSchedule.approved_schedule?.roles || {})
         }
       : null,
     available_packs: runnablePacks,
@@ -83,6 +111,7 @@ export async function teamStatus({ workspace, runtimeDir, orcaClient, pack, acti
     reclaim_candidates: live.reclaim_candidates || [],
     pending_operations: Object.values(readPendingOps(runtimeDir).ops),
     handoffs: activeRecords(runtimeDir, "handoffs", ".state.json", record => record.stage !== "completed"),
-    reviews: activeRecords(runtimeDir, "reviews", ".json", record => !record.summarized)
+    reviews: activeRecords(runtimeDir, "reviews", ".json", record => !record.summarized),
+    ...(keepaliveSummary ? { keepalive: keepaliveSummary } : {})
   };
 }

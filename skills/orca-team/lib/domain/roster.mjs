@@ -45,6 +45,69 @@ import { isRoleName, isValidBranchName } from "../packs/manifest.mjs";
 export { buildMinimalLaunchPrompt } from "../packs/registry.mjs";
 import { assertSinglePmReservation, resolveLaunchSeatTier, resolvePolicyPack, selectedPackId } from "./policy.mjs";
 import { findReclaimCandidates, memberKnownAddresses } from "./reclaim-match.mjs";
+import {
+  autoSyncAndRebindTeamFromHost,
+  captureRosterFingerprints,
+  endpointFingerprint,
+  findBindableMemberBySession,
+  lookupEarlySessionObservation,
+  normalizeAgentId
+} from "./session-binding.mjs";
+
+function resolveInitialProviderSession({
+  roster = null,
+  homeDir = null,
+  terminalHandle = null,
+  paneKey = null,
+  agent = null,
+  worktreeId = null,
+  workspaceRoot = null,
+  orcaSessionId = null,
+  explicitId = null,
+  explicitPath = null,
+  explicitAgent = null
+} = {}) {
+  const effHomeDir = homeDir || os.homedir();
+  let provId = explicitId || null;
+  let provPath = explicitPath || null;
+  let provAgent = normalizeAgentId(explicitAgent || agent);
+  let fromObservation = false;
+
+  if (!provId && terminalHandle && terminalHandle.startsWith("term_")) {
+    const obs = lookupEarlySessionObservation({
+      homeDir: effHomeDir,
+      terminalHandle,
+      paneKey,
+      agent: provAgent,
+      worktreeId,
+      workspaceRoot,
+      orcaSessionId
+    });
+    if (obs) {
+      provId = obs.providerSessionId || null;
+      if (!provPath && obs.providerSessionPath) provPath = obs.providerSessionPath;
+      if (!provAgent && obs.agent) provAgent = obs.agent;
+      fromObservation = Boolean(provId || provPath);
+    }
+  }
+
+  if (provId && roster) {
+    const dup = findBindableMemberBySession(roster, {
+      agent: provAgent,
+      providerSessionId: provId
+    });
+    if (dup.status !== "none") {
+      return { fields: {}, fromObservation: false };
+    }
+  }
+
+  const fields = {
+    ...(provId ? { provider_session_id: provId } : {}),
+    ...(provPath ? { provider_session_path: provPath } : {}),
+    ...(provId && provAgent ? { provider_session_agent: provAgent } : {})
+  };
+  return { fields, fromObservation };
+}
 
 const ROLE_LABELS = {
   router: "router",
@@ -146,6 +209,19 @@ export function routerBind({ runtimeDir, workspace, caller, orchestration = null
     const routerSurface = caller.surface || "terminal";
     const routerDeliverable = caller.deliverableAddress || (routerSurface === "terminal" ? (caller.terminalHandle || caller.address) : caller.address);
     const routerMailSender = caller.mailSenderAddress || caller.address;
+    const routerProv = resolveInitialProviderSession({
+      roster: existing,
+      homeDir,
+      terminalHandle: routerSurface === "terminal" ? routerDeliverable : null,
+      paneKey: caller.paneKey || null,
+      agent: caller.agent || null,
+      worktreeId: workspace?.worktreeId || null,
+      workspaceRoot: workspace?.workspaceRoot || null,
+      orcaSessionId: caller.orcaSessionId || null,
+      explicitId: caller.providerSessionId || null,
+      explicitPath: caller.providerSessionPath || null,
+      explicitAgent: caller.providerSessionAgent || null
+    });
 
     const routerRecord = {
       tenure_id: tenureId,
@@ -154,6 +230,7 @@ export function routerBind({ runtimeDir, workspace, caller, orchestration = null
       terminal_handle: routerSurface === "terminal" ? routerDeliverable : null,
       mail_sender_address: routerMailSender,
       orca_session_id: caller.orcaSessionId || null,
+      ...routerProv.fields,
       surface: routerSurface,
       agent: caller.agent || null,
       session_ref: caller.sessionRef || null,
@@ -173,6 +250,7 @@ export function routerBind({ runtimeDir, workspace, caller, orchestration = null
       terminal_handle: routerSurface === "terminal" ? routerDeliverable : null,
       mail_sender_address: routerMailSender,
       orca_session_id: caller.orcaSessionId || null,
+      ...routerProv.fields,
       pty_id: caller.ptyId || null,
       incarnation_id: caller.incarnationId || null,
       pane_key: caller.paneKey || null,
@@ -437,6 +515,19 @@ export async function routerTakeover({
     const takeSurface = caller.surface || "terminal";
     const takeDeliverable = caller.deliverableAddress || (takeSurface === "terminal" ? (caller.terminalHandle || caller.address) : caller.address);
     const takeMailSender = caller.mailSenderAddress || caller.address;
+    const takeProv = resolveInitialProviderSession({
+      roster,
+      homeDir,
+      terminalHandle: takeSurface === "terminal" ? takeDeliverable : null,
+      paneKey: caller.paneKey || null,
+      agent: caller.agent || null,
+      worktreeId: workspace?.worktreeId || roster.worktree_id || null,
+      workspaceRoot: workspace?.workspaceRoot || roster.workspace_root || null,
+      orcaSessionId: caller.orcaSessionId || null,
+      explicitId: caller.providerSessionId || null,
+      explicitPath: caller.providerSessionPath || null,
+      explicitAgent: caller.providerSessionAgent || null
+    });
     roster.router = {
       tenure_id: newTenureId,
       member_id: newMemberId,
@@ -444,6 +535,7 @@ export async function routerTakeover({
       terminal_handle: takeSurface === "terminal" ? takeDeliverable : null,
       mail_sender_address: takeMailSender,
       orca_session_id: caller.orcaSessionId || null,
+      ...takeProv.fields,
       surface: takeSurface,
       agent: caller.agent || null,
       session_ref: caller.sessionRef || null,
@@ -463,6 +555,7 @@ export async function routerTakeover({
       terminal_handle: takeSurface === "terminal" ? takeDeliverable : null,
       mail_sender_address: takeMailSender,
       orca_session_id: caller.orcaSessionId || null,
+      ...takeProv.fields,
       pty_id: caller.ptyId || null,
       incarnation_id: caller.incarnationId || null,
       pane_key: caller.paneKey || null,
@@ -684,6 +777,7 @@ export async function spawnMember({
   let effectivePrePacketId = preAllocatedPacketId;
   let opId;
   let openerRecord = null;
+  let resolvedEffective = effective || null;
   {
     const lock = await acquireLaunchLock(runtimeDir, lockOptions);
     try {
@@ -727,8 +821,10 @@ export async function spawnMember({
           effective,
           homeDir,
           workspaceRoot: workspace?.workspaceRoot || null,
-          packId: effectivePack.pack_id
+          packId: effectivePack.pack_id,
+          runtimeDir
         });
+        resolvedEffective = lockEffective;
         assertKickoffApprovedForLaunch({
           roster,
           pack: effectivePack,
@@ -966,9 +1062,23 @@ export async function spawnMember({
       tab_id: termInfo?.tabId || null,
       leaf_id: termInfo?.leafId || null,
       orca_session_id: termInfo?.orcaSessionId || verified.sessionId || null,
+      ...resolveInitialProviderSession({
+        roster,
+        homeDir,
+        terminalHandle: surface === "terminal" ? verified.handle : null,
+        paneKey: termInfo?.paneKey || verified.paneKey || null,
+        agent: candidate.agent || termInfo?.agentIdentity || null,
+        worktreeId: launchWorkspace.worktreeId || null,
+        workspaceRoot: launchWorkspace.workspaceRoot || null,
+        orcaSessionId: termInfo?.orcaSessionId || verified.sessionId || null
+      }).fields,
       host_id: termInfo?.hostId || workspace?.hostId || null,
       work_epoch: 0,
-      fresh_worker_per_task: Boolean(getPackKickoffConfirmation(roster, packId)?.fresh_worker_per_task),
+      fresh_worker_per_task: Boolean(
+        resolvedEffective?.fresh_worker_per_task ??
+        getPackKickoffConfirmation(roster, packId)?.fresh_worker_per_task ??
+        false
+      ),
       operation_id: launchOperationId,
       session_ref: sessionRef,
       status: promptFailed ? "unverified" : "active",
@@ -1063,6 +1173,9 @@ export async function resolveJoinTargetLiveInstance({ orcaClient, workspace, cal
       terminalHandle,
       mailSender,
       orcaSessionId,
+      providerSessionId: caller.providerSessionId || null,
+      providerSessionPath: caller.providerSessionPath || null,
+      providerSessionAgent: caller.providerSessionAgent || null,
       ptyId: caller.ptyId || null,
       incarnationId: caller.incarnationId || null,
       paneKey: caller.paneKey || null,
@@ -1581,6 +1694,19 @@ export async function joinMember({
       tab_id: targetInfo.tabId,
       leaf_id: targetInfo.leafId,
       orca_session_id: targetInfo.orcaSessionId,
+      ...resolveInitialProviderSession({
+        roster,
+        homeDir,
+        terminalHandle: targetInfo.surface === "terminal" ? targetInfo.terminalHandle : null,
+        paneKey: targetInfo.paneKey || null,
+        agent: targetInfo.agent || null,
+        worktreeId: memberWs.worktreeId || null,
+        workspaceRoot: memberWs.workspaceRoot || null,
+        orcaSessionId: targetInfo.orcaSessionId || null,
+        explicitId: targetInfo.providerSessionId || null,
+        explicitPath: targetInfo.providerSessionPath || null,
+        explicitAgent: targetInfo.providerSessionAgent || null
+      }).fields,
       host_id: targetInfo.hostId,
       work_epoch: 0,
       fresh_worker_per_task: Boolean(prePackConf?.fresh_worker_per_task),
@@ -2155,42 +2281,6 @@ export async function closeMember({
       target = current;
       const packets = scanMemberPackets(runtimeDir, target, { unfinished: Boolean(standbyCheck?.requireStandby) });
       ({ discardedReadonlyPackets, discardedForwardedIds } = checkCloseWork({ pending, packets, target, ctrl, standbyCheck }));
-      if (target.origin === "joined") {
-        if (!stopMsgId || !verifiedStopMessage) {
-          throw new OrcaTeamError(
-            "ERR_JOINED_MEMBER_LOGICAL_RETIRE_REQUIRED",
-            `Member "${target.member_id}" is a user-opened pane that joined this role; orca-team never closes user-opened windows. Have it run "member leave" itself, or collect a bound stop-write reply and pass --stop-msg-id to logically retire it.`,
-            { memberId: target.member_id, surface: target.surface, origin: target.origin, requiresStopMsgId: true }
-          );
-        }
-        verifyChatStopMessage({ runtimeDir, roster, controller: ctrl, target, stopMsgId, verifiedStopMessage, retireRequestId });
-        const retiredAt = new Date().toISOString();
-        target.status = "retired";
-        target.retired_at = retiredAt;
-        target.retirement_kind = "joined_logical_retired";
-        target.window_still_open = true;
-        if (target.surface === "chat") target.chat_window_still_open = true;
-        target.stop_msg_id = stopMsgId;
-        target.exit_evidence = null;
-        roster.consumed_stop_msg_ids = roster.consumed_stop_msg_ids || {};
-        roster.consumed_stop_msg_ids[stopMsgId] = {
-          member_id: target.member_id,
-          gen: target.gen,
-          retired_at: retiredAt
-        };
-        if (seat && seat.current_member_id === memberId) {
-          seat.current_member_id = null;
-        }
-        const logRes = saveRosterWithSessionLogs({ runtimeDir, roster, homeDir, sessionDir, roundIds: [target.round_id] });
-        return withSessionLogWarning({
-          member: target,
-          retirement_kind: "joined_logical_retired",
-          window_still_open: true,
-          ...(target.surface === "chat" ? { chat_window_still_open: true } : {}),
-          exit_evidence: null,
-          note: "已逻辑退役角色并保留用户手开面板（底座不会关闭用户手开窗口；名册已撤销该席位身份且不可再派工）。"
-        }, logRes);
-      }
       if (target.surface === "chat") {
         verifyChatStopMessage({ runtimeDir, roster, controller: ctrl, target, stopMsgId, verifiedStopMessage, retireRequestId });
         const retiredAt = new Date().toISOString();
@@ -2635,6 +2725,7 @@ export async function reconcileRoster({
   lockOptions = {}
 } = {}) {
   const preRoster = readRoster(runtimeDir);
+  const preHostFingerprints = captureRosterFingerprints(preRoster);
   const { terminals: liveTerminals, agents: liveAgents } = await teamLiveRows(orcaClient, workspace, preRoster);
   const byHandle = indexRows(liveTerminals, t => t.handle);
   const byPty = indexRows(liveTerminals, t => t.ptyId);
@@ -2642,6 +2733,9 @@ export async function reconcileRoster({
   const chatsBySession = indexRows(liveAgents.filter(a => (a.kind || a.surface) === "chat"),
     a => a.orcaSessionId?.replace(/^orca_session_id:/, ""));
 
+  let report;
+  let logRes;
+  let expectedSyncFingerprints = preHostFingerprints;
   const lock = acquireWorkspaceLock(runtimeDir, lockOptions);
   try {
     const roster = readRoster(runtimeDir);
@@ -2650,8 +2744,9 @@ export async function reconcileRoster({
       throw new OrcaTeamError("ERR_HOST_UNAVAILABLE", "Team worktrees changed during reconciliation. Retry with fresh listings.");
     }
 
-    const report = {
+    report = {
       restored: [],
+      auto_rebound: [],
       marked_unverified: [],
       still_unverified: [],
       reclaim_candidates: [],
@@ -2661,12 +2756,25 @@ export async function reconcileRoster({
 
     const knownAddresses = new Set(Object.values(roster.members || {}).map((m) => m.address).filter(Boolean));
     const unknownLiveTerminals = liveTerminals.filter((t) => t.agentIdentity && !knownAddresses.has(t.handle));
+    const activePendingOps = Object.values(readPendingOps(runtimeDir).ops || {});
+    const isReservedByActiveResume = (mem) =>
+      activePendingOps.some(
+        (op) =>
+          op &&
+          op.kind === "member_resume" &&
+          op.launch_outcome !== "unknown" &&
+          ((mem.member_id && op.member_id === mem.member_id) ||
+            (mem.seat_id && op.seat_id && op.seat_id === mem.seat_id) ||
+            (mem.address && op.address && op.address === mem.address))
+      );
     const activeRound = ensureActiveRoundInRoster(roster);
     const dirtyRounds = new Set([activeRound.round_id]);
 
     for (const mem of Object.values(roster.members || {})) {
       const isTerminalRouter = Boolean(roster.router && mem.member_id === roster.router.member_id && mem.surface === "terminal");
       if (mem.status === "retired" || (!mem.managed && !isTerminalRouter)) continue;
+      // Honor active member_resume reservation: never mutate/pin the reserved endpoint mid-resume!
+      if (isReservedByActiveResume(mem)) continue;
       let sameInstance = false;
       let matchedTerm = null;
       if (mem.surface === "terminal") {
@@ -2741,10 +2849,13 @@ export async function reconcileRoster({
       });
       for (const [opId, op] of Object.entries(pending.ops || {})) {
         if (op.hostname && op.hostname !== os.hostname()) continue;
-        if (checkAlive(op.pid) === "dead") {
+        const canReconcileResumeUnknown = op.kind === "member_resume" && op.launch_outcome === "unknown";
+        if (checkAlive(op.pid) === "dead" || canReconcileResumeUnknown) {
           const isSpawnOp = op.kind === "member_spawn" || op.kind === "handoff_spawn_successor";
-          const isCrossTableHandoff = op.kind === "handoff_prepare" || op.kind === "handoff_complete";
-          if (op.recovery_operation_id || (isSpawnOp && unknownLiveTerminals.length > 0 && !roster.members?.[op.member_id || op.new_member_id])) {
+          const newResumeHandleLive = Boolean(op.new_handle && byHandle(op.new_handle).some((t) => isTerminalLive(t)));
+          const isUncertainResumeOp = op.kind === "member_resume" && (newResumeHandleLive || unknownLiveTerminals.length > 0);
+          const isCrossTableHandoff = op.kind === "handoff_prepare" || op.kind === "handoff_complete" || op.kind === "handoff_finalize_stop";
+          if (op.recovery_operation_id || isUncertainResumeOp || (isSpawnOp && unknownLiveTerminals.length > 0 && !roster.members?.[op.member_id || op.new_member_id])) {
             report.retained_ambiguous_ops.push({
               op_id: opId,
               kind: op.kind,
@@ -2755,10 +2866,26 @@ export async function reconcileRoster({
             // Only clear dead cross-table handoff ops if roster and handoff state actually agree!
             const hoFile = op.handoff_id ? path.join(runtimeDir, "handoffs", `${op.handoff_id}.state.json`) : null;
             const hoState = hoFile && fs.existsSync(hoFile) ? readJsonIfExists(hoFile, null) : null;
-            const seat = op.seat_id ? roster.seats?.[op.seat_id] : null;
-            const consistent = hoState && seat && (hoState.stage === "completed"
-              ? !seat.handoff_id && seat.current_member_id === hoState.new_member_id
-              : seat.handoff_id === op.handoff_id);
+            const isRouterHo = hoState?.target_kind === "router" || op.target_kind === "router";
+            const seat = !isRouterHo && op.seat_id ? roster.seats?.[op.seat_id] : null;
+            let consistent = false;
+            if (hoState && isRouterHo) {
+              if (hoState.stage === "completed") {
+                consistent = !roster.router_handoff_id && roster.router?.member_id === hoState.new_member_id;
+              } else if (hoState.stage === "retired_no_reopen") {
+                consistent = !roster.router_handoff_id && roster.router === null;
+              } else {
+                consistent = roster.router_handoff_id === op.handoff_id;
+              }
+            } else if (hoState && seat) {
+              if (hoState.stage === "completed") {
+                consistent = !seat.handoff_id && seat.current_member_id === hoState.new_member_id;
+              } else if (hoState.stage === "retired_no_reopen") {
+                consistent = !seat.handoff_id && seat.current_member_id === null;
+              } else {
+                consistent = seat.handoff_id === op.handoff_id;
+              }
+            }
             if (!consistent) {
               report.retained_ambiguous_ops.push({
                 op_id: opId,
@@ -2828,11 +2955,59 @@ export async function reconcileRoster({
     });
 
     for (const id of [...report.restored, ...report.marked_unverified]) dirtyRounds.add(roster.members[id].round_id);
-    const logRes = saveRosterWithSessionLogs({ runtimeDir, roster, homeDir, sessionDir, roundIds: [...dirtyRounds] });
-    return withSessionLogWarning(report, logRes);
+    // Preserve pre-host-query fingerprints for members whose address changed concurrently,
+    // while updating fingerprints for members whose status reconcile itself legitimately updated.
+    expectedSyncFingerprints = new Map(preHostFingerprints);
+    for (const [mid, mem] of Object.entries(roster.members || {})) {
+      if (!mem) continue;
+      const preMem = preRoster?.members?.[mid] || null;
+      if (preMem && preMem.address === mem.address) {
+        expectedSyncFingerprints.set(mid, endpointFingerprint(mem));
+      }
+    }
+    logRes = saveRosterWithSessionLogs({ runtimeDir, roster, homeDir, sessionDir, roundIds: [...dirtyRounds] });
   } finally {
     lock.release();
   }
+
+  // Auto-rebind any active/unverified member or router whose pinned `orca_session_id`
+  // uniquely moved to a new live terminal in the same worktree/host (reusing already-fetched host rows!).
+  const syncRes = await autoSyncAndRebindTeamFromHost({
+    runtimeDir,
+    workspace,
+    orcaClient,
+    terminals: liveTerminals,
+    agents: liveAgents,
+    expectedFingerprints: expectedSyncFingerprints,
+    homeDir,
+    sessionDir,
+    allowRebind: true,
+    allowRename: true,
+    lockOptions
+  });
+  if (syncRes.rebound.length > 0) {
+    const reboundIds = new Set(syncRes.rebound.map((r) => r.member_id));
+    report.auto_rebound = syncRes.rebound.map((r) => ({
+      member_id: r.member_id,
+      seat_id: r.seat_id,
+      role: r.role,
+      is_router: r.is_router,
+      old_address: r.old_address,
+      new_address: r.new_address,
+      orca_session_id: r.orca_session_id,
+      provider_session_id: r.provider_session_id,
+      reason: r.reason
+    }));
+    report.marked_unverified = report.marked_unverified.filter((id) => !reboundIds.has(id));
+    report.still_unverified = report.still_unverified.filter((id) => !reboundIds.has(id));
+    report.reclaim_candidates = report.reclaim_candidates.filter((c) => !reboundIds.has(c.member_id));
+    for (const r of syncRes.rebound) {
+      if (!r.is_router && !report.restored.includes(r.member_id)) {
+        report.restored.push(r.member_id);
+      }
+    }
+  }
+  return withSessionLogWarning(report, logRes, ...(syncRes.rebound.map((r) => r.logRes).filter(Boolean)));
 }
 
 function findUncertainDeliveriesForMember(runtimeDir, member) {

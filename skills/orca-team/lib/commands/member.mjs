@@ -1,17 +1,24 @@
 import fs from "node:fs";
+import path from "node:path";
 import { OrcaTeamError } from "../errors.mjs";
 import { openConfiguredMembers } from "./open.mjs";
 import { workspaceConfig } from "./round.mjs";
-import { assignPmTask, closeDeadMembers, closeMember, joinMember, leaveMember, reclaimMember, syncMemberSessionFromHost } from "../roster.mjs";
+import { assignPmTask, closeDeadMembers, closeMember, joinMember, leaveMember, reclaimMember, resumeMemberSession, syncMemberSessionFromHost } from "../roster.mjs";
+import { ensureKeepaliveDaemonIfEnabled } from "../domain/keepalive.mjs";
 import { fetchInboundMessageById } from "../packet.mjs";
-import { readBody, resolveContext } from "./context.mjs";
+import { SKILL_ROOT, readBody, resolveContext } from "./context.mjs";
 
 export async function memberCommand({ sub, flags, multi, homeDir, context }) {
   let result;
   const forMail =
     (sub === "spawn" && (flags["packet-file"] !== undefined || flags.prompt !== undefined)) ||
     (sub === "open" && (flags["forward-text"] !== undefined || flags["forward-file"] !== undefined));
-  const ctx = context ?? await resolveContext(flags, { homeDir, forMail });
+  const ctx = context ?? await resolveContext(flags, {
+    homeDir,
+    forMail,
+    requireCaller: !(sub === "resume" && Boolean(flags["dry-run"])),
+    autoRebindCaller: sub !== "reclaim" && sub !== "join"
+  });
   if (sub === "open") {
     const hasTask = flags["forward-text"] !== undefined || flags["forward-file"] !== undefined;
     return openConfiguredMembers({
@@ -39,7 +46,7 @@ export async function memberCommand({ sub, flags, multi, homeDir, context }) {
     if (effective.disabled_orchestrations.includes(effective.pack.pack_id)) {
       throw new OrcaTeamError("ERR_ORCHESTRATION_DISABLED", `The selected pack "${effective.pack.pack_id}" is disabled.`);
     }
-    return joinMember({
+    const joined = await joinMember({
       homeDir,
       runtimeDir: ctx.runtimeDir,
       orcaClient: ctx.orcaClient,
@@ -59,6 +66,16 @@ export async function memberCommand({ sub, flags, multi, homeDir, context }) {
       worktreeMode: flags["worktree-mode"] || null,
       baseBranch: flags["base-branch"] || null
     });
+    const keepaliveDaemon = await ensureKeepaliveDaemonIfEnabled({
+      cliScriptPath: path.join(SKILL_ROOT, "scripts", "orca-team.mjs"),
+      homeDir,
+      workspaceRoot: ctx.workspace?.workspaceRoot || null,
+      role: joined?.member?.role || flags.role || null
+    });
+    if (keepaliveDaemon && keepaliveDaemon.action !== "disabled" && keepaliveDaemon.action !== "disabled_by_env" && keepaliveDaemon.action !== "role_not_monitored") {
+      return { ...joined, keepalive_daemon: keepaliveDaemon };
+    }
+    return joined;
   }
   if (sub === "leave") {
     return leaveMember({
@@ -77,7 +94,7 @@ export async function memberCommand({ sub, flags, multi, homeDir, context }) {
         pack = null;
       }
     }
-    return reclaimMember({
+    const reclaimed = await reclaimMember({
       homeDir,
       runtimeDir: ctx.runtimeDir,
       orcaClient: ctx.orcaClient,
@@ -91,6 +108,16 @@ export async function memberCommand({ sub, flags, multi, homeDir, context }) {
       approvalRef: flags["approval-ref"] || null,
       pack
     });
+    const keepaliveDaemon = await ensureKeepaliveDaemonIfEnabled({
+      cliScriptPath: path.join(SKILL_ROOT, "scripts", "orca-team.mjs"),
+      homeDir,
+      workspaceRoot: ctx.workspace?.workspaceRoot || null,
+      role: reclaimed?.member?.role || flags.role || null
+    });
+    if (keepaliveDaemon && keepaliveDaemon.action !== "disabled" && keepaliveDaemon.action !== "disabled_by_env" && keepaliveDaemon.action !== "role_not_monitored") {
+      return { ...reclaimed, keepalive_daemon: keepaliveDaemon };
+    }
+    return reclaimed;
   }
   if (sub === "spawn") {
     if (flags["packet-file"] !== undefined && flags.prompt !== undefined) {
@@ -145,6 +172,23 @@ export async function memberCommand({ sub, flags, multi, homeDir, context }) {
       taskId: flags.task,
       memberId: flags.member || null,
       unassign: Boolean(flags.unassign)
+    });
+  } else if (sub === "resume") {
+    result = await resumeMemberSession({
+      homeDir,
+      runtimeDir: ctx.runtimeDir,
+      orcaClient: ctx.orcaClient,
+      workspace: ctx.workspace,
+      caller: ctx.caller,
+      memberId: flags.member || null,
+      seatId: flags.seat || null,
+      role: flags.role || null,
+      providerSessionId: flags["provider-session-id"] || null,
+      providerSessionPath: flags["provider-session-path"] || null,
+      shell: flags.shell || null,
+      keepOld: Boolean(flags["keep-old"]),
+      focus: Boolean(flags.focus),
+      dryRun: Boolean(flags["dry-run"])
     });
   } else if (sub === "sync-session") {
     result = await syncMemberSessionFromHost({

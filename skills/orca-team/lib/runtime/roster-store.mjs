@@ -92,6 +92,22 @@ export function isRetiredPreviousRouter(roster, caller) {
   return false;
 }
 
+export function isActiveOnDutyPm(roster, caller, { pmRole = "pm" } = {}) {
+  if (!roster || !caller || !caller.address) return false;
+  if (isRetiredPreviousRouter(roster, caller)) return false;
+  const allowedRoles = new Set(["pm"]);
+  if (pmRole && typeof pmRole === "string") allowedRoles.add(pmRole.trim().toLowerCase());
+  return Object.values(roster.members || {}).some((m) => {
+    if (!m || !m.managed || m.status !== "active" || m.retired_at) return false;
+    if (!callerMatchesRecord(caller, m, { allowUnpinnedSession: true })) return false;
+    const seat = m.seat_id ? roster.seats?.[m.seat_id] : null;
+    if (seat && seat.current_member_id !== m.member_id) return false;
+    const memRole = String(m.role || "").trim().toLowerCase();
+    const seatRole = String(seat?.role || "").trim().toLowerCase();
+    return allowedRoles.has(memRole) || allowedRoles.has(seatRole);
+  });
+}
+
 export function buildControllerRecord(roster, caller) {
   if (!caller || !caller.address) {
     throw new OrcaTeamError("ERR_CALLER_UNVERIFIED", "Verified live caller session is required.");
@@ -133,7 +149,8 @@ export function assertControlCaller(roster, caller, {
   targetMember = null,
   handoffState = null,
   hasVerifiedStopReceipt = false,
-  action = "management"
+  action = "management",
+  pmRole = "pm"
 } = {}) {
   if (!caller || !caller.address) {
     throw new OrcaTeamError("ERR_CALLER_UNVERIFIED", "Verified live caller session is required.");
@@ -143,6 +160,9 @@ export function assertControlCaller(roster, caller, {
       return { ...roster.router, role: "router", is_router: true };
     }
     if (handoffState?.handler && callerMatchesRecord(caller, handoffState.handler, { allowUnpinnedSession: true })) {
+      return buildControllerRecord(roster, caller);
+    }
+    if (action === "handoff" && isActiveOnDutyPm(roster, caller, { pmRole })) {
       return buildControllerRecord(roster, caller);
     }
     if (allowSoftOpen) {
@@ -164,8 +184,11 @@ export function assertControlCaller(roster, caller, {
     return ctrl;
   }
 
-  // Destructive lifecycle actions (close / handoff): enforce ownership, lead authority, or verified stop receipt
+  // Destructive lifecycle actions (close / handoff): enforce ownership, lead authority, active PM handoff authority, or verified stop receipt
   if (handoffState?.handler && callerMatchesRecord(caller, handoffState.handler, { allowUnpinnedSession: true })) {
+    return ctrl;
+  }
+  if (action === "handoff" && isActiveOnDutyPm(roster, caller, { pmRole })) {
     return ctrl;
   }
   const opener = targetSeat?.opened_by || targetMember?.opened_by || null;

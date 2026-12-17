@@ -1,13 +1,19 @@
+import path from "node:path";
 import { OrcaTeamError } from "../errors.mjs";
 import { resolveActiveOrchestration } from "../config.mjs";
 import { workspaceConfig } from "./round.mjs";
 import { listRoster, readRoster, routerBind, routerTakeover, routerTransfer } from "../roster.mjs";
+import { ensureKeepaliveDaemonIfEnabled } from "../domain/keepalive.mjs";
 import { openConfiguredMembers } from "./open.mjs";
-import { readBody, resolveContext } from "./context.mjs";
+import { SKILL_ROOT, readBody, resolveContext } from "./context.mjs";
 
 export async function routerCommand({ sub, flags, multi, homeDir, context }) {
   let result;
-  const ctx = context ?? await resolveContext(flags, { homeDir, forMail: sub === "open" && (flags["forward-text"] !== undefined || flags["forward-file"] !== undefined) });
+  const ctx = context ?? await resolveContext(flags, {
+    homeDir,
+    forMail: sub === "open" && (flags["forward-text"] !== undefined || flags["forward-file"] !== undefined),
+    autoRebindCaller: sub !== "takeover" && sub !== "bind"
+  });
   if (sub === "open") {
     const hasTask = flags["forward-text"] !== undefined || flags["forward-file"] !== undefined;
     return openConfiguredMembers({ ctx, homeDir, role: flags.role, requested: multi.candidate || [],
@@ -60,6 +66,15 @@ export async function routerCommand({ sub, flags, multi, homeDir, context }) {
     });
   } else {
     throw new OrcaTeamError("ERR_UNKNOWN_COMMAND", `Unknown router subcommand "${sub}".`);
+  }
+  const keepaliveDaemon = await ensureKeepaliveDaemonIfEnabled({
+    cliScriptPath: path.join(SKILL_ROOT, "scripts", "orca-team.mjs"),
+    homeDir,
+    workspaceRoot: ctx.workspace?.workspaceRoot || null,
+    role: "router"
+  });
+  if (keepaliveDaemon && keepaliveDaemon.action !== "disabled" && keepaliveDaemon.action !== "disabled_by_env" && keepaliveDaemon.action !== "role_not_monitored") {
+    return { ...result, keepalive_daemon: keepaliveDaemon };
   }
   return result;
 }

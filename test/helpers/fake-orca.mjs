@@ -166,6 +166,39 @@ if (cmd === "chat" && sub === "rename") {
   console.log(JSON.stringify({ ok: true, result: { applied: true, name: chat.title } }));
   process.exit(0);
 }
+if (cmd === "terminal" && sub === "create") {
+  const n = state.nextTerm++;
+  const wtSel = argVal("--worktree");
+  const wt = (wtSel && state.worktrees.find((w) => w.address?.worktree === wtSel || w.worktreeId === wtSel || "id:" + w.worktreeId === wtSel)) || state.worktrees[0];
+  const handle = "term_w_" + n;
+  const cmdText = argVal("--command") || "";
+  const inferredAgent = /\\bagy\\b/.test(cmdText) ? "antigravity"
+    : /\\bcodex\\b/.test(cmdText) ? "codex"
+    : /\\bclaude\\b/.test(cmdText) ? "claude"
+    : /\\bpi\\b/.test(cmdText) ? "pi"
+    : null;
+  const t = {
+    handle,
+    worktreeId: wt.worktreeId,
+    worktreePath: wt.worktreePath,
+    executionHostId: "host_local_test",
+    agentIdentity: inferredAgent,
+    ptyId: "pty_" + n,
+    incarnationId: "inc_" + n,
+    tabId: "tab_" + n,
+    leafId: "leaf_" + n,
+    title: argVal("--title") || handle,
+    command: cmdText,
+    connected: true,
+    writable: true
+  };
+  state.terminals.push(t);
+  state.createdTerminals = state.createdTerminals || [];
+  state.createdTerminals.push({ handle, title: t.title, command: cmdText, worktree: wtSel });
+  save();
+  console.log(JSON.stringify({ ok: true, result: { terminal: t, handle } }));
+  process.exit(0);
+}
 if (cmd === "terminal" && sub === "rename") {
   console.log(JSON.stringify({ ok: true, result: { rename: { handle: argVal("--terminal"), tabId: "tab_1", title: argVal("--title") } } }));
   process.exit(0);
@@ -190,13 +223,16 @@ if (cmd === "orchestration" && sub === "send") {
   const type = argVal("--type");
   const id = "msg_" + (state.nextMsg++);
   const body = argVal("--body-file") ? fs.readFileSync(argVal("--body-file"), "utf8") : (argVal("--body") || "");
-  const from = resolveFakeSender();
+  const explicitFrom = argVal("--from");
+  const from = explicitFrom || resolveFakeSender();
+  const warnings = state.holdNextSend ? [{ code: "recipient_delivery_held", message: "Queued. Delivery is held until recipient is settled." }] : [];
+  if (state.holdNextSend) state.holdNextSend = false;
   state.messages.push({ id, type, from_handle: from, to_handle: argVal("--to"), subject: subj, body, read: 0 });
   save();
   if (args.includes("--full")) {
-    console.log(JSON.stringify({ ok: true, result: { message: { id }, warnings: [] } }));
+    console.log(JSON.stringify({ ok: true, result: { message: { id }, warnings } }));
   } else {
-    console.log(JSON.stringify({ ok: true, result: { messageId: id, warnings: [] } }));
+    console.log(JSON.stringify({ ok: true, result: { messageId: id, warnings } }));
   }
   process.exit(0);
 }

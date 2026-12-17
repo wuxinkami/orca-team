@@ -11,7 +11,18 @@ const REPO_ROOT = path.resolve(__dirname, "..");
 const CLI_PATH = path.join(REPO_ROOT, "skills", "orca-team", "scripts", "orca-team.mjs");
 
 const baseEnv = { ...process.env };
-for (const key of ["ORCA_TAB_ID", "ORCA_WORKTREE_ID", "ORCA_TERMINAL_HANDLE", "ORCA_PANE_KEY", "ORCA_AGENT_SESSION_ID"]) {
+for (const key of [
+  "ORCA_TAB_ID",
+  "ORCA_WORKTREE_ID",
+  "ORCA_TERMINAL_HANDLE",
+  "ORCA_PANE_KEY",
+  "ORCA_AGENT_SESSION_ID",
+  "ANTIGRAVITY_SOURCE_METADATA",
+  "CODEX_THREAD_ID",
+  "ORCA_TEAM_PROVIDER_SESSION_ID",
+  "ORCA_TEAM_PROVIDER_SESSION_PATH",
+  "ORCA_TEAM_PROVIDER_SESSION_AGENT"
+]) {
   delete baseEnv[key];
 }
 
@@ -913,7 +924,15 @@ test("guardrails: dual-identity prevention, single-PM lock, PM group co-PM, reti
   assert.equal(wrongMemberLeave.error.code, "ERR_UNAUTHORIZED");
 
   // 13. Spawned chat member retired via member close CANNOT rejoin via member join!
-  fx.runCli(["setup", "set-role", "--scope", "global", "--pack", "mattpocock", "--role", "reviewer", "--candidate", "claude", "--agent", "claude", "--surface", "chat", "--set-default", "--apply", "--json"]);
+  // Mid-team routing edits go into this team's runtime routing copy (global/project routing seeds new teams only).
+  const runtimeStatus = fx.runCli(["status", "--workspace", fx.wsDir, "--json"], fx.envSec).result;
+  const runtimeRoutingPath = runtimeStatus.runtime_routing_file;
+  assert.ok(runtimeRoutingPath && fs.existsSync(runtimeRoutingPath), "team runtime routing copy must exist");
+  const runtimeRouting = JSON.parse(fs.readFileSync(runtimeRoutingPath, "utf8"));
+  runtimeRouting.roles.reviewer.candidates = runtimeRouting.roles.reviewer.candidates || {};
+  runtimeRouting.roles.reviewer.candidates.claude = { enabled: true, agent: "claude", surface: "chat" };
+  runtimeRouting.roles.reviewer.default_candidate = "claude";
+  fs.writeFileSync(runtimeRoutingPath, JSON.stringify(runtimeRouting, null, 2) + "\n");
   const chatPlan = fx.runCli(["roster", "kickoff-plan", "--workspace", fx.wsDir, "--json"]);
   fx.runCli(
     [
@@ -965,7 +984,7 @@ test("guardrails: dual-identity prevention, single-PM lock, PM group co-PM, reti
   assert.equal(rejoinSpawnedFail.error.code, "ERR_RETIRED_MEMBER_CANNOT_REJOIN");
 });
 
-test("member close and full 5-step handoff on user-opened joined terminal perform logical retirement without ever closing the user window", (t) => {
+test("member close and full 5-step handoff on user-opened joined terminal close managed terminal by default (and support --keep-window opt-out)", (t) => {
   const fx = setupFixture({ pack: "mattpocock", allowMultiPm: false });
   t.after(() => fs.rmSync(fx.tmpRoot, { recursive: true, force: true }));
 
@@ -991,16 +1010,7 @@ test("member close and full 5-step handoff on user-opened joined terminal perfor
   const beMember = beJoin.result.member;
   const beSeat = beJoin.result.seat;
 
-  // 1. Router calling member close on joined pane without --stop-msg-id fails and NEVER calls terminal close!
-  const closeNoStop = fx.runCli(
-    ["member", "close", "--workspace", fx.wsDir, "--member", beMember.member_id, "--json"],
-    fx.envSec,
-    { expectFail: true }
-  );
-  assert.equal(closeNoStop.error.code, "ERR_JOINED_MEMBER_LOGICAL_RETIRE_REQUIRED");
-  assert.equal(fx.readState().closedTerminals.length, 0);
-
-  // 2. Dispatch a task to joined backend, then perform full 5-step handoff to gen-2 managed successor!
+  // 1. Dispatch a task to joined backend, then perform full 5-step handoff to gen-2 managed successor!
   const disp = fx.runCli(
     ["dispatch", "--workspace", fx.wsDir, "--to", beMember.member_id, "--task", "t01", "--path", "src/api.ts", "--body", "Build feature", "--json"],
     fx.envUserPm
@@ -1056,16 +1066,15 @@ test("member close and full 5-step handoff on user-opened joined terminal perfor
   );
   assert.equal(savedSnap.ok, true);
 
-  // close-old logically retires user's joined terminal WITHOUT calling orca terminal close!
+  // close-old closes joined terminal cleanly by default (team-managed once joined!)
   const closedOld = fx.runCli(
     ["handoff", "close-old", "--workspace", fx.wsDir, "--handoff-id", hoId, "--stop-msg-id", stopMsgId, "--json"],
     fx.envSec
   );
   assert.equal(closedOld.ok, true);
   assert.equal(closedOld.result.stage, "closed_old");
-  assert.equal(closedOld.result.retirement_evidence.kind, "joined_logical_retired");
-  assert.equal(closedOld.result.retirement_evidence.window_still_open, true);
-  assert.ok(!fx.readState().closedTerminals.includes("term_user_2"), "MUST NEVER kill user-opened terminal window");
+  assert.equal(closedOld.result.exit_evidence.confirmed, true);
+  assert.ok(fx.readState().closedTerminals.includes("term_user_2"), "Joined terminal should be closed by router during handoff");
 
   // spawn-successor spawns gen-2 managed backend
   const succ = fx.runCli(
@@ -1110,26 +1119,14 @@ test("member close and full 5-step handoff on user-opened joined terminal perfor
   assert.deepEqual(completed.result.handoff.source_packet_ids, [disp.result.packet_id]);
   assert.equal(completed.result.transferred_claims, undefined);
 
-  const pmStopMsgId = "msg_pm_stop_1";
-  const st4 = fx.readState();
-  st4.messages.push({
-    id: pmStopMsgId,
-    from_handle: pmJoin.result.member.mail_sender_address,
-    to_handle: "orca_session_id:sess_sec_1",
-    type: "status",
-    subject: "stop",
-    body: `writes_frozen: true\ndetached_writers_stopped: true\nretire_member: ${pmJoin.result.member.member_id}\nretire_gen: 1\nretire_epoch: 0\n\nStopped.`
-  });
-  fx.writeState(st4);
-
-  const pmRetired = fx.runCli(
-    ["member", "close", "--workspace", fx.wsDir, "--member", pmJoin.result.member.member_id, "--stop-msg-id", pmStopMsgId, "--json"],
+  const pmClosed = fx.runCli(
+    ["member", "close", "--workspace", fx.wsDir, "--member", pmJoin.result.member.member_id, "--json"],
     fx.envSec
   );
-  assert.equal(pmRetired.ok, true);
-  assert.equal(pmRetired.result.retirement_kind, "joined_logical_retired");
-  assert.equal(pmRetired.result.window_still_open, true);
-  assert.ok(!fx.readState().closedTerminals.includes("term_user_pm"), "MUST NEVER kill user-opened PM terminal window");
+  assert.equal(pmClosed.ok, true);
+  assert.equal(pmClosed.result.member.status, "retired");
+  assert.equal(pmClosed.result.exit_evidence.confirmed, true);
+  assert.ok(fx.readState().closedTerminals.includes("term_user_pm"), "Router can close joined PM terminal once managed by team");
 });
 
 test("CLI reboot recovery: router takeover + same-pane PM auto-reclaim + cross-pane joined grill reclaim + dead joined cleanup", () => {

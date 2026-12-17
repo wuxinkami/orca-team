@@ -1,3 +1,4 @@
+import path from "node:path";
 import { OrcaTeamError } from "../core/errors.mjs";
 import { normalizeRoleKey } from "../config/routing.mjs";
 import { normalizeSurface } from "../orca/capabilities.mjs";
@@ -14,6 +15,7 @@ import { resolveRecipientSkills } from "../protocol/skills.mjs";
 import { composeMailEnvelope, resolveSenderActor } from "../protocol/envelope.mjs";
 import { readPendingOps } from "../runtime/intents.mjs";
 import { buildKickoffPlan } from "../setup/form.mjs";
+import { ensureKeepaliveDaemonIfEnabled } from "../domain/keepalive.mjs";
 import { SKILL_ROOT } from "./context.mjs";
 
 function selectCandidates(config, requested, count) {
@@ -142,7 +144,8 @@ export async function openConfiguredMembers({ ctx, homeDir, role, requested = []
             workspaceBranch: resolveHomeCurrentBranch(ctx.workspace),
             orcaClient: ctx.orcaClient,
             storedRoster,
-            packId: pack.pack_id
+            packId: pack.pack_id,
+            runtimeDir: ctx.runtimeDir
           });
         } catch {
           plan = null;
@@ -316,7 +319,7 @@ export async function openConfiguredMembers({ ctx, homeDir, role, requested = []
   const latestRoster = readRoster(ctx.runtimeDir);
   const senderActor = resolveSenderActor(latestRoster, ctx.caller);
   const packConf = getPackKickoffConfirmation(latestRoster, pack.pack_id);
-  const freshWorkerMode = packConf?.fresh_worker_per_task ?? effective.fresh_worker_per_task ?? false;
+  const freshWorkerMode = effective.fresh_worker_per_task ?? packConf?.fresh_worker_per_task ?? false;
   const envelopeWorktree = resolvedManagedWt
     || (resolvedTaskId && latestRoster?.tasks?.[resolvedTaskId]?.managed_worktree_id
         ? latestRoster.managed_worktrees?.[latestRoster.tasks[resolvedTaskId].managed_worktree_id]
@@ -415,11 +418,23 @@ export async function openConfiguredMembers({ ctx, homeDir, role, requested = []
     }
     deliveryCounts[item.delivery_status]++;
   }
+  let keepaliveDaemon = null;
+  if (ready.length > 0) {
+    keepaliveDaemon = await ensureKeepaliveDaemonIfEnabled({
+      cliScriptPath: path.join(SKILL_ROOT, "scripts", "orca-team.mjs"),
+      homeDir,
+      workspaceRoot: ctx.workspace?.workspaceRoot || null,
+      role: name
+    });
+  }
   const result = { role: name, pack_id: pack.pack_id, round_id: ready[0]?.member.round_id ?? null,
     task_id: resolvedTaskId || null,
     ...(resolvedManagedWt ? { task_worktree: resolvedManagedWt } : {}),
     ...(pmWorktreePolicy ? { worktree_policy: pmWorktreePolicy } : {}),
     ...(ready.find(item => item.session_log_error) ? { session_log_error: ready.find(item => item.session_log_error).session_log_error } : {}),
+    ...(keepaliveDaemon && keepaliveDaemon.action !== "disabled" && keepaliveDaemon.action !== "disabled_by_env" && keepaliveDaemon.action !== "role_not_monitored"
+      ? { keepalive_daemon: keepaliveDaemon }
+      : {}),
     session_log_path: ready[0]?.session_log_path ?? null, requested_count: total, opened_count: ready.length, delivered_count: deliveryCounts.delivered,
     opened: ready, failed, unverified, unknown, lead_status: leadStatus, delivery_counts: deliveryCounts,
     not_attempted_count: total - ready.length - failed.length - unverified.length - unknown.length };

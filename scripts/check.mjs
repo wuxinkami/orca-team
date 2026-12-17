@@ -4,6 +4,7 @@ import path from "node:path";
 import vm from "node:vm";
 import { fileURLToPath } from "node:url";
 import { loadBuiltinPack } from "../skills/orca-team/lib/packs/registry.mjs";
+import { renderKeepaliveUiHtml } from "../skills/orca-team/lib/domain/keepalive-ui-page.mjs";
 import { renderSetupUiHtml } from "../skills/orca-team/lib/setup/ui-page.mjs";
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
@@ -97,18 +98,23 @@ if (packCount === 0) {
   errors.push("No built-in orchestration packs found under skills/orca-team/orchestrations/");
 }
 
-// 5. Syntax-check rendered inline <script> inside setup Web UI HTML.
-try {
-  const renderedHtml = renderSetupUiHtml({ token: "check_token" });
-  const scriptMatches = [...renderedHtml.matchAll(/<script>([\s\S]*?)<\/script>/g)];
-  if (scriptMatches.length === 0) {
-    errors.push("skills/orca-team/lib/setup/ui-page.mjs: missing inline <script> block");
+// 5. Syntax-check rendered inline <script> inside setup & keepalive Web UI HTML.
+for (const [label, renderFn] of [
+  ["skills/orca-team/lib/setup/ui-page.mjs", () => renderSetupUiHtml({ token: "check_token" })],
+  ["skills/orca-team/lib/domain/keepalive-ui-page.mjs", () => renderKeepaliveUiHtml({ csrfToken: "check_token" })]
+]) {
+  try {
+    const renderedHtml = renderFn();
+    const scriptMatches = [...renderedHtml.matchAll(/<script>([\s\S]*?)<\/script>/g)];
+    if (scriptMatches.length === 0) {
+      errors.push(`${label}: missing inline <script> block`);
+    }
+    for (let i = 0; i < scriptMatches.length; i++) {
+      new vm.Script(scriptMatches[i][1], { filename: `${label}-inline-${i + 1}.js` });
+    }
+  } catch (err) {
+    errors.push(`${label} inline <script> syntax error: ${err.message}`);
   }
-  for (let i = 0; i < scriptMatches.length; i++) {
-    new vm.Script(scriptMatches[i][1], { filename: `ui-page-inline-${i + 1}.js` });
-  }
-} catch (err) {
-  errors.push(`skills/orca-team/lib/setup/ui-page.mjs inline <script> syntax error: ${err.message}`);
 }
 
 if (errors.length > 0) {

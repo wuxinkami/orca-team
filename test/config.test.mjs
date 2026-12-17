@@ -8,7 +8,8 @@ import {
   resolveRoleDoc,
   discoverOrchestrations,
   resolveActiveOrchestration,
-  assertProjectWriteNotGlobal
+  assertProjectWriteNotGlobal,
+  getRuntimeRoutingPath
 } from "../skills/orca-team/lib/config.mjs";
 
 import { buildMinimalLaunchPrompt, discoverPackIds, getPackWorkerRoles, listBuiltinPacks, listOtherPackExclusiveRoles, loadBuiltinPack, normalizePackRole, validatePackManifest } from "../skills/orca-team/lib/packs/registry.mjs";
@@ -592,4 +593,105 @@ test("project candidate resets clear effort/model cleanly without mutating globa
   assert.equal(actual().model, "model-b");
   assert.equal(JSON.parse(fs.readFileSync(globalFile, "utf8")).roles.pm.candidates.c.effort, "high");
   assert.equal(JSON.parse(fs.readFileSync(globalFile, "utf8")).roles.pm.candidates.c.model, "model-a");
+});
+
+test("runtime routing snapshot seeds once from project/global defaults, stays authoritative for the team, and re-seeds per new team runtime", () => {
+  const { root, homeDir, wsDir } = makeTempDirs();
+  const runtimeDir = path.join(root, "runtime-1");
+  materializeStrategy(homeDir, "default", {
+    fresh_worker_per_task: true,
+    roles: {
+      backend: {
+        enabled: true,
+        default_candidate: "codex",
+        default_skills: ["tdd"],
+        candidates: {
+          codex: { enabled: true, agent: "codex", model: "gpt-6.2-astra", surface: "terminal" }
+        }
+      }
+    }
+  });
+  const project = materializeStrategy(wsDir, "default", {
+    fresh_worker_per_task: false,
+    roles: {
+      backend: {
+        enabled: true,
+        default_candidate: "codex",
+        default_skills: ["code-review"],
+        candidates: {
+          codex: { enabled: true, agent: "codex", model: "gpt-6.1-sol", surface: "terminal" }
+        }
+      }
+    }
+  });
+
+  // First team runtime load copies the winning project default (not merged/live link) into its runtime copy.
+  const eff1 = loadEffectiveConfig({ homeDir, workspaceRoot: wsDir, runtimeDir });
+  const runtimeFile = getRuntimeRoutingPath(runtimeDir, "default");
+  assert.ok(fs.existsSync(runtimeFile), "runtime routing snapshot must be created under runtime/orchestrations/<pack>/routing.json");
+  const snapshot = JSON.parse(fs.readFileSync(runtimeFile, "utf8"));
+  assert.equal(snapshot.pack_id, "default");
+  assert.equal(snapshot.fresh_worker_per_task, false);
+  assert.equal(snapshot.roles.backend.default_candidate, "codex");
+  assert.equal(snapshot.roles.backend.candidates.codex.model, "gpt-6.1-sol");
+  assert.deepEqual(snapshot.roles.backend.default_skills, ["code-review"]);
+  assert.equal(Object.hasOwn(snapshot, "active_pack"), false);
+  assert.equal(eff1.active_strategy_scope, "runtime");
+  assert.equal(eff1.fresh_worker_per_task_source, "runtime");
+  assert.equal(eff1.roles.backend.source, "runtime");
+  assert.equal(eff1.roles.backend.candidates.codex.provenance.model, "runtime");
+  assert.equal(eff1.roles.backend.candidates.codex.model, "gpt-6.1-sol");
+
+  // Later edits to project/global default seeds must not leak into the existing team.
+  const projectRouting = JSON.parse(fs.readFileSync(project.routingPath, "utf8"));
+  projectRouting.roles.backend.candidates.claude = { enabled: true, agent: "claude", model: "claude-opus-4", surface: "terminal" };
+  projectRouting.roles.backend.default_candidate = "claude";
+  projectRouting.fresh_worker_per_task = true;
+  fs.writeFileSync(project.routingPath, JSON.stringify({ schema_version: 2, pack_id: "default", ...projectRouting }, null, 2));
+  const globalRoutingPath = path.join(homeDir, ".agents", "orca-team", "orchestrations", "default", "routing.json");
+  fs.writeFileSync(globalRoutingPath, JSON.stringify({
+    schema_version: 2,
+    pack_id: "default",
+    fresh_worker_per_task: true,
+    roles: { backend: { default_candidate: "claude", candidates: { claude: { agent: "claude", model: "claude-opus-4" } } } }
+  }, null, 2));
+  const effAfterSourceEdit = loadEffectiveConfig({ homeDir, workspaceRoot: wsDir, runtimeDir });
+  assert.equal(effAfterSourceEdit.active_strategy_scope, "runtime");
+  assert.equal(effAfterSourceEdit.fresh_worker_per_task, false);
+  assert.equal(effAfterSourceEdit.roles.backend.default_candidate, "codex");
+  assert.equal(effAfterSourceEdit.roles.backend.candidates.codex.model, "gpt-6.1-sol");
+
+  // Mid-team edits to the runtime copy are authoritative immediately on reload.
+  const runtimeUpdated = JSON.parse(fs.readFileSync(runtimeFile, "utf8"));
+  runtimeUpdated.fresh_worker_per_task = true;
+  runtimeUpdated.roles.backend.candidates.codex.model = "gpt-6.2-astra";
+  fs.writeFileSync(runtimeFile, JSON.stringify(runtimeUpdated, null, 2));
+  const effAfterRuntimeEdit = loadEffectiveConfig({ homeDir, workspaceRoot: wsDir, runtimeDir });
+  assert.equal(effAfterRuntimeEdit.active_strategy_scope, "runtime");
+  assert.equal(effAfterRuntimeEdit.fresh_worker_per_task, true);
+  assert.equal(effAfterRuntimeEdit.roles.backend.candidates.codex.model, "gpt-6.2-astra");
+
+  // A new team runtime directory gets a fresh copy seeded from current project/global defaults.
+  const runtimeDir2 = path.join(root, "runtime-2");
+  const effNewTeam = loadEffectiveConfig({ homeDir, workspaceRoot: wsDir, runtimeDir: runtimeDir2 });
+  const newSnapshot = JSON.parse(fs.readFileSync(getRuntimeRoutingPath(runtimeDir2, "default"), "utf8"));
+  assert.equal(newSnapshot.roles.backend.default_candidate, "claude");
+  assert.equal(newSnapshot.roles.backend.candidates.claude.model, "claude-opus-4");
+  assert.equal(newSnapshot.fresh_worker_per_task, true);
+  assert.equal(effNewTeam.active_strategy_scope, "runtime");
+  assert.equal(effNewTeam.roles.backend.default_candidate, "claude");
+
+  // Deleting the team snapshot re-seeds it from the current source defaults on next load.
+  fs.rmSync(runtimeFile);
+  const effReseeded = loadEffectiveConfig({ homeDir, workspaceRoot: wsDir, runtimeDir });
+  assert.ok(fs.existsSync(runtimeFile));
+  const reseeded = JSON.parse(fs.readFileSync(runtimeFile, "utf8"));
+  assert.equal(reseeded.roles.backend.default_candidate, "claude");
+  assert.equal(effReseeded.active_strategy_scope, "runtime");
+
+  // Runtime pack docs still load via global materialized docs even if the project pack folder is removed.
+  fs.rmSync(path.join(wsDir, ".agents", "orca-team", "orchestrations", "default"), { recursive: true, force: true });
+  const effAfterProjectFolderRemoved = loadEffectiveConfig({ homeDir, workspaceRoot: wsDir, runtimeDir });
+  assert.equal(effAfterProjectFolderRemoved.active_strategy_scope, "runtime");
+  assert.equal(effAfterProjectFolderRemoved.roles.backend.default_candidate, "claude");
 });

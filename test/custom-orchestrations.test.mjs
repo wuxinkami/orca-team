@@ -297,11 +297,17 @@ test("ADR 0006: cold-start -> late router bind preserves seats/rounds/Session Sc
   assert.equal(pmOpen.opened_count, 1);
   assert.equal(pmOpen.opened[0].member.model, "gpt-6.2-astra");
 
-  // 2. Edit disk routing.json mid-round to change backend default to claude
+  const runtimeRoutingPath = runCli(["status", "--workspace", wsDir], baseEnv).result.runtime_routing_file;
+  assert.ok(runtimeRoutingPath && fs.existsSync(runtimeRoutingPath), "team runtime routing copy must exist after team start");
+
+  // 2. Edit source global routing.json mid-round to change backend default to claude.
+  //    Global/project routing is only the initial default seed; the team keeps using its runtime copy.
   runCli([
     "setup", "set-role", "--scope", "global", "--pack", "default",
     "--role", "backend", "--candidate", "claude", "--agent", "claude", "--set-default", "--apply"
   ], baseEnv);
+  const runtimeBeforeBind = JSON.parse(fs.readFileSync(runtimeRoutingPath, "utf8"));
+  assert.equal(runtimeBeforeBind.roles.backend.default_candidate, "codex", "source default edits MUST NOT leak into an existing team runtime copy");
 
   // 3. Late-bind router on term_sec_late -> MUST preserve existing round, PM seat, AND confirmed Session Schedule!
   const bound = runCli(["router", "bind", "--workspace", wsDir], lateSecEnv).result;
@@ -325,13 +331,22 @@ test("ADR 0006: cold-start -> late router bind preserves seats/rounds/Session Sc
   const badCand = runCli(["router", "open", "--workspace", wsDir, "--role", "backend", "--candidate", "claude", "--json"], lateSecEnv, { expectOk: false });
   assert.ok(["ERR_CANDIDATE_NOT_FOUND", "ERR_KICKOFF_PLAN_MISMATCH"].includes(badCand.error.code));
 
-  // 5. Starting a brand-new round begins with an EMPTY Session Schedule and picks up disk default `claude` on kickoff-plan!
+  // 5. Starting a brand-new round begins with an EMPTY Session Schedule and reads the team runtime copy (still `codex`).
   const round2 = runCli(["round", "start", "--workspace", wsDir, "--pack", "default", "--title", "新轮次"], lateSecEnv).result;
   assert.notEqual(round2.round.round_id, round1.round.round_id);
   assert.equal(
     runCli(["router", "open", "--workspace", wsDir, "--role", "backend"], lateSecEnv, { expectOk: false }).error.code,
     "ERR_KICKOFF_CONFIRMATION_REQUIRED"
   );
+  const planBeforeRuntimeEdit = runCli(["roster", "kickoff-plan", "--workspace", wsDir], lateSecEnv).result;
+  assert.match(planBeforeRuntimeEdit.markdown_plan, /\| `backend` \| `codex` \|/);
+
+  // Editing the team's runtime routing copy mid-team changes future kickoff-plan/new rounds.
+  const runtimeRouting = JSON.parse(fs.readFileSync(runtimeRoutingPath, "utf8"));
+  runtimeRouting.roles.backend.candidates = runtimeRouting.roles.backend.candidates || {};
+  runtimeRouting.roles.backend.candidates.claude = { enabled: true, agent: "claude", surface: "terminal" };
+  runtimeRouting.roles.backend.default_candidate = "claude";
+  fs.writeFileSync(runtimeRoutingPath, JSON.stringify(runtimeRouting, null, 2) + "\n");
   const plan2 = runCli(["roster", "kickoff-plan", "--workspace", wsDir], lateSecEnv).result;
   assert.match(plan2.markdown_plan, /\| `backend` \| `claude` \|/);
   assert.ok(homeDir);

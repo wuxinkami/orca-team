@@ -51,6 +51,7 @@ function endpointIndex(groups: WorkspaceGroup[]) {
       worktreeShortName: null, displayName: handle || '未知成员', mentionHandle: handle ? `@${handle}` : '@未知成员', agentCli: null,
       model: null, modelFamily: 'default', state: 'idle', isRetired: false };
     if (handle === 'user:team-chat') return { participant: { ...unknown, kind: 'user', displayName: '用户（Team Chat）', mentionHandle: '@用户（Team Chat）' }, roomId: null };
+    if (handle === 'user:orca-team-keepalive') return { participant: { ...unknown, kind: 'user', displayName: '缓存保活', mentionHandle: '@缓存保活' }, roomId: null };
     const sessionAlias = session ? session.startsWith('orca_session_id:') ? session : `orca_session_id:${session}` : null;
     let matches = index.get(handle) ?? [];
     const matchesSession = (entry: LocatedMember) => !sessionAlias || !entry.member.orcaSessionId

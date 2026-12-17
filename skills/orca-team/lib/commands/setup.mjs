@@ -13,11 +13,14 @@ import {
   setupPackList,
   setupPackPublish,
   setupPackUse,
+  setupSessionHooks,
+  setupSetKeepalive,
   setupSetPolicy,
   setupSetRole,
   setupUiInspectDraft,
   setupUiStop
 } from "../setup.mjs";
+import { getKeepaliveDaemonStatus } from "../domain/keepalive.mjs";
 import { SKILL_ROOT, getClient, resolveContext } from "./context.mjs";
 
 export async function setupCommand({ sub, flags, multi, homeDir, positionals, context }) {
@@ -148,12 +151,44 @@ export async function setupCommand({ sub, flags, multi, homeDir, positionals, co
       baseBranch: flags["base-branch"],
       apply: Boolean(flags.apply)
     });
+  } else if (sub === "set-keepalive") {
+    const updated = setupSetKeepalive({
+      homeDir,
+      workspaceRoot: flags.workspace ? path.resolve(flags.workspace) : null,
+      scope: flags.scope || "global",
+      defaultMinutes: flags["default-minutes"],
+      agent: flags.agent,
+      minutes: flags.minutes,
+      removeAgent: Boolean(flags["remove-agent"]),
+      roles: multi.role || [],
+      resetRoles: Boolean(flags["reset-roles"]),
+      pollSeconds: flags["poll-seconds"],
+      maxConsecutivePings: flags["max-consecutive-pings"],
+      uiPort: flags["ui-port"],
+      subject: flags.subject,
+      prompt: flags.prompt,
+      apply: Boolean(flags.apply)
+    });
+    const daemon = getKeepaliveDaemonStatus({ homeDir });
+    result = {
+      ...updated,
+      daemon
+    };
   } else if (sub === "link") {
     result = setupLink({
       skillRoot: SKILL_ROOT,
       homeDir,
       targets: multi.target || [],
-      apply: Boolean(flags.apply)
+      apply: Boolean(flags.apply),
+      includeHooks: !flags["no-hooks"]
+    });
+  } else if (sub === "hooks") {
+    result = setupSessionHooks({
+      skillRoot: SKILL_ROOT,
+      homeDir,
+      targets: multi.target || [],
+      apply: Boolean(flags.apply),
+      remove: Boolean(flags.uninstall)
     });
   } else if (sub === "ui") {
     let orcaClient = context?.orcaClient || null;

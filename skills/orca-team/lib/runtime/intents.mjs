@@ -85,6 +85,15 @@ export function readConsistentRuntime(
         });
       }
     }
+    if (roster.router?.member_id) {
+      const rMem = roster.members?.[roster.router.member_id] || null;
+      if (rMem && rMem.status === "retired" && !roster.router_handoff_id) {
+        issues.push({
+          type: "router_points_to_retired_member",
+          member_id: roster.router.member_id
+        });
+      }
+    }
   }
 
   if (issues.length > 0) {

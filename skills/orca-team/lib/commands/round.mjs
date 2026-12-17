@@ -7,7 +7,13 @@ import { resolveContext } from "./context.mjs";
 
 export function workspaceConfig(ctx, homeDir, explicitPackId, { allowUninitialized = false } = {}) {
   const resolved = resolveWorkspacePackId({ runtimeDir: ctx.runtimeDir, explicitPackId });
-  const config = loadEffectiveConfig({ homeDir, workspaceRoot: ctx.workspace.workspaceRoot, packId: resolved.packId, allowUninitialized });
+  const config = loadEffectiveConfig({
+    homeDir,
+    workspaceRoot: ctx.workspace.workspaceRoot,
+    packId: resolved.packId,
+    allowUninitialized,
+    runtimeDir: ctx.runtimeDir
+  });
   return { ...config, active_pack_source: resolved.source === "config" ? config.active_pack_source : resolved.source };
 }
 
@@ -26,7 +32,11 @@ export async function roundCommand({ sub, flags, homeDir, context }) {
   if (sub === "list") return listRounds({ runtimeDir: ctx.runtimeDir });
   // A new round without --pack follows configured active_pack, and ONLY configured packs may be used.
   const { pack, disabled_orchestrations } = loadEffectiveConfig({
-    homeDir, workspaceRoot: ctx.workspace.workspaceRoot, packId: flags.pack, allowUninitialized: false
+    homeDir,
+    workspaceRoot: ctx.workspace.workspaceRoot,
+    packId: flags.pack,
+    allowUninitialized: false,
+    runtimeDir: ctx.runtimeDir
   });
   if (disabled_orchestrations.includes(pack.pack_id)) {
     throw new OrcaTeamError("ERR_ORCHESTRATION_DISABLED", `The selected pack "${pack.pack_id}" is disabled.`);

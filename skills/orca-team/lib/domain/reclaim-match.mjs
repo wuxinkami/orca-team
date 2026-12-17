@@ -91,6 +91,17 @@ export function classifyReclaimContinuity({ member, targetInfo, memberWorkspace 
     return { matched: true, reason: "same_session_restart", requiresApproval: false };
   }
 
+  const oldProv = typeof member.provider_session_id === "string" && member.provider_session_id.trim()
+    ? member.provider_session_id.trim()
+    : null;
+  const newProv = typeof targetInfo.providerSessionId === "string" && targetInfo.providerSessionId.trim()
+    ? targetInfo.providerSessionId.trim()
+    : null;
+  const sameAgentForProv = !member.agent || !targetInfo.agent || String(member.agent).toLowerCase() === String(targetInfo.agent).toLowerCase();
+  if (oldProv && newProv && oldProv === newProv && sameAgentForProv && (!member.incarnation_id || hasNewIncarnation)) {
+    return { matched: true, reason: "same_session_restart", requiresApproval: false };
+  }
+
   const oldPane = member.pane_key || deriveCanonicalPaneKey({ tabId: member.tab_id, leafId: member.leaf_id });
   const newPane = targetInfo.paneKey || deriveCanonicalPaneKey({ tabId: targetInfo.tabId, leafId: targetInfo.leafId });
   const samePty = Boolean(member.pty_id && targetInfo.ptyId && member.pty_id === targetInfo.ptyId);

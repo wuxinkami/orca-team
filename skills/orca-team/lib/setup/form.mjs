@@ -6,6 +6,7 @@ import {
   getGlobalConfigDir,
   getPackRoutingPath,
   getProjectConfigDir,
+  getRuntimeRoutingPath,
   inspectAllPacks,
   loadEffectiveConfig,
   normalizeRoleKey,
@@ -17,7 +18,7 @@ import { AGENT_CAPABILITIES, normalizeSurface } from "../orca/capabilities.mjs";
 import { listOtherPackExclusiveRoles, listPresetPacks } from "../packs/registry.mjs";
 
 function surfaceLabel(surface, source = null) {
-  const srcMap = { workspace: "项目覆盖", global: "全局", orca_default: "跟随 Orca", confirmed_schedule: "本次确认" };
+  const srcMap = { runtime: "本团队临时路由", workspace: "项目覆盖", global: "全局", orca_default: "跟随 Orca", confirmed_schedule: "本次确认" };
   if (!surface) return source === "workspace" ? "跟随 Orca（项目清除）" : "跟随 Orca";
   const srcText = srcMap[source] || null;
   return srcText ? `\`${surface}\`（${srcText}）` : `\`${surface}\``;
@@ -25,6 +26,7 @@ function surfaceLabel(surface, source = null) {
 
 function configSourceLabel(source) {
   const map = {
+    runtime: "本团队临时路由",
     workspace: "项目覆盖",
     global: "全局配置",
     default: "内置默认",
@@ -204,7 +206,8 @@ export async function setupForm({
   workspaceRoot = null,
   orcaClient = null,
   packId = null,
-  roles = []
+  roles = [],
+  runtimeDir = null
 } = {}) {
   let installedAgents = null;
   let installedAgentsError = null;
@@ -235,7 +238,7 @@ export async function setupForm({
     }
   }
 
-  const effective = loadEffectiveConfig({ homeDir, workspaceRoot, skillRoot, packId, allowUninitialized: true });
+  const effective = loadEffectiveConfig({ homeDir, workspaceRoot, skillRoot, packId, allowUninitialized: true, runtimeDir });
   let sourceRoles = effective.roles || {};
   let usedTemplateFallback = false;
   if (Object.keys(sourceRoles).length === 0 && skillRoot) {
@@ -333,7 +336,11 @@ export async function setupForm({
     global: globalDir,
     workspace: workspaceDir,
     global_pack_routing: getPackRoutingPath(globalDir, pack.pack_id),
-    workspace_pack_routing: workspaceDir ? getPackRoutingPath(workspaceDir, pack.pack_id) : null
+    workspace_pack_routing: workspaceDir ? getPackRoutingPath(workspaceDir, pack.pack_id) : null,
+    ...(runtimeDir ? {
+      runtime: runtimeDir,
+      runtime_pack_routing: getRuntimeRoutingPath(runtimeDir, pack.pack_id)
+    } : {})
   };
   const markdownForm = renderSetupMarkdownForm({
     installedAgents,
@@ -394,10 +401,11 @@ export async function buildKickoffPlan({
   storedRoster = null,
   packId = null,
   packSource = null,
-  round = null
+  round = null,
+  runtimeDir = null
 } = {}) {
-  const effective = loadEffectiveConfig({ homeDir, workspaceRoot, skillRoot, packId, allowUninitialized: false });
-  const form = await setupForm({ skillRoot, homeDir, workspaceRoot, orcaClient, packId: effective.active_pack });
+  const effective = loadEffectiveConfig({ homeDir, workspaceRoot, skillRoot, packId, allowUninitialized: false, runtimeDir });
+  const form = await setupForm({ skillRoot, homeDir, workspaceRoot, orcaClient, packId: effective.active_pack, runtimeDir });
 
   const source = packSource || effective.active_pack_source;
   let orchestration = { id: effective.active_pack, source: "builtin", summary: "" };
@@ -472,6 +480,7 @@ export async function buildKickoffPlan({
 
   const effectiveFresh = canonical.fresh_worker_per_task;
   const freshSource =
+    !effective.sources?.runtime &&
     priorConfirmation &&
     priorConfirmation.source_disk_fresh_worker_per_task !== undefined &&
     Boolean(priorConfirmation.source_disk_fresh_worker_per_task) === Boolean(effective.fresh_worker_per_task) &&
@@ -498,12 +507,14 @@ export async function buildKickoffPlan({
   const routerLine = routerStatus === "unbound"
     ? "- **router**：未绑定（支持无 router 直接冷启动，后续可随时补绑）"
     : `- **router**：${routerLabel[routerStatus]}（\`${routerAddress}\`）`;
+  const runtimeRoutingFile = runtimeDir ? getRuntimeRoutingPath(runtimeDir, effective.pack.pack_id) : null;
   const lines = [
     `### 开工前团队模式与 Agent 工具确认表`,
     "",
     `- **工作区**：\`${workspaceRoot || "全局默认"}\``,
     `- **轮次**：${round ? [round.round_id, round.title].filter(Boolean).join(" / ") : "尚未开始"}`,
     `- **当前编排模式**：\`${orchestration.id}\`（来源：${source}）${orchestration.summary ? `。${orchestration.summary}` : ""}`,
+    ...(runtimeRoutingFile ? [`- **本团队临时路由**：\`${runtimeRoutingFile}\`（首次启动从全局/项目默认复制；本团队始终以此为准）`] : []),
     `- **多任务并行 PM（\`allow_multi_pm\`）**：${effective.pack.manifest.allow_multi_pm ? "`true`（支持 1 位 router 下并行开启多个独立任务 PM）" : "`false`（单任务 PM 组）"}`,
     `- **执行者复用策略**：${reuseText}`,
     `- **任务临时 Worktree 策略**：${twSummaryText}`,
@@ -591,6 +602,7 @@ export async function buildKickoffPlan({
     fresh_worker_per_task: effectiveFresh,
     fresh_worker_per_task_source: freshSource,
     task_worktree: twPolicy,
+    runtime_routing_file: runtimeRoutingFile,
     worktree_choice_required: worktreeChoiceRequired,
     confirmed_worktree_choice: confirmedWtChoice,
     confirmed_base_branch: confirmedBaseBranch,

@@ -4,6 +4,9 @@ import path from "node:path";
 import { isDeepStrictEqual } from "node:util";
 import { safeRealpath } from "../core/paths.mjs";
 import { OrcaTeamError } from "../core/errors.mjs";
+import { writeExclusiveFile } from "../core/lock-store.mjs";
+import { isPackId } from "../packs/manifest.mjs";
+import { isKeepaliveActive, mergeKeepaliveConfigs, normalizeKeepaliveConfig } from "./keepalive.mjs";
 import { normalizeAgentModelEffort, normalizeSurface, validateLaunchPreferences } from "../orca/capabilities.mjs";
 import {
   BUILTIN_SKILL_ROOT,
@@ -127,6 +130,19 @@ export function getPackRoutingPath(baseDir, packId) {
   return path.join(getStrategyDir(baseDir, packId), "routing.json");
 }
 
+// Per-team runtime routing snapshot: created once from project/global defaults and then authoritative for this team.
+export function getRuntimeOrchestrationsDir(runtimeDir) {
+  return path.join(runtimeDir, "orchestrations");
+}
+
+export function getRuntimeRoutingDir(runtimeDir, packId) {
+  return path.join(getRuntimeOrchestrationsDir(runtimeDir), packId);
+}
+
+export function getRuntimeRoutingPath(runtimeDir, packId) {
+  return path.join(getRuntimeRoutingDir(runtimeDir, packId), "routing.json");
+}
+
 // Legacy paths (read-only migration prefill for setup ONLY; NEVER runnable at runtime)
 export function getLegacyPackRoutingPath(baseDir, packId) {
   return path.join(baseDir, "packs", packId, "routing.json");
@@ -210,6 +226,9 @@ export function readConfigIndexFile(filePath, layer, boundaryRoot) {
       `Field "disabled_orchestrations" in "${filePath}" must be an array of strings.`,
       { file: filePath, layer, field: "disabled_orchestrations" }
     );
+  }
+  if (raw.keepalive !== undefined) {
+    normalizeKeepaliveConfig(raw.keepalive, { layer, file: filePath });
   }
   return { file: filePath, layer, data: raw };
 }
@@ -475,6 +494,29 @@ export function resolveConfiguredActivePack({ homeDir = os.homedir(), workspaceR
   };
 }
 
+export function resolveKeepaliveConfig({ homeDir = os.homedir(), workspaceRoot = null, resolvedIndex = null } = {}) {
+  const index = resolvedIndex ?? resolveConfiguredActivePack({ homeDir, workspaceRoot });
+  const globalNorm = normalizeKeepaliveConfig(index.global_config?.data?.keepalive, {
+    layer: "global",
+    file: index.global_config?.file || getConfigIndexPath(index.global_dir)
+  });
+  const workspaceNorm = index.workspace_config?.data?.keepalive !== undefined
+    ? normalizeKeepaliveConfig(index.workspace_config.data.keepalive, {
+        layer: "workspace",
+        file: index.workspace_config.file
+      })
+    : null;
+  const merged = mergeKeepaliveConfigs(globalNorm, workspaceNorm);
+  return {
+    ...merged,
+    active: isKeepaliveActive(merged),
+    sources: {
+      global_config: index.global_config?.file || null,
+      workspace_config: index.workspace_config?.file || null
+    }
+  };
+}
+
 function loadMaterializedStrategyInScope({ baseDir, scope, boundaryRoot, packId }) {
   if (!baseDir) return null;
   const strategyDir = getStrategyDir(baseDir, packId);
@@ -532,39 +574,124 @@ function loadMaterializedStrategyInScope({ baseDir, scope, boundaryRoot, packId 
   };
 }
 
+function loadRuntimeStrategyInScope({ runtimeDir, packId, homeDir, workspaceRoot }) {
+  if (!runtimeDir || !isPackId(packId)) return null;
+  const dir = getRuntimeRoutingDir(runtimeDir, packId);
+  const routingPath = path.join(dir, "routing.json");
+  if (fs.statSync(routingPath, { throwIfNoEntry: false })?.isFile() !== true) return null;
+  const pack = loadUserPackInScope(packId, {
+    scope: "workspace",
+    homeDir,
+    workspaceRoot,
+    requireRouting: false
+  }) || loadUserPackInScope(packId, {
+    scope: "global",
+    homeDir,
+    workspaceRoot,
+    requireRouting: false
+  });
+  if (!pack) {
+    throw new OrcaTeamError(
+      "ERR_STRATEGY_INCOMPLETE",
+      `Team runtime routing "${routingPath}" exists but no materialized strategy docs were found under .agents/orca-team/orchestrations/${packId}/.`,
+      { packId, scope: "runtime", runtimeRoutingFile: routingPath }
+    );
+  }
+  const routingLayer = readRoutingFile(routingPath, "runtime", null, { expectedPackId: packId });
+  const hasRoles = Object.keys(routingLayer.data?.roles || {}).length > 0;
+  return {
+    scope: "runtime",
+    pack,
+    routing_layer: { ...routingLayer, format: "runtime_v1" },
+    complete: hasRoles,
+    dir,
+    file: routingPath
+  };
+}
+
+export function ensureRuntimeRoutingSnapshot({
+  runtimeDir = null,
+  homeDir = os.homedir(),
+  workspaceRoot = null,
+  packId,
+  skillRoot = BUILTIN_SKILL_ROOT
+} = {}) {
+  if (!runtimeDir || !isPackId(packId)) return null;
+  const file = getRuntimeRoutingPath(runtimeDir, packId);
+  if (fs.statSync(file, { throwIfNoEntry: false })?.isFile() === true) {
+    return { file, created: false, existed: true };
+  }
+  const index = resolveConfiguredActivePack({ homeDir, workspaceRoot });
+  const inspected = inspectPackConfiguration({
+    homeDir,
+    workspaceRoot,
+    packId,
+    skillRoot,
+    resolvedIndex: index
+  });
+  const sourceMat = inspected.workspace_materialized || inspected.global_materialized || null;
+  if (!sourceMat?.complete || !sourceMat.routing_layer?.data) {
+    return { file, created: false, existed: false, source_file: null, source_scope: null };
+  }
+  const snapshot = structuredClone(sourceMat.routing_layer.data);
+  snapshot.schema_version = snapshot.schema_version || 2;
+  snapshot.pack_id = packId;
+  delete snapshot.active_pack;
+  delete snapshot.active_orchestration;
+  try {
+    writeExclusiveFile(file, `${JSON.stringify(snapshot, null, 2)}\n`);
+    return { file, created: true, existed: false, source_file: sourceMat.file, source_scope: sourceMat.scope };
+  } catch (err) {
+    if (err.code === "ERR_ALREADY_EXISTS") return { file, created: false, existed: true };
+    throw err;
+  }
+}
+
 export function inspectPackConfiguration({
   homeDir = os.homedir(),
   workspaceRoot = null,
   packId,
   skillRoot = BUILTIN_SKILL_ROOT,
-  resolvedIndex = null
+  resolvedIndex = null,
+  runtimeDir = null
 } = {}) {
   const index = resolvedIndex ?? resolveConfiguredActivePack({ homeDir, workspaceRoot });
-  const projectMat = index.project_dir
-    ? loadMaterializedStrategyInScope({
-        baseDir: index.project_dir,
-        scope: "workspace",
-        boundaryRoot: workspaceRoot,
-        packId
-      })
+  const runtimeMat = runtimeDir
+    ? loadRuntimeStrategyInScope({ runtimeDir, packId, homeDir, workspaceRoot })
     : null;
-  const globalMat = loadMaterializedStrategyInScope({
-    baseDir: index.global_dir,
-    scope: "global",
-    boundaryRoot: null,
-    packId
-  });
+  // When this team already has its runtime routing snapshot, source routing edits must not leak in or break the team.
+  const projectMat = runtimeMat
+    ? null
+    : (index.project_dir
+        ? loadMaterializedStrategyInScope({
+            baseDir: index.project_dir,
+            scope: "workspace",
+            boundaryRoot: workspaceRoot,
+            packId
+          })
+        : null);
+  const globalMat = runtimeMat
+    ? null
+    : loadMaterializedStrategyInScope({
+        baseDir: index.global_dir,
+        scope: "global",
+        boundaryRoot: null,
+        packId
+      });
 
-  // Precedence: project complete strategy folder > global complete strategy folder.
+  // Precedence: runtime team copy > project complete strategy folder > global complete strategy folder.
   // Preset template is loaded ONLY for preview/setup inspection (never runnable!).
-  const winningMat = projectMat || globalMat || null;
+  const winningMat = runtimeMat || projectMat || globalMat || null;
   const pack = winningMat ? winningMat.pack : loadPackForPreview(packId, { homeDir, workspaceRoot, skillRoot });
 
   const configuredScopes = [];
+  if (runtimeMat?.complete) configuredScopes.push("runtime");
   if (globalMat?.complete) configuredScopes.push("global");
   if (projectMat?.complete) configuredScopes.push("workspace");
   const configured = Boolean(winningMat?.complete);
-  const activeScope = projectMat?.complete ? "workspace" : globalMat?.complete ? "global" : null;
+  const activeScope = runtimeMat?.complete
+    ? "runtime"
+    : projectMat?.complete ? "workspace" : globalMat?.complete ? "global" : null;
 
   const winningRouting = winningMat?.routing_layer?.data || null;
   const freshWorkerPerTask = winningRouting?.fresh_worker_per_task !== undefined
@@ -591,14 +718,19 @@ export function inspectPackConfiguration({
     configured_scopes: configuredScopes,
     global_materialized: globalMat,
     workspace_materialized: projectMat,
+    runtime_materialized: runtimeMat,
     global_layer: globalMat?.routing_layer || null,
     workspace_layer: projectMat?.routing_layer || null,
+    runtime_layer: runtimeMat?.routing_layer || null,
     global_pack_dir: globalMat?.dir || null,
     workspace_pack_dir: projectMat?.dir || null,
+    runtime_pack_dir: runtimeMat?.dir || null,
     global_routing_file: globalMat?.file || null,
     workspace_routing_file: projectMat?.file || null,
+    runtime_routing_file: runtimeMat?.file || null,
     expected_global_dir: getStrategyDir(index.global_dir, pack.pack_id),
     expected_workspace_dir: index.project_dir ? getStrategyDir(index.project_dir, pack.pack_id) : null,
+    expected_runtime_file: runtimeDir && isPackId(pack.pack_id) ? getRuntimeRoutingPath(runtimeDir, pack.pack_id) : null,
     expected_global_file: getPackRoutingPath(index.global_dir, pack.pack_id),
     expected_workspace_file: index.project_dir ? getPackRoutingPath(index.project_dir, pack.pack_id) : null,
     fresh_worker_per_task: configured ? freshWorkerPerTask : null,
@@ -649,7 +781,8 @@ export function loadEffectiveConfig({
   workspaceRoot = null,
   allowUninitialized = false,
   skillRoot = BUILTIN_SKILL_ROOT,
-  packId = null
+  packId = null,
+  runtimeDir = null
 } = {}) {
   const index = resolveConfiguredActivePack({ homeDir, workspaceRoot });
   const workspaceIsHome = index.workspace_is_home;
@@ -657,15 +790,29 @@ export function loadEffectiveConfig({
   const activeOrchestration = packId ?? index.active_pack;
   const activeOrchestrationSource = packId != null ? "override" : index.source;
 
+  if (runtimeDir) {
+    ensureRuntimeRoutingSnapshot({
+      runtimeDir,
+      homeDir,
+      workspaceRoot,
+      packId: activeOrchestration,
+      skillRoot
+    });
+  }
+
   const inspected = inspectPackConfiguration({
     homeDir,
     workspaceRoot,
     packId: activeOrchestration,
     skillRoot,
-    resolvedIndex: index
+    resolvedIndex: index,
+    runtimeDir
   });
   const pack = inspected.pack;
-  const winningMat = inspected.workspace_materialized || inspected.global_materialized || null;
+  const winningMat = inspected.runtime_materialized
+    || inspected.workspace_materialized
+    || inspected.global_materialized
+    || null;
   const winningLayer = winningMat?.routing_layer || null;
   const winningScope = winningMat?.scope || null;
 
@@ -686,6 +833,7 @@ export function loadEffectiveConfig({
           expectedWorkspaceDir: inspected.expected_workspace_dir,
           expectedGlobalFile: inspected.expected_global_file,
           expectedWorkspaceFile: inspected.expected_workspace_file,
+          expectedRuntimeFile: inspected.expected_runtime_file,
           workspaceRoot
         }
       );
@@ -699,6 +847,7 @@ export function loadEffectiveConfig({
         expectedWorkspaceDir: inspected.expected_workspace_dir,
         expectedGlobalFile: inspected.expected_global_file,
         expectedWorkspaceFile: inspected.expected_workspace_file,
+        expectedRuntimeFile: inspected.expected_runtime_file,
         configuredPacks
       }
     );
@@ -781,16 +930,20 @@ export function loadEffectiveConfig({
     };
   }
 
+  const keepalive = resolveKeepaliveConfig({ homeDir, workspaceRoot, resolvedIndex: index });
+
   return {
     initialized,
     pack_configured: initialized,
     configured_packs: configuredPacks,
     active_strategy_scope: winningScope,
     sources: {
+      runtime: inspected.runtime_routing_file,
       global: inspected.global_routing_file,
       workspace: inspected.workspace_routing_file,
       global_pack_dir: inspected.global_pack_dir,
       workspace_pack_dir: inspected.workspace_pack_dir,
+      runtime_pack_dir: inspected.runtime_pack_dir,
       global_config: index.global_config ? index.global_config.file : null,
       workspace_config: index.workspace_config ? index.workspace_config.file : null
     },
@@ -805,6 +958,7 @@ export function loadEffectiveConfig({
     fresh_worker_per_task_source: freshWorkerPerTaskSource,
     task_worktree: taskWorktree,
     task_worktree_source: taskWorktreeSource,
+    keepalive,
     roles: mergedRoles
   };
 }

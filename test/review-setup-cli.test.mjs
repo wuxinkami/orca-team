@@ -1178,8 +1178,8 @@ test("open respects the pack's roles and the primary seat reserved during handof
     await assert.rejects(run(["router", "open", "--role", role]), { code: "ERR_ROLE_NOT_IN_PACK" });
   }
   assert.equal(calls.launches.length, 0);
-  setupSetRole({ homeDir, role: "editor", candidateId: "special", agent: "codex", setDefault: true, apply: true });
-  confirm("default");
+  await run(["roster", "kickoff-confirm", "--worktree-choice=local", "--schedule-json",
+    JSON.stringify({ roles: { editor: { candidate_id: "special", agent: "codex" } } })]);
   assert.equal((await run(["router", "open", "--role=editor"])).opened[0].member.role, "editor");
   const openPm = task => run(["router", "open", "--role=pm", "--task", task]);
   const [primary] = (await openPm("api")).opened;

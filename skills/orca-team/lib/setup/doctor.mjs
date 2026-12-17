@@ -3,6 +3,8 @@ import { inspectAllPacks, loadEffectiveConfig, loadHostConfig } from "../config/
 import { discoverOrchestrations } from "../config/documents.mjs";
 import { AGENT_CAPABILITIES } from "../orca/capabilities.mjs";
 import { resolveOrcaCli } from "../orca/client.mjs";
+import { getKeepaliveDaemonStatus } from "../domain/keepalive.mjs";
+import { inspectSessionHooks } from "./hooks.mjs";
 import { scanLocalSkillCandidates } from "./skills.mjs";
 
 export async function setupDoctor({
@@ -112,6 +114,9 @@ export async function setupDoctor({
     packStatuses = [];
   }
 
+  const keepaliveDaemon = getKeepaliveDaemonStatus({ homeDir });
+  const sessionHooks = inspectSessionHooks({ homeDir, env });
+
   return {
     scope: workspaceRoot ? "global+workspace" : "global_only",
     workspace_root: workspaceRoot,
@@ -129,9 +134,15 @@ export async function setupDoctor({
       active_pack: configView.active_pack || configView.active_orchestration || "default",
       active_orchestration: configView.active_orchestration || "default",
       disabled_orchestrations: configView.disabled_orchestrations || [],
+      keepalive: configView.keepalive || null,
       roles: roleHealth,
       error: configError
     },
+    keepalive: {
+      config: configView.keepalive || null,
+      daemon: keepaliveDaemon
+    },
+    session_hooks: sessionHooks,
     orchestrations: {
       ids: Object.keys(orchestrations.items || {}),
       items: Object.fromEntries(

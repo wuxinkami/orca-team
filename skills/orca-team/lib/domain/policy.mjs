@@ -5,6 +5,7 @@ import { getPackWorkerRoles, loadPackForPreview, loadRunnablePack, normalizePack
 import { parsePacket } from "../protocol/packet.mjs";
 import { readImmutablePacketSnapshot } from "../protocol/snapshots.mjs";
 import { requiredSkillsForVerification } from "../protocol/skills.mjs";
+import { getRuntimeRoutingPath, readRoutingFile } from "../config/routing.mjs";
 import { getPackKickoffConfirmation } from "./kickoff.mjs";
 
 function reject(code, message, details) {
@@ -174,12 +175,29 @@ export function assertFreshWorkerPolicyAllowed({
   const seat = targetMember.seat_id ? roster?.seats?.[targetMember.seat_id] : null;
   const targetPackId = seat?.pack_id || targetMember.pack_id || pack?.pack_id || selectedPackId(pack, roster);
   const packConf = getPackKickoffConfirmation(roster, targetPackId);
-  // Separate "needs kickoff re-confirmation to spawn new windows" from "surviving active worker's already-effective reuse policy":
-  // When packConf is present, it governs explicitly; when reset cleared packConf while this worker remained active,
-  // honor the surviving worker's own recorded policy or pack's active_worker_policies!
-  const effectiveFreshMode = packConf
-    ? Boolean(packConf.fresh_worker_per_task)
-    : Boolean(targetMember.fresh_worker_per_task || roster?.active_worker_policies?.[targetPackId]?.fresh_worker_per_task);
+  let runtimeFreshMode = undefined;
+  if (runtimeDir && targetPackId) {
+    try {
+      const runtimeRouting = readRoutingFile(
+        getRuntimeRoutingPath(runtimeDir, targetPackId),
+        "runtime",
+        null,
+        { expectedPackId: targetPackId }
+      );
+      if (runtimeRouting?.data) {
+        runtimeFreshMode = Boolean(runtimeRouting.data.fresh_worker_per_task);
+      }
+    } catch {
+      runtimeFreshMode = undefined;
+    }
+  }
+  // Prefer the team's on-disk runtime routing file when present; otherwise fall back to roster state
+  // (preserving surviving active workers' policy after partial reset or in synthetic domain tests).
+  const effectiveFreshMode = runtimeFreshMode !== undefined
+    ? runtimeFreshMode
+    : (packConf
+        ? Boolean(packConf.fresh_worker_per_task)
+        : Boolean(targetMember.fresh_worker_per_task || roster?.active_worker_policies?.[targetPackId]?.fresh_worker_per_task));
   if (!effectiveFreshMode) return;
 
   let targetPack = null;
