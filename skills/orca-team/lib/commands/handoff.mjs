@@ -7,6 +7,7 @@ import { workspaceConfig } from "./round.mjs";
 import { callerMatchesRecord, computeSessionRef, rowBelongsToWorkspace } from "../workspace.mjs";
 import { inspectTerminalInstance, listRoster, readRoster, resolveEffectiveRoleFromSchedule } from "../roster.mjs";
 import { fetchInboundMessageById, sendPacketMail } from "../domain/mail.mjs";
+import { resolveMemberWorkspace } from "../domain/worktrees.mjs";
 import { mintPacketId, readImmutablePacketSnapshot } from "../packet.mjs";
 import {
   broadcastHandoffUpdate,
@@ -56,6 +57,19 @@ async function inspectLiveChatMember(orcaClient, member, workspace) {
     worktreeId: row.worktreeId || workspace?.worktreeId || null,
     hostId: row.executionHostId || row.hostId || null
   };
+}
+
+function resolveHandoffMemberWorkspace(roster, ho, member, homeWorkspace) {
+  if (!ho || ho.target_kind === "router") return homeWorkspace;
+  const seat = ho.seat_id ? roster?.seats?.[ho.seat_id] : null;
+  return resolveMemberWorkspace(roster, member?.worktree_id ? member : seat, homeWorkspace);
+}
+
+function resolveHandoffOldWorkspace(runtimeDir, ho, homeWorkspace) {
+  if (!ho || ho.target_kind === "router") return homeWorkspace;
+  const roster = readRoster(runtimeDir);
+  const oldMem = ho.old_member_id ? roster?.members?.[ho.old_member_id] : null;
+  return resolveHandoffMemberWorkspace(roster, ho, oldMem, homeWorkspace);
 }
 
 function resolveSuccessorCandidate({ roster, seat, hoState, eff, requestedCandidate = null }) {
@@ -456,7 +470,8 @@ export async function handoffCommand({ sub, flags, multi, homeDir, context }) {
       let liveOldInstance = null;
       if (oldSurface === "terminal" && ho?.old_address) {
         try {
-          liveOldInstance = await inspectTerminalInstance(ctx.orcaClient, ho.old_terminal_handle || ho.old_address, ctx.workspace);
+          const oldWs = resolveHandoffOldWorkspace(ctx.runtimeDir, ho, ctx.workspace);
+          liveOldInstance = await inspectTerminalInstance(ctx.orcaClient, ho.old_terminal_handle || ho.old_address, oldWs);
         } catch {
           liveOldInstance = null;
         }
@@ -565,7 +580,8 @@ export async function handoffCommand({ sub, flags, multi, homeDir, context }) {
       let liveOldInstance = null;
       if ((ho.old_surface || "terminal") === "terminal" && ho.old_address) {
         try {
-          liveOldInstance = await inspectTerminalInstance(ctx.orcaClient, ho.old_terminal_handle || ho.old_address, ctx.workspace);
+          const oldWs = resolveHandoffOldWorkspace(ctx.runtimeDir, ho, ctx.workspace);
+          liveOldInstance = await inspectTerminalInstance(ctx.orcaClient, ho.old_terminal_handle || ho.old_address, oldWs);
         } catch {
           liveOldInstance = null;
         }
@@ -727,7 +743,8 @@ export async function handoffCommand({ sub, flags, multi, homeDir, context }) {
         let liveOldInstance = null;
         if ((ho.old_surface || "terminal") === "terminal" && ho.old_address) {
           try {
-            liveOldInstance = await inspectTerminalInstance(ctx.orcaClient, ho.old_terminal_handle || ho.old_address, ctx.workspace);
+            const oldWs = resolveHandoffOldWorkspace(ctx.runtimeDir, ho, ctx.workspace);
+            liveOldInstance = await inspectTerminalInstance(ctx.orcaClient, ho.old_terminal_handle || ho.old_address, oldWs);
           } catch {
             liveOldInstance = null;
           }
@@ -800,15 +817,16 @@ export async function handoffCommand({ sub, flags, multi, homeDir, context }) {
     });
     const preRoster = readRoster(ctx.runtimeDir);
     const preSucc = preHo?.new_member_id ? preRoster?.members?.[preHo.new_member_id] : null;
+    const preSuccWs = resolveHandoffMemberWorkspace(preRoster, preHo, preSucc, ctx.workspace);
     let liveSuccessorInstance = null;
     if (preSucc?.surface === "terminal" && (preSucc.terminal_handle || preSucc.address)) {
       liveSuccessorInstance = await inspectTerminalInstance(
         ctx.orcaClient,
         preSucc.terminal_handle || preSucc.address,
-        ctx.workspace
+        preSuccWs
       );
     } else if (preSucc?.surface === "chat") {
-      liveSuccessorInstance = await inspectLiveChatMember(ctx.orcaClient, preSucc, ctx.workspace);
+      liveSuccessorInstance = await inspectLiveChatMember(ctx.orcaClient, preSucc, preSuccWs);
     }
     const completed = completeHandoff({
       homeDir,

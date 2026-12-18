@@ -64,6 +64,12 @@ export function isOldMemberRetired(ho) {
   return false;
 }
 
+function resolveHandoffMemberWorkspace(roster, ho, member, homeWorkspace) {
+  if (!ho || ho.target_kind === "router") return homeWorkspace;
+  const seat = ho.seat_id ? roster?.seats?.[ho.seat_id] : null;
+  return resolveMemberWorkspace(roster, member?.worktree_id ? member : seat, homeWorkspace);
+}
+
 function isRouterRoleToken(role, pack = null, roster = null, opts = {}) {
   const raw = String(role || "").trim().toLowerCase();
   if (raw === "router" || raw === "secretary") return true;
@@ -896,7 +902,8 @@ export function saveHandoffSnapshot({
         );
       }
       if (oldSurface === "terminal" && liveOldInstance && oldMem) {
-        const pinRes = verifyAndPinMemberLiveInstance({ member: oldMem, liveInst: liveOldInstance, workspace });
+        const oldWs = resolveHandoffMemberWorkspace(roster, ho, oldMem, workspace);
+        const pinRes = verifyAndPinMemberLiveInstance({ member: oldMem, liveInst: liveOldInstance, workspace: oldWs });
         if (pinRes.pinned) {
           ho.old_orca_session_id = oldMem.orca_session_id;
           ho.old_mail_sender_address = oldMem.mail_sender_address;
@@ -1159,7 +1166,8 @@ export async function closeOldMember({
   // Inspect live terminal OUTSIDE lock first (for terminal old members only) so first-time host orcaSessionId can be pinned!
   const preHo = readHandoffState(runtimeDir, handoffId);
   const preOldSurface = preHo?.old_surface || "terminal";
-  const preOldWs = resolveMemberWorkspace(readRoster(runtimeDir), readRoster(runtimeDir)?.members?.[preHo?.old_member_id], workspace);
+  const preRosterSnap = readRoster(runtimeDir);
+  const preOldWs = resolveHandoffMemberWorkspace(preRosterSnap, preHo, preRosterSnap?.members?.[preHo?.old_member_id], workspace);
   const preLiveInst = preHo && preOldSurface === "terminal"
     ? await inspectTerminalInstance(orcaClient, preHo.old_terminal_handle || preHo.old_address, preOldWs)
     : null;
@@ -1228,7 +1236,8 @@ export async function closeOldMember({
       ho.old_surface = oldSurface;
       ho.old_origin = oldOrigin;
       if (oldSurface === "terminal" && preLiveInst && oldMem) {
-        const pinRes = verifyAndPinMemberLiveInstance({ member: oldMem, liveInst: preLiveInst, workspace });
+        const oldWs = resolveHandoffMemberWorkspace(roster, ho, oldMem, workspace);
+        const pinRes = verifyAndPinMemberLiveInstance({ member: oldMem, liveInst: preLiveInst, workspace: oldWs });
         if (pinRes.pinned) {
           ho.old_orca_session_id = oldMem.orca_session_id;
           ho.old_mail_sender_address = oldMem.mail_sender_address;
@@ -1308,7 +1317,8 @@ export async function closeOldMember({
   };
 
   // Pre-close live terminal workspace, host, AND instance verification (never blindly close stale/wrong-workspace handle!)
-  const oldWs = resolveMemberWorkspace(readRoster(runtimeDir), readRoster(runtimeDir)?.members?.[ho.old_member_id], workspace);
+  const oldRosterSnap = readRoster(runtimeDir);
+  const oldWs = resolveHandoffMemberWorkspace(oldRosterSnap, ho, oldRosterSnap?.members?.[ho.old_member_id], workspace);
   const liveInst = await inspectTerminalInstance(orcaClient, ho.old_address, oldWs);
   if (!liveInst) {
     restoreStageOnPreCheckFailure();
@@ -1326,11 +1336,12 @@ export async function closeOldMember({
       withSessionLogWarning({}, pinLog)
     );
   }
-  if (workspace?.hostId && liveInst.hostId && liveInst.hostId !== workspace.hostId) {
+  const expectedHostId = oldWs?.hostId || workspace?.hostId || null;
+  if (expectedHostId && liveInst.hostId && liveInst.hostId !== expectedHostId) {
     restoreStageOnPreCheckFailure();
     throw new OrcaTeamError(
       "ERR_TARGET_WRONG_HOST",
-      `Old terminal "${ho.old_address}" belongs to host "${liveInst.hostId}", not "${workspace.hostId}"; refusing to close.`,
+      `Old terminal "${ho.old_address}" belongs to host "${liveInst.hostId}", not "${expectedHostId}"; refusing to close.`,
       withSessionLogWarning({}, pinLog)
     );
   }
@@ -1718,9 +1729,10 @@ export async function spawnSuccessor({
         packId: seat?.pack_id || successorPack.pack_id, isHandoff: true };
       launchPrompt = composeLaunchPrompt(meta, promptBuilder);
       if (recoveredOp && candidate.surface === undefined) requestedSurface = recoveredOp.launch_params.surface;
+      const succLaunchWs = isRouterTarget ? workspace : resolveMemberWorkspace(roster, seat, workspace);
       launchParams = {
         agent: candidate.agent, surface: requestedSurface || null, model: candidate.model || null, effort: candidate.effort || null,
-        worktree: workspace.address.worktree, environment: workspace.address.environment || null,
+        worktree: succLaunchWs.address.worktree, environment: succLaunchWs.address.environment || null,
         prompt_sha256: crypto.createHash("sha256").update(launchPrompt, "utf8").digest("hex")
       };
       if (recoveredOp && JSON.stringify(recoveredOp.launch_params) !== JSON.stringify(launchParams)) {
@@ -2149,10 +2161,11 @@ export function completeHandoff({
 
     // UNCONDITIONALLY require verified live host confirmation that this exact successor (terminal OR chat) is still live!
     // Never activate a successor based solely on an earlier verification email if the successor died, disappeared, or swapped sessions.
+    const newWs = resolveHandoffMemberWorkspace(roster, ho, newMember, workspace);
     if (newMember.surface === "chat") {
       const bareSuccId = (newMember.orca_session_id || newMember.address || "").replace(/^orca_session_id:/, "");
       const instBareId = (liveSuccessorInstance?.orcaSessionId || "").replace(/^orca_session_id:/, "");
-      const expectedHost = newMember.host_id || workspace?.hostId || null;
+      const expectedHost = newMember.host_id || newWs?.hostId || workspace?.hostId || null;
       const actualHost = liveSuccessorInstance?.hostId || liveSuccessorInstance?.executionHostId || null;
       // When expectedHost is known, require positively verified matching actualHost (missing hostId is NOT a match!).
       const hostMatches = expectedHost ? Boolean(actualHost && actualHost === expectedHost) : true;
@@ -2164,7 +2177,7 @@ export function completeHandoff({
         bareSuccId &&
         instBareId === bareSuccId &&
         hostMatches &&
-        (!workspace || rowBelongsToWorkspace(liveSuccessorInstance, workspace))
+        (!newWs || rowBelongsToWorkspace(liveSuccessorInstance, newWs))
       );
       if (!chatLive) {
         throw new OrcaTeamError(
@@ -2187,7 +2200,7 @@ export function completeHandoff({
           { handoffId, newMemberId: newMember.member_id, address: newMember.address }
         );
       }
-      const pinRes = verifyAndPinMemberLiveInstance({ member: newMember, liveInst: liveSuccessorInstance, workspace });
+      const pinRes = verifyAndPinMemberLiveInstance({ member: newMember, liveInst: liveSuccessorInstance, workspace: newWs });
       if (pinRes.pinned) {
         ho.new_member_session_ref = newMember.session_ref;
         ho.new_member_orca_session_id = newMember.orca_session_id;

@@ -170,10 +170,32 @@ if (g === "agent" && s === "list") {
 }
 if (g === "agent" && s === "launch") {
   const agent = flag("--agent") || "codex";
+  const surface = flag("--surface") || "terminal";
   const wtSel = flag("--worktree") || state.worktrees[0].address.worktree;
   const wt = state.worktrees.find((w) => w.address.worktree === wtSel || ("id:" + w.worktreeId) === wtSel || w.worktreeId === wtSel);
   if (!wt) fail("worktree_not_found", "Unknown launch worktree: " + wtSel);
   const n = ++state.nextTerm;
+  if (surface === "chat") {
+    const sessionId = "chat_sess_" + n;
+    state.agents.push({
+      kind: "chat",
+      surface: "chat",
+      agent,
+      orcaSessionId: sessionId,
+      worktreeId: wt.worktreeId,
+      worktreePath: wt.path,
+      hostId: "host_local",
+      executionHostId: "host_local",
+      sleeping: false
+    });
+    writeState(state);
+    ok({
+      operationId: "op_" + n,
+      worktreeId: wt.worktreeId,
+      outcome: { kind: "structured", surface: "chat", sessionId },
+      prompt: { outcome: "journaled" }
+    });
+  }
   const handle = "term_" + n;
   const paneKey = "tab_" + n + ":leaf_" + n;
   state.terminals.push({
@@ -1017,4 +1039,270 @@ test("worktree create and managed task worktree creation close Orca's auto-opene
   const taskWtTerms = stAfterOpen.terminals.filter((x) => x.worktreeId === taskWtId);
   assert.equal(taskWtTerms.length, 1, "managed worktree open must not leave an extra blank default shell");
   assert.equal(taskWtTerms[0].agentIdentity, "codex");
+});
+
+test("linked-worktree handoff save-snapshot, close-old, replace, complete (terminal & chat), and finalize-stop resolve member worktree", (t) => {
+  const fx = createGitFixture(t);
+  const readState = () => JSON.parse(fs.readFileSync(fx.statePath, "utf8"));
+  const writeState = (s) => fs.writeFileSync(fx.statePath, JSON.stringify(s, null, 2));
+
+  runCli(["setup", "init", "--scope", "global", "--pack", "mattpocock", "--apply"], fx.secEnv);
+  runCli([
+    "setup", "set-role", "--scope", "global", "--pack", "mattpocock",
+    "--role", "backend", "--candidate", "chat_bak", "--agent", "claude", "--surface", "chat", "--apply"
+  ], fx.secEnv);
+  runCli(["router", "bind", "--workspace", fx.homeWsPath], fx.secEnv);
+  runCli([
+    "roster", "kickoff-confirm", "--workspace", fx.homeWsPath, "--pack", "mattpocock",
+    "--phase", "implementation", "--worktree-choice", "new"
+  ], fx.secEnv);
+
+  // Open backend worker in a linked task worktree (distinct from homeWsPath)
+  const opened = runCli([
+    "router", "open", "--workspace", fx.homeWsPath, "--role", "backend", "--task", "t-ho"
+  ], fx.secEnv).result;
+  const gen1 = opened.opened[0].member;
+  const taskWtId = opened.task_worktree.worktree_id;
+  assert.notEqual(gen1.worktree_path, fx.homeWsPath);
+  assert.equal(gen1.worktree_id, taskWtId);
+
+  // Inject first-time orcaSessionId on gen1's linked-worktree agent so verifyAndPinMemberLiveInstance executes!
+  {
+    const st = readState();
+    const ag = st.agents.find((a) => a.terminalHandle === gen1.address);
+    assert.ok(ag);
+    ag.orcaSessionId = "sess_be_gen1";
+    writeState(st);
+  }
+
+  // --- Path A: request -> inbound stop/snapshot mail -> save-snapshot -> close-old -> spawn-successor -> complete ---
+  const req1 = runCli([
+    "handoff", "request", "--workspace", fx.homeWsPath, "--member", gen1.member_id, "--reason", "linked-wt-step-by-step"
+  ], fx.secEnv).result;
+  const hoId1 = req1.handoff.handoff_id;
+  const stopPkt1 = req1.handoff.stop_packet_id;
+
+  const stopSnapMsg1 = "msg_stop_snap_gen1";
+  {
+    const st = readState();
+    st.messages.push({
+      id: stopSnapMsg1,
+      from: "orca_session_id:sess_be_gen1",
+      to: "term_sec_1",
+      type: "status",
+      subject: `Re: handoff:${hoId1}`,
+      body: [
+        `handoff_id: ${hoId1}`,
+        `in_reply_to_packet: ${stopPkt1}`,
+        "phase: completed",
+        "writes_frozen: true",
+        "detached_writers_stopped: true",
+        "",
+        "# Handoff Gen 1",
+        "## Completed",
+        "- Paused P0-1 cleanly on linked worktree.",
+        "## Pending",
+        "- Continue P0-1 verification.",
+        "## Modified Files",
+        "- src/shared.txt",
+        "## Detached Writers",
+        "- None; all background jobs stopped.",
+        "## Risks",
+        "- None.",
+        "## Next Steps",
+        "- Run tests on linked worktree."
+      ].join("\n")
+    });
+    writeState(st);
+  }
+
+  // save-snapshot must inspect & pin gen1 in taskWtId (NOT homeWsPath)
+  const saved1 = runCli([
+    "handoff", "save-snapshot", "--workspace", fx.homeWsPath, "--handoff-id", hoId1, "--source-msg-id", stopSnapMsg1
+  ], fx.secEnv).result;
+  assert.equal(saved1.old_orca_session_id, "sess_be_gen1");
+
+  // close-old must verify & pin gen1 in taskWtId and physically close gen1's terminal!
+  const closed1 = runCli([
+    "handoff", "close-old", "--workspace", fx.homeWsPath, "--handoff-id", hoId1, "--stop-msg-id", stopSnapMsg1
+  ], fx.secEnv).result;
+  assert.equal(closed1.stage, "closed_old");
+  assert.equal(closed1.exit_evidence?.confirmed, true);
+  assert.equal(readState().terminals.some((x) => x.handle === gen1.address), false, "gen1 terminal must be closed");
+
+  // spawn-successor in the same linked worktree
+  const spawned2 = runCli([
+    "handoff", "spawn-successor", "--workspace", fx.homeWsPath, "--handoff-id", hoId1
+  ], fx.secEnv).result;
+  const gen2 = spawned2.member;
+  assert.equal(gen2.gen, 2);
+  assert.equal(gen2.worktree_id, taskWtId);
+
+  // Inject first-time orcaSessionId on gen2's linked-worktree agent & push verification reply
+  const verifyMsg2 = "msg_verify_gen2";
+  {
+    const st = readState();
+    const ag2 = st.agents.find((a) => a.terminalHandle === gen2.address);
+    assert.ok(ag2);
+    ag2.orcaSessionId = "sess_be_gen2";
+    st.messages.push({
+      id: verifyMsg2,
+      from: "orca_session_id:sess_be_gen2",
+      to: "term_sec_1",
+      type: "status",
+      subject: "Re: handoff_verify",
+      body: [
+        `handoff_id: ${hoId1}`,
+        `in_reply_to_packet: ${spawned2.verify_packet_id}`,
+        "phase: completed",
+        "handoff_verified: true",
+        "pending_item: Continue P0-1",
+        "next_step: Run tests on linked worktree",
+        "",
+        "Verified gen1 snapshot."
+      ].join("\n")
+    });
+    writeState(st);
+  }
+
+  // complete must inspect & pin gen2 in taskWtId and activate it!
+  const comp1 = runCli([
+    "handoff", "complete", "--workspace", fx.homeWsPath, "--handoff-id", hoId1, "--verify-msg-id", verifyMsg2, "--no-notify"
+  ], fx.secEnv).result;
+  assert.equal(comp1.new_member.status, "active");
+  assert.equal(comp1.new_member.orca_session_id, "sess_be_gen2");
+
+  // --- Path B: gen2 `handoff submit` -> router single-command `handoff replace` (to chat successor!) -> `handoff complete` ---
+  const handoffDoc2 = path.join(fx.root, "handoff-gen2.md");
+  fs.writeFileSync(handoffDoc2, "# Handoff Gen 2\n\n## Current State\nCompleted P0-1 on linked worktree.\n\n## Next Actions\nContinue P0-3.", "utf8");
+  const sub2 = runCli([
+    "handoff", "submit", "--workspace", fx.homeWsPath, "--handoff-file", handoffDoc2, "--reason", "token-limit-replace"
+  ], fx.envForMember(gen2)).result;
+  const hoId2 = sub2.handoff.handoff_id;
+
+  // Replace gen2 with chat successor (tests both replace close-old in linked worktree AND chat successor complete in linked worktree!)
+  const rep2 = runCli([
+    "handoff", "replace", "--workspace", fx.homeWsPath, "--handoff-id", hoId2, "--candidate", "chat_bak"
+  ], fx.secEnv).result;
+  assert.equal(rep2.replaced, true);
+  assert.equal(rep2.closed_old, true);
+  assert.equal(readState().terminals.some((x) => x.handle === gen2.address), false, "gen2 terminal must be closed by replace");
+  const gen3Chat = rep2.member;
+  assert.equal(gen3Chat.surface, "chat");
+  assert.equal(gen3Chat.worktree_id, taskWtId);
+
+  const verifyMsg3 = "msg_verify_gen3_chat";
+  {
+    const st = readState();
+    st.messages.push({
+      id: verifyMsg3,
+      from: gen3Chat.address,
+      to: "term_sec_1",
+      type: "status",
+      subject: "Re: handoff_verify",
+      body: [
+        `handoff_id: ${hoId2}`,
+        `in_reply_to_packet: ${rep2.verify_packet_id}`,
+        "phase: completed",
+        "handoff_verified: true",
+        "pending_item: Finish P0-3",
+        "next_step: Verify chat successor in linked worktree",
+        "",
+        "Verified gen2 snapshot."
+      ].join("\n")
+    });
+    writeState(st);
+  }
+
+  // Negative check: if chat successor were moved to home workspace, complete MUST reject it!
+  {
+    const st = readState();
+    const ag3 = st.agents.find((a) => a.orcaSessionId === gen3Chat.orca_session_id);
+    assert.ok(ag3);
+    const savedWtId = ag3.worktreeId;
+    const savedWtPath = ag3.worktreePath;
+    ag3.worktreeId = st.worktrees[0].worktreeId;
+    ag3.worktreePath = st.worktrees[0].path;
+    writeState(st);
+
+    const badComp = runCli(
+      ["handoff", "complete", "--workspace", fx.homeWsPath, "--handoff-id", hoId2, "--verify-msg-id", verifyMsg3, "--no-notify"],
+      fx.secEnv,
+      { expectOk: false }
+    );
+    assert.equal(badComp.error.code, "ERR_HANDOFF_SUCCESSOR_NOT_LIVE");
+
+    // Restore chat successor back to its true linked worktree
+    const stRestore = readState();
+    const ag3Restore = stRestore.agents.find((a) => a.orcaSessionId === gen3Chat.orca_session_id);
+    ag3Restore.worktreeId = savedWtId;
+    ag3Restore.worktreePath = savedWtPath;
+    writeState(stRestore);
+  }
+
+  const comp2 = runCli([
+    "handoff", "complete", "--workspace", fx.homeWsPath, "--handoff-id", hoId2, "--verify-msg-id", verifyMsg3, "--no-notify"
+  ], fx.secEnv).result;
+  assert.equal(comp2.new_member.status, "active");
+  assert.equal(comp2.new_member.surface, "chat");
+
+  // --- Path C: linked-worktree terminal member `handoff finalize-stop` (save-snapshot + close-old without reopen) ---
+  const openedStop = runCli([
+    "router", "open", "--workspace", fx.homeWsPath, "--role", "backend", "--task", "t-ho-stop"
+  ], fx.secEnv).result;
+  const stopMem = openedStop.opened[0].member;
+  assert.notEqual(stopMem.worktree_path, fx.homeWsPath);
+  {
+    const st = readState();
+    const ag = st.agents.find((a) => a.terminalHandle === stopMem.address);
+    ag.orcaSessionId = "sess_be_stop_1";
+    writeState(st);
+  }
+
+  const reqStop = runCli([
+    "handoff", "request", "--workspace", fx.homeWsPath, "--member", stopMem.member_id, "--no-reopen", "--reason", "stop-linked-wt"
+  ], fx.secEnv).result;
+  const hoIdStop = reqStop.handoff.handoff_id;
+  const stopPktStop = reqStop.handoff.stop_packet_id;
+
+  const stopOnlyMsg = "msg_stop_only_linked";
+  {
+    const st = readState();
+    st.messages.push({
+      id: stopOnlyMsg,
+      from: "orca_session_id:sess_be_stop_1",
+      to: "term_sec_1",
+      type: "status",
+      subject: `Re: handoff:${hoIdStop}`,
+      body: [
+        `handoff_id: ${hoIdStop}`,
+        `in_reply_to_packet: ${stopPktStop}`,
+        "phase: completed",
+        "writes_frozen: true",
+        "detached_writers_stopped: true",
+        "",
+        "# Final Stop Handoff",
+        "## Completed",
+        "- All linked-worktree work saved and stopped.",
+        "## Pending",
+        "- None.",
+        "## Modified Files",
+        "- None.",
+        "## Detached Writers",
+        "- None.",
+        "## Risks",
+        "- None.",
+        "## Next Steps",
+        "- Archive branch when ready."
+      ].join("\n")
+    });
+    writeState(st);
+  }
+
+  const finStop = runCli([
+    "handoff", "finalize-stop", "--workspace", fx.homeWsPath, "--handoff-id", hoIdStop, "--stop-msg-id", stopOnlyMsg
+  ], fx.secEnv).result;
+  assert.equal(finStop.stopped, true);
+  assert.equal(finStop.finalized_count, 1);
+  assert.equal(readState().terminals.some((x) => x.handle === stopMem.address), false, "finalize-stop must close linked-worktree terminal");
 });

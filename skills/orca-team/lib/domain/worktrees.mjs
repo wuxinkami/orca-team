@@ -165,7 +165,13 @@ export function resolveMemberWorkspace(roster, memberOrSeat, homeWorkspace) {
   if (wtId && wtId !== homeWorkspace?.worktreeId) {
     const wt = roster?.managed_worktrees?.[wtId];
     if (wt) return managedWorktreeToWorkspaceObject(wt, homeWorkspace);
-    if (memberOrSeat?.worktree_address || memberOrSeat?.worktree_path) {
+    // Only synthesize a linked-worktree workspace when the member actually lives in a
+    // worktree distinct from the roster's own home worktree; home-workspace members
+    // must keep validating against the caller-supplied homeWorkspace.
+    if (
+      (!roster?.worktree_id || wtId !== roster.worktree_id) &&
+      (memberOrSeat?.worktree_address || memberOrSeat?.worktree_path)
+    ) {
       return {
         ...homeWorkspace,
         worktreeId: wtId,
