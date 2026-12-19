@@ -1169,6 +1169,26 @@ export function renderKeepaliveUiHtml({ csrfToken }) {
       }
     }
 
+    function isWorkingStale(m) {
+      if (m.live_status !== "working" || m.idle_minutes == null) return false;
+      const staleThreshold = m.effective_minutes > 0 ? m.effective_minutes : 55;
+      return m.idle_minutes >= staleThreshold;
+    }
+
+    function formatActivityHtml(m) {
+      if (m.idle_minutes == null) return "刚同步";
+      if (m.live_status === "working") {
+        if (isWorkingStale(m)) {
+          return '<span style="color:var(--amber);">状态停滞 ' + esc(fmtMinutes(m.idle_minutes)) + '</span>';
+        }
+        return m.idle_minutes < 1 ? "实时活跃" : ("最近活动 " + esc(fmtMinutes(m.idle_minutes)) + "前");
+      }
+      if (m.live_status === "blocked" || m.live_status === "waiting") {
+        return "等待处理 " + esc(fmtMinutes(m.idle_minutes));
+      }
+      return "空闲 " + esc(fmtMinutes(m.idle_minutes));
+    }
+
     function zombieReasonLabel(reason, rosterStatus) {
       if (rosterStatus === "unverified") return "核验失联 (unverified)";
       switch (reason) {
@@ -1540,6 +1560,7 @@ export function renderKeepaliveUiHtml({ csrfToken }) {
 
     function renderOnlineMemberRow(team, m) {
       const st = liveStatusBadge(m.live_status);
+      const workingStale = isWorkingStale(m);
       const roleCls = m.role === "router" ? "role-tag router" : (m.role === "pm" ? "role-tag pm" : "role-tag");
       const kaText = m.rule_active
         ? '<span class="chip ok nums">' + esc(m.effective_minutes) + 'm 保活</span>'
@@ -1564,13 +1585,13 @@ export function renderKeepaliveUiHtml({ csrfToken }) {
           '<span class="sub-line mono" title="' + esc(m.address || "") + '">' + esc(shortAddr(m.address)) + '</span>' +
         '</div></td>' +
         '<td><div class="member-cell">' +
-          '<span class="status-cell"><span class="dot ' + st.dot + '"></span>' + esc(st.label) + '</span>' +
+          '<span class="status-cell"><span class="dot ' + (workingStale ? "amber" : st.dot) + '"></span>' + esc(st.label) + '</span>' +
           '<span class="sub-line">' + esc(m.agent || "未知") + ' (' + esc(m.surface) + ')' + (m.model ? ' · ' + esc(m.model) : '') + '</span>' +
         '</div></td>' +
         '<td><div class="member-cell">' +
           '<div>' + kaText + '</div>' +
           '<span class="sub-line nums">' +
-            (m.idle_minutes != null ? ('空闲 ' + fmtMinutes(m.idle_minutes)) : '刚同步') +
+            formatActivityHtml(m) +
             ' · Ping ' + esc(m.total_pings || 0) + ' 次' +
           '</span>' +
         '</div></td>' +
@@ -1713,13 +1734,25 @@ export function renderKeepaliveUiHtml({ csrfToken }) {
       } else {
         const rows = activeList.map((m) => {
           const st = liveStatusBadge(m.live_status);
-          const pct = (m.idle_minutes != null && m.effective_minutes > 0)
+          const workingStale = isWorkingStale(m);
+          const isWorking = m.live_status === "working";
+          const pct = (!isWorking && m.idle_minutes != null && m.effective_minutes > 0)
             ? Math.min(100, Math.round((m.idle_minutes / m.effective_minutes) * 100))
-            : 0;
-          const barCls = pct >= 95 ? "due" : (pct >= 75 ? "soon" : "");
+            : (workingStale ? 100 : 0);
+          const barCls = workingStale ? "soon" : (pct >= 95 ? "due" : (pct >= 75 ? "soon" : ""));
           const roleCls = m.role === "router" ? "role-tag router" : (m.role === "pm" ? "role-tag pm" : "role-tag");
           const canPing = m.live === true && m.live_status !== "working" && m.live_status !== "blocked" && m.live_status !== "waiting";
           const hasOverride = Boolean(m.member_override);
+          const progressTitleHtml = m.live !== true
+            ? ('阈值 ' + esc(m.effective_minutes) + 'm')
+            : (isWorking
+                ? (formatActivityHtml(m) + ' · 阈值 ' + esc(m.effective_minutes) + 'm')
+                : ('空闲 ' + esc(fmtMinutes(m.idle_minutes)) + ' / ' + esc(m.effective_minutes) + 'm'));
+          const progressSubText = snap.overrides?.paused ? '全局已暂停'
+            : (m.live !== true ? '未在线（跳过）'
+              : (workingStale ? 'working 状态长时间无更新（请检查定时器或窗口）'
+                : (isWorking ? '工作中不打断'
+                  : (m.remaining_minutes === 0 ? '即将触发 Ping' : ('约 ' + fmtMinutes(m.remaining_minutes) + ' 后触发')))));
           return '<tr class="' + (m.live === false ? "dimmed" : "") + '">' +
             '<td><div class="member-cell">' +
               '<span class="member-name">' + esc(m.workspace_name) + '</span>' +
@@ -1729,16 +1762,11 @@ export function renderKeepaliveUiHtml({ csrfToken }) {
               '<div class="member-top"><span class="' + roleCls + '">' + esc(m.role) + '</span><span class="member-name">' + esc(m.display_name) + '</span></div>' +
               '<span class="sub-line">' + esc(m.agent || "未知") + ' · ' + esc(m.surface) + '</span>' +
             '</div></td>' +
-            '<td><span class="status-cell"><span class="dot ' + st.dot + '"></span>' + esc(st.label) + '</span></td>' +
+            '<td><span class="status-cell"><span class="dot ' + (workingStale ? "amber" : st.dot) + '"></span>' + esc(st.label) + '</span></td>' +
             '<td class="nums"><div class="progress-wrap">' +
-              '<span>' + (m.live === true ? ('空闲 ' + fmtMinutes(m.idle_minutes) + ' / ' + esc(m.effective_minutes) + 'm') : ('阈值 ' + esc(m.effective_minutes) + 'm')) + '</span>' +
+              '<span>' + progressTitleHtml + '</span>' +
               '<div class="progress-bar"><div class="progress-fill ' + barCls + '" style="width:' + (m.live === true ? pct : 0) + '%"></div></div>' +
-              '<span class="sub-line">' +
-                (snap.overrides?.paused ? '全局已暂停'
-                  : (m.live !== true ? '未在线（跳过）'
-                    : (m.live_status === "working" ? '工作中不打断'
-                      : (m.remaining_minutes === 0 ? '即将触发 Ping' : ('约 ' + fmtMinutes(m.remaining_minutes) + ' 后触发'))))) +
-              '</span>' +
+              '<span class="sub-line">' + esc(progressSubText) + '</span>' +
             '</div></td>' +
             '<td><div class="member-cell">' +
               '<span class="sub-line">' + esc(policySourceLabel(m.policy_source)) + '</span>' +
@@ -1796,7 +1824,7 @@ export function renderKeepaliveUiHtml({ csrfToken }) {
               '<td><span>' + esc(m.agent || "未知") + '</span> <span class="sub-line">(' + esc(m.surface) + ')</span></td>' +
               '<td><span class="status-cell"><span class="dot ' + st.dot + '"></span>' + esc(st.label) + '</span></td>' +
               '<td class="nums">' + (m.effective_minutes > 0 ? esc(m.effective_minutes) + 'm' : '-') +
-                (m.idle_minutes != null && m.live === true ? ' <span class="sub-line">(空闲 ' + fmtMinutes(m.idle_minutes) + ')</span>' : '') + '</td>' +
+                (m.idle_minutes != null && m.live === true ? ' <span class="sub-line">(' + formatActivityHtml(m) + ')</span>' : '') + '</td>' +
               '<td><span class="sub-line">' + esc(policySourceLabel(m.policy_source)) + '</span></td>' +
               '<td><div class="row-controls">' +
                 '<label class="switch">' +

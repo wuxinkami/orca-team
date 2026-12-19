@@ -136,6 +136,62 @@ export function maxTimestamp(...values) {
   return best;
 }
 
+/**
+ * Resolves the authoritative host activity timestamp for a matched live member.
+ * Prefers Orca's structured agent lifecycle timestamp (`agentRow.updatedAt`) over raw PTY
+ * output (`termRow.lastOutputAt`), because TUI redraws (tab focus, window resize, Claude
+ * auto-update checks, status bar ticks) refresh `lastOutputAt` without making any LLM call
+ * or refreshing prompt cache. Falls back to `termRow.lastOutputAt` only when no structured
+ * agent timestamp is present.
+ */
+export function resolveHostActivity(match) {
+  const agentUpdatedAt = parseTimestampMs(match?.agentRow?.updatedAt);
+  if (agentUpdatedAt != null) {
+    return { at: agentUpdatedAt, source: "agent" };
+  }
+  const termOutputAt = parseTimestampMs(match?.termRow?.lastOutputAt);
+  if (termOutputAt != null) {
+    return { at: termOutputAt, source: "terminal" };
+  }
+  return { at: null, source: null };
+}
+
+function mergeTrackedHostActivity(tracked, hostActivity) {
+  if (!tracked || hostActivity?.at == null) {
+    return tracked?.last_host_activity_at ?? null;
+  }
+  // When upgrading from legacy/terminal-sourced state to authoritative agent timestamps,
+  // replace potentially PTY-redraw-poisoned timestamps instead of keeping max().
+  if (hostActivity.source === "agent" && tracked.host_activity_source !== "agent") {
+    tracked.last_host_activity_at = hostActivity.at;
+    if (tracked.last_observed_working_at != null && tracked.last_observed_working_at > hostActivity.at) {
+      tracked.last_observed_working_at = hostActivity.at;
+    }
+    tracked.host_activity_source = "agent";
+    return tracked.last_host_activity_at;
+  }
+  tracked.last_host_activity_at = maxTimestamp(tracked.last_host_activity_at, hostActivity.at);
+  tracked.host_activity_source = hostActivity.source;
+  return tracked.last_host_activity_at;
+}
+
+export function resolveEffectiveLastActivityAt({ hostActivity = null, tracked = null } = {}) {
+  const hasAuthoritativeAgent = hostActivity?.source === "agent" && hostActivity.at != null;
+  const legacyNonAgentTracked = hasAuthoritativeAgent && tracked?.host_activity_source !== "agent";
+  const trackedHostAt = legacyNonAgentTracked ? null : parseTimestampMs(tracked?.last_host_activity_at);
+  const trackedWorkingAt = legacyNonAgentTracked ? null : parseTimestampMs(tracked?.last_observed_working_at);
+  return (
+    maxTimestamp(
+      hostActivity?.at ?? null,
+      trackedHostAt,
+      trackedWorkingAt,
+      parseTimestampMs(tracked?.last_ping_sent_at)
+    ) ??
+    parseTimestampMs(tracked?.first_seen_at) ??
+    null
+  );
+}
+
 function defaultState() {
   return {
     schema_version: 1,
@@ -421,6 +477,10 @@ export async function fetchLiveHostSnapshot(orcaClient) {
   return { terminals, agents, complete };
 }
 
+function isSyntheticPtyPaneKey(paneKey) {
+  return typeof paneKey === "string" && paneKey.startsWith("pty:");
+}
+
 export function matchCandidateOnHost(member, terminals, agents) {
   const surface = member.surface || (member.address?.startsWith("orca_session_id:") ? "chat" : "terminal");
 
@@ -468,8 +528,10 @@ export function matchCandidateOnHost(member, terminals, agents) {
   }
 
   const nonChatAgents = agents.filter((a) => a && (a.kind || a.surface) !== "chat");
+  const termPane = deriveCanonicalPaneKey(termRow);
+  const termPaneSynthetic = isSyntheticPtyPaneKey(termPane);
   let agentRow = nonChatAgents.find((a) => a.terminalHandle === handle || a.terminalId === handle) || null;
-  if (!agentRow) {
+  if (!agentRow && !termPaneSynthetic) {
     const matcher = indexTerminalAgents(agents, { targeted: false });
     const paneMatches = matcher(termRow);
     if (paneMatches.length === 1) {
@@ -480,11 +542,23 @@ export function matchCandidateOnHost(member, terminals, agents) {
   if (!agentRow && memberBareSess) {
     const bySess = nonChatAgents.filter((a) => bareSessionId(a.orcaSessionId) === memberBareSess);
     if (bySess.length === 1) {
-      const termPane = deriveCanonicalPaneKey(termRow);
       const agentPane = deriveCanonicalPaneKey(bySess[0]);
-      if (!termPane || !agentPane || termPane === agentPane) {
+      const sameWorktree = !termRow.worktreeId || !bySess[0].worktreeId || termRow.worktreeId === bySess[0].worktreeId;
+      if (sameWorktree && (!termPane || termPaneSynthetic || !agentPane || termPane === agentPane)) {
         agentRow = bySess[0];
       }
+    }
+  }
+  // Orphaned/background Orca tabs report synthetic `pty:<ptyId>` tabId/leafId while
+  // `orca agent list` keeps the real paneKey. Recover via the member's recorded pane_key.
+  const memberRecordedPane = typeof member.pane_key === "string" && member.pane_key.trim() ? member.pane_key.trim() : null;
+  if (!agentRow && memberRecordedPane && !isSyntheticPtyPaneKey(memberRecordedPane) && (!termPane || termPaneSynthetic)) {
+    const byRecordedPane = nonChatAgents.filter((a) => {
+      if (deriveCanonicalPaneKey(a) !== memberRecordedPane) return false;
+      return !termRow.worktreeId || !a.worktreeId || termRow.worktreeId === a.worktreeId;
+    });
+    if (byRecordedPane.length === 1) {
+      agentRow = byRecordedPane[0];
     }
   }
   if (memberBareSess && agentRow?.orcaSessionId) {
@@ -759,6 +833,7 @@ export async function runKeepaliveTick({
         address: match.targetAddress,
         first_seen_at: now,
         last_host_activity_at: null,
+        host_activity_source: null,
         last_observed_working_at: null,
         last_ping_sent_at: null,
         last_ping_message_id: null,
@@ -782,14 +857,12 @@ export async function runKeepaliveTick({
     tracked.policy_source = eff.policy_source;
 
     const liveState = match.agentRow?.state || null;
-    const hostActivityAt = maxTimestamp(
-      parseTimestampMs(match.agentRow?.updatedAt),
-      parseTimestampMs(match.termRow?.lastOutputAt)
-    );
+    const hostActivity = resolveHostActivity(match);
+    const hostActivityAt = hostActivity.at;
 
     if (liveState === "working") {
-      tracked.last_observed_working_at = now;
-      tracked.last_host_activity_at = maxTimestamp(tracked.last_host_activity_at, hostActivityAt);
+      mergeTrackedHostActivity(tracked, hostActivity);
+      tracked.last_observed_working_at = hostActivity.source === "agent" ? hostActivityAt : now;
       tracked.consecutive_pings = 0;
       tracked.last_ping_delivery_held = false;
       tracked.last_ping_ack_at = null;
@@ -798,7 +871,7 @@ export async function runKeepaliveTick({
       continue;
     }
     if (liveState === "blocked" || liveState === "waiting") {
-      tracked.last_host_activity_at = maxTimestamp(tracked.last_host_activity_at, hostActivityAt);
+      mergeTrackedHostActivity(tracked, hostActivity);
       tracked.last_skip_reason = "agent_blocked_or_waiting";
       skipped.push({ ...baseMeta, agent: eff.agent_policy.agent, address: match.targetAddress, reason: "agent_blocked_or_waiting" });
       continue;
@@ -826,11 +899,9 @@ export async function runKeepaliveTick({
       }
     }
 
-    tracked.last_host_activity_at = maxTimestamp(tracked.last_host_activity_at, hostActivityAt);
+    mergeTrackedHostActivity(tracked, hostActivity);
 
-    const effectiveLastActivityAt =
-      maxTimestamp(tracked.last_host_activity_at, tracked.last_observed_working_at, tracked.last_ping_sent_at) ??
-      tracked.first_seen_at;
+    const effectiveLastActivityAt = resolveEffectiveLastActivityAt({ hostActivity, tracked });
     const idleMs = Math.max(0, now - effectiveLastActivityAt);
     const thresholdMs = eff.effective_minutes * 60_000;
     const idleMinutes = Math.round((idleMs / 60_000) * 100) / 100;
@@ -1023,12 +1094,10 @@ export async function triggerKeepalivePingNow({
   const memberKey = `${workspaceKey}:${member.member_id || member.address}`;
   const overrideKey = overrideKeyForMember(workspaceKey, member);
   const state = readKeepaliveState(homeDir);
-  const hostActivityAt = maxTimestamp(
-    parseTimestampMs(match.agentRow?.updatedAt),
-    parseTimestampMs(match.termRow?.lastOutputAt)
-  );
+  const hostActivity = resolveHostActivity(match);
+  const hostActivityAt = hostActivity.at;
   const prev = state.members[memberKey] || {};
-  state.members[memberKey] = {
+  const nextTracked = {
     ...prev,
     member_key: memberKey,
     override_key: overrideKey,
@@ -1039,7 +1108,8 @@ export async function triggerKeepalivePingNow({
     surface: match.surface,
     address: match.targetAddress,
     first_seen_at: prev.first_seen_at ?? now,
-    last_host_activity_at: maxTimestamp(prev.last_host_activity_at, hostActivityAt),
+    last_host_activity_at: prev.last_host_activity_at ?? null,
+    host_activity_source: prev.host_activity_source ?? null,
     last_ping_sent_at: now,
     last_ping_message_id: receipt.messageId,
     last_ping_delivery_held: Boolean(receipt.deliveryHeld),
@@ -1049,6 +1119,8 @@ export async function triggerKeepalivePingNow({
     total_pings: (prev.total_pings || 0) + 1,
     last_skip_reason: null
   };
+  mergeTrackedHostActivity(nextTracked, hostActivity);
+  state.members[memberKey] = nextTracked;
   saveKeepaliveState(homeDir, state);
   const logLine = log ?? ((msg) => appendKeepaliveLog(getKeepaliveLogPath(homeDir), msg));
   logLine(`manual ping ${member.role}(${match.effectiveAgent || "unknown"}) ${match.targetAddress} msg=${receipt.messageId} held=${Boolean(receipt.deliveryHeld)}`);
@@ -1171,15 +1243,8 @@ export async function buildKeepaliveDashboardSnapshot({
         effectiveAgent: match.effectiveAgent
       });
       const tracked = state.members?.[memberKey] || null;
-      const hostActivityAt = hostReachable
-        ? maxTimestamp(parseTimestampMs(match.agentRow?.updatedAt), parseTimestampMs(match.termRow?.lastOutputAt))
-        : null;
-      const effectiveLastActivityAt = maxTimestamp(
-        hostActivityAt,
-        tracked?.last_host_activity_at,
-        tracked?.last_observed_working_at,
-        tracked?.last_ping_sent_at
-      ) ?? tracked?.first_seen_at ?? null;
+      const hostActivity = hostReachable ? resolveHostActivity(match) : { at: null, source: null };
+      const effectiveLastActivityAt = resolveEffectiveLastActivityAt({ hostActivity, tracked });
       const idleMs = effectiveLastActivityAt != null ? Math.max(0, now - effectiveLastActivityAt) : null;
       const idleMinutes = idleMs != null ? Math.round((idleMs / 60_000) * 100) / 100 : null;
       const remainingMinutes = eff.effective_minutes > 0 && idleMs != null
@@ -1229,6 +1294,7 @@ export async function buildKeepaliveDashboardSnapshot({
         workspace_disabled: eff.workspace_override?.enabled === false,
         idle_minutes: idleMinutes,
         remaining_minutes: remainingMinutes,
+        activity_source: hostActivity.source || tracked?.host_activity_source || null,
         last_activity_at: effectiveLastActivityAt ? new Date(effectiveLastActivityAt).toISOString() : null,
         last_ping_sent_at: tracked?.last_ping_sent_at ? new Date(tracked.last_ping_sent_at).toISOString() : null,
         last_ping_message_id: tracked?.last_ping_message_id || null,

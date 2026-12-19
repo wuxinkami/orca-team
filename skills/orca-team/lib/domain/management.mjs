@@ -32,6 +32,8 @@ import {
   parseTimestampMs,
   readKeepaliveState,
   readRecentKeepaliveLogs,
+  resolveEffectiveLastActivityAt,
+  resolveHostActivity,
   resolveKeepaliveOrcaClient
 } from "./keepalive.mjs";
 import {
@@ -321,11 +323,9 @@ function collectLiveHostSessions(terminals, agents, liveIndex) {
       leafId: t.leafId || corrAgent?.leafId || null,
       orcaSessionId: bareSess
     });
-    const lastActivityAt = maxTimestamp(
-      parseTimestampMs(corrAgent?.updatedAt),
-      parseTimestampMs(psAgent?.updatedAt),
-      parseTimestampMs(t.lastOutputAt)
-    );
+    const lastActivityAt =
+      maxTimestamp(parseTimestampMs(corrAgent?.updatedAt), parseTimestampMs(psAgent?.updatedAt)) ??
+      parseTimestampMs(t.lastOutputAt);
 
     sessions.push({
       surface: "terminal",
@@ -789,15 +789,8 @@ export async function buildManagementSnapshot({
         effectiveAgent: match.effectiveAgent
       });
       const tracked = state.members?.[memberKey] || null;
-      const hostActivityAt = hostReachable
-        ? maxTimestamp(parseTimestampMs(match.agentRow?.updatedAt), parseTimestampMs(match.termRow?.lastOutputAt))
-        : null;
-      const effectiveLastActivityAt = maxTimestamp(
-        hostActivityAt,
-        tracked?.last_host_activity_at,
-        tracked?.last_observed_working_at,
-        tracked?.last_ping_sent_at
-      ) ?? tracked?.first_seen_at ?? null;
+      const hostActivity = hostReachable ? resolveHostActivity(match) : { at: null, source: null };
+      const effectiveLastActivityAt = resolveEffectiveLastActivityAt({ hostActivity, tracked });
       const idleMs = effectiveLastActivityAt != null ? Math.max(0, now - effectiveLastActivityAt) : null;
       const idleMinutes = idleMs != null ? Math.round((idleMs / 60_000) * 100) / 100 : null;
       const remainingMinutes = eff.effective_minutes > 0 && idleMs != null
@@ -877,6 +870,7 @@ export async function buildManagementSnapshot({
         workspace_disabled: eff.workspace_override?.enabled === false,
         idle_minutes: idleMinutes,
         remaining_minutes: remainingMinutes,
+        activity_source: hostActivity.source || tracked?.host_activity_source || null,
         last_activity_at: effectiveLastActivityAt ? new Date(effectiveLastActivityAt).toISOString() : null,
         last_ping_sent_at: tracked?.last_ping_sent_at ? new Date(tracked.last_ping_sent_at).toISOString() : null,
         last_ping_message_id: tracked?.last_ping_message_id || null,

@@ -19,11 +19,15 @@ import { setupSetKeepalive } from "../skills/orca-team/lib/setup/keepalive.mjs";
 import {
   buildKeepaliveDashboardSnapshot,
   getKeepaliveDaemonStatus,
+  getKeepaliveStatePath,
+  readKeepaliveState,
+  resolveHostActivity,
   runKeepaliveTick,
   stopKeepaliveDaemon,
   stripAgentSessionEnv,
   triggerKeepalivePingNow
 } from "../skills/orca-team/lib/domain/keepalive.mjs";
+import { buildManagementSnapshot } from "../skills/orca-team/lib/domain/management.mjs";
 import {
   overrideKeyForMember,
   setKeepalivePaused,
@@ -850,4 +854,184 @@ test("E2E CLI keepalive ui --no-open starts daemon with reachable localhost cons
   const stopRes = await runCli(["keepalive", "stop", "--json"], { env: baseEnv });
   assert.equal(stopRes.code, 0, stopRes.stderr);
   assert.equal(stopRes.json.result.stopped, true);
+});
+
+test("PTY redraws (lastOutputAt) do not reset idle timer when agentRow.updatedAt exists, legacy poisoned state migrates cleanly, and working tracks real agent activity", async () => {
+  const home = makeTmpDir();
+  const wsKey = "ws_000000000000000000000099";
+  const T0 = 1_800_000_000_000;
+  const MIN = 60_000;
+
+  writeJson(path.join(home, ".agents", "orca-team", "config.json"), {
+    schema_version: 2,
+    active_pack: "mattpocock",
+    keepalive: {
+      default_minutes: 55,
+      agents: {},
+      roles: ["router", "pm"],
+      max_consecutive_pings: 0
+    }
+  });
+
+  writeSampleRoster(home, wsKey, {
+    schema_version: 1,
+    workspace_key: wsKey,
+    workspace_root: path.join(home, "stella"),
+    worktree_id: "repo_stella::/stella",
+    orca_address: { environment: "local", worktree: "id:repo_stella::/stella" },
+    router: {
+      member_id: "mem_router_claude",
+      address: "term_router_claude",
+      terminal_handle: "term_router_claude",
+      agent: "claude",
+      surface: "terminal"
+    },
+    seats: {
+      seat_pm_timer: { seat_id: "seat_pm_timer", role: "pm", current_member_id: "mem_pm_timer" },
+      seat_pm_no_agent_row: { seat_id: "seat_pm_no_agent_row", role: "pm", current_member_id: "mem_pm_no_agent_row" }
+    },
+    members: {
+      mem_router_claude: {
+        member_id: "mem_router_claude", seat_id: null, role: "router", agent: "claude", surface: "terminal",
+        address: "term_router_claude", terminal_handle: "term_router_claude",
+        pane_key: "tab_r:leaf_r", status: "active", retired_at: null
+      },
+      mem_pm_timer: {
+        member_id: "mem_pm_timer", seat_id: "seat_pm_timer", role: "pm", agent: "antigravity", surface: "terminal",
+        address: "term_pm_timer", terminal_handle: "term_pm_timer",
+        pane_key: "tab_p:leaf_p", status: "active", retired_at: null
+      },
+      mem_pm_no_agent_row: {
+        member_id: "mem_pm_no_agent_row", seat_id: "seat_pm_no_agent_row", role: "pm", agent: "antigravity", surface: "terminal",
+        address: "term_pm_fallback", terminal_handle: "term_pm_fallback",
+        pane_key: "tab_f:leaf_f", status: "active", retired_at: null
+      }
+    }
+  });
+
+  // Pre-seed legacy state.json poisoned by PTY lastOutputAt (router) and now-stamped working (pm_timer)
+  writeJson(getKeepaliveStatePath(home), {
+    schema_version: 1,
+    last_tick_at: new Date(T0 + 50 * MIN).toISOString(),
+    last_error: null,
+    members: {
+      [`${wsKey}:mem_router_claude`]: {
+        member_key: `${wsKey}:mem_router_claude`,
+        override_key: `${wsKey}:role:router`,
+        workspace_key: wsKey,
+        member_id: "mem_router_claude",
+        role: "router",
+        agent: "claude",
+        surface: "terminal",
+        address: "term_router_claude",
+        first_seen_at: T0 - 10 * MIN,
+        last_host_activity_at: T0 + 48 * MIN, // poisoned by Claude TUI redraw!
+        last_observed_working_at: T0 - 1 * MIN,
+        last_ping_sent_at: null,
+        consecutive_pings: 0,
+        total_pings: 0
+      },
+      [`${wsKey}:mem_pm_timer`]: {
+        member_key: `${wsKey}:mem_pm_timer`,
+        override_key: `${wsKey}:seat:seat_pm_timer`,
+        workspace_key: wsKey,
+        member_id: "mem_pm_timer",
+        role: "pm",
+        agent: "antigravity",
+        surface: "terminal",
+        address: "term_pm_timer",
+        first_seen_at: T0 - 10 * MIN,
+        last_host_activity_at: T0 + 45 * MIN,
+        last_observed_working_at: T0 + 50 * MIN, // poisoned by 30s tick stamping `now`!
+        last_ping_sent_at: null,
+        consecutive_pings: 0,
+        total_pings: 0
+      }
+    }
+  });
+
+  const sent = [];
+  const hostState = {
+    terminals: [
+      // Orphaned background Claude router: Orca replaces tabId/leafId with synthetic `pty:...`,
+      // agentRow finished at T0, and PTY redrew at T0 + 54m (e.g. auto-update / tab click).
+      {
+        handle: "term_router_claude",
+        worktreeId: "repo_stella::/stella",
+        executionHostId: "local",
+        orphaned: true,
+        tabId: "pty:repo_stella::/stella@@64e1c1d0",
+        leafId: "pty:repo_stella::/stella@@64e1c1d0",
+        connected: true,
+        writable: true,
+        lastOutputAt: T0 + 54 * MIN
+      },
+      // Agy PM with 10m timer: state stays working, last real turn was T0 + 45m, PTY redrew at T0 + 54m
+      { handle: "term_pm_timer", worktreeId: "repo_stella::/stella", executionHostId: "local", tabId: "tab_p", leafId: "leaf_p", connected: true, writable: true, lastOutputAt: T0 + 54 * MIN },
+      // Terminal with NO agentRow: should still fall back to termRow.lastOutputAt
+      { handle: "term_pm_fallback", worktreeId: "repo_stella::/stella", executionHostId: "local", tabId: "tab_f", leafId: "leaf_f", connected: true, writable: true, lastOutputAt: T0 + 50 * MIN }
+    ],
+    agents: [
+      { kind: "terminal", agent: "claude", state: "done", orcaSessionId: "sess_router_claude", worktreeId: "repo_stella::/stella", hostId: "local", paneKey: "tab_r:leaf_r", workspace: "dev", repo: "Stella", updatedAt: T0 },
+      { kind: "terminal", agent: "antigravity", state: "working", worktreeId: "repo_stella::/stella", hostId: "local", paneKey: "tab_p:leaf_p", workspace: "dev", repo: "Stella", updatedAt: T0 + 45 * MIN }
+    ]
+  };
+
+  const mockClient = {
+    async terminalList() { return { ok: true, result: { terminals: structuredClone(hostState.terminals) } }; },
+    async agentList() { return { ok: true, result: { agents: structuredClone(hostState.agents) } }; },
+    async sendMail({ to, from, type, subject, bodyFile }) {
+      const id = `msg_fix_${sent.length + 1}`;
+      sent.push({ id, to, from, type, subject, body: fs.readFileSync(bodyFile, "utf8") });
+      return { ok: true, result: { message: { id }, warnings: [] } };
+    }
+  };
+
+  // Pure helper verification
+  assert.deepEqual(resolveHostActivity({ agentRow: { updatedAt: T0 }, termRow: { lastOutputAt: T0 + 54 * MIN } }), { at: T0, source: "agent" });
+  assert.deepEqual(resolveHostActivity({ agentRow: null, termRow: { lastOutputAt: T0 + 50 * MIN } }), { at: T0 + 50 * MIN, source: "terminal" });
+
+  // Before tick: dashboard & management snapshots must ALREADY ignore legacy poisoned lastOutputAt and show true idle!
+  const nowCheck = T0 + 56 * MIN;
+  const mgmtBefore = await buildManagementSnapshot({ homeDir: home, orcaClient: mockClient, now: nowCheck });
+  const devTeamBefore = mgmtBefore.teams.find((t) => t.workspace_key === wsKey);
+  const routerBefore = devTeamBefore.online_members.find((m) => m.member_id === "mem_router_claude");
+  const pmTimerBefore = devTeamBefore.online_members.find((m) => m.member_id === "mem_pm_timer");
+  const pmFallbackBefore = devTeamBefore.online_members.find((m) => m.member_id === "mem_pm_no_agent_row");
+  assert.equal(routerBefore.idle_minutes, 56);
+  assert.equal(routerBefore.activity_source, "agent");
+  assert.equal(pmTimerBefore.idle_minutes, 11); // 56 - 45 = 11m (not 6m from poisoned working tick or 2m from PTY!)
+  assert.equal(pmTimerBefore.activity_source, "agent");
+  assert.equal(pmFallbackBefore.idle_minutes, 6); // 56 - 50 = 6m fallback to termRow.lastOutputAt
+  assert.equal(pmFallbackBefore.activity_source, "terminal");
+
+  const dashBefore = await buildKeepaliveDashboardSnapshot({ homeDir: home, orcaClient: mockClient, now: nowCheck });
+  const dashRouter = dashBefore.teams[0].members.find((m) => m.member_id === "mem_router_claude");
+  assert.equal(dashRouter.idle_minutes, 56);
+
+  // Tick at T0 + 56m:
+  // - router_claude has been genuinely idle for 56m (despite PTY redraw at T0+54m & legacy poisoned state) -> MUST ping!
+  // - pm_timer is still working -> skipped with agent_working, and tracked.last_observed_working_at stays T0+45m (NOT nowCheck!)
+  // - pm_no_agent_row falls back to termRow.lastOutputAt (6m idle) -> not_idle_enough
+  const tick1 = await runKeepaliveTick({ homeDir: home, orcaClient: mockClient, now: nowCheck });
+  assert.equal(tick1.pinged.length, 1);
+  assert.equal(tick1.pinged[0].member_id, "mem_router_claude");
+  assert.equal(tick1.pinged[0].idle_minutes, 56);
+  assert.ok(tick1.skipped.some((s) => s.member_id === "mem_pm_timer" && s.reason === "agent_working"));
+  assert.ok(tick1.skipped.some((s) => s.member_id === "mem_pm_no_agent_row" && s.reason === "not_idle_enough" && s.idle_minutes === 6));
+
+  const stateAfter = readKeepaliveState(home);
+  assert.equal(stateAfter.members[`${wsKey}:mem_router_claude`].host_activity_source, "agent");
+  assert.equal(stateAfter.members[`${wsKey}:mem_router_claude`].last_host_activity_at, T0);
+  assert.equal(stateAfter.members[`${wsKey}:mem_pm_timer`].host_activity_source, "agent");
+  assert.equal(stateAfter.members[`${wsKey}:mem_pm_timer`].last_observed_working_at, T0 + 45 * MIN);
+  assert.equal(stateAfter.members[`${wsKey}:mem_pm_no_agent_row`].host_activity_source, "terminal");
+
+  // Later at T0 + 115m: pm_timer is STILL working with frozen updatedAt (T0 + 45m -> 70m stale)
+  const mgmtStale = await buildManagementSnapshot({ homeDir: home, orcaClient: mockClient, now: T0 + 115 * MIN });
+  const pmStale = mgmtStale.teams[0].online_members.find((m) => m.member_id === "mem_pm_timer");
+  assert.equal(pmStale.live_status, "working");
+  assert.equal(pmStale.idle_minutes, 70);
+
+  fs.rmSync(home, { recursive: true, force: true });
 });
