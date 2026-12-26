@@ -63,13 +63,13 @@ node "$team_cli" member open --workspace "$workspace" --role "$role" --json
 
 工作区命令带 `--workspace "$workspace"`。用 `node "$team_cli" --help` 查命令列表。
 
-- [派工、续派、技能与回执](references/dispatch-and-skills.md)
+- [派工、续派、技能与回执](references/dispatch-and-skills.md)：查本人邮件摘要用 `mail inbox`（按需加 `--limit`、`--packet-id`、`--unread`），看单封原信全文与单头用 `mail show --msg-id`，结构化回执用 `mail reply`。
 - [审查登记、汇总与翻译](references/dual-review-and-translator.md)
 - [换代、停工交接与 router 交接](references/handoff-protocol.md)：**全员（含 `router`、`pm` 及所有业务岗位）交接统一使用 `/handoff` 技能**，且 **`router` 与在岗 `pm` 均可作为交接负责人**（含 PM 替 `router` 换代）。按用户提示词自动选择对象与模式：
   - **指定范围**：单人（`--role <岗位>` / `--seat` / `--member`，支持 `--role router`）、多人子集（可重复传 `--role` / `--seat` / `--member` 或 `--task <任务>`）或全员（`--all`，停 `router` 时加 `--include-router`）。
   - **换代并新开**：负责人发 `handoff request` → 旧成员停写并用 `/handoff` 产出交接文档后运行 `handoff submit --handoff-file <路径>`（被直接告知换代时也可直接自发 `handoff submit`）→ 负责人运行 `handoff replace` 一步存档、关旧（含手开加入终端）、开新并投递交接文档 → 继任者核验回信后运行 `handoff complete` 自动激活并向其余在线成员广播新身份与地址（可用 `handoff notify` 补发）。
   - **停工交接不新开（暂停）**：负责人发 `handoff stop`（或 `handoff request --no-reopen`）→ 目标成员用 `/handoff` 整理文档并运行 `handoff submit --handoff-file <路径> --no-reopen` → 负责人运行 `handoff finalize-stop`（批量用 `--all`）关窗清空席位/解绑 `router`、不新开继任者，并自动输出停工汇总文档索引全部成员的交接快照路径。
-- 查成员用 `roster list`，核对实际会话用 `roster reconcile`。关闭用 `member close`，按提示核验在途任务、停写或退出证据。
+- 查在岗与待处理成员用 `roster list`（`status` 与 `roster list` 默认省略历史已关闭空席位，查全量历史席位加 `--include-closed`，展开策略完整角色矩阵用 `status --verbose`），核对实际会话用 `roster reconcile`。关闭用 `member close`，按提示核验在途任务、停写或退出证据。
 - 电脑或 Orca 重启、换号重登后手动 `--resume` 恢复对话（`agy --resume` / `codex resume` / `claude --resume` / `pi --session`）时：只要安装了原生会话钩子（`setup hooks --apply`）或成员已钉住 `orca_session_id`，新窗口在启动 hook、运行命令、后台保活巡检、收到派工/邮件或 `roster reconcile` 时会**自动原地重绑回原岗位/router 身份**（不限于自动开窗，手动新开终端同样生效）。查看所有成员的会话绑定与恢复命令用 `session list`；换号后也可直接运行 `member resume --role <岗位>` 自动关闭旧窗并拉起带原会话 ID 的新窗。未能自动匹配的跨新窗格场景再使用 [`member reclaim`](references/handoff-protocol.md#重启后认领原身份)。
 - 已关闭或重启后不再恢复的失联窗口（含手开加入），用 [`member close --dead --member <member_id>`](references/handoff-protocol.md#清理用户已关闭的窗口) 清理名册。可重复指定成员，仅在确认放弃剩余任务后加 `--discard-readonly`。
 - 常驻岗位（默认 `router`、`pm`）的缓存保活与团队可视化管理由统一的轻量本地管理台（默认 `http://127.0.0.1:18790/`）提供：运行 `web`（或 `dashboard` / `keepalive ui`）即可打开浏览器，查看经 Orca 实时核对的在线成员、失联僵尸成员（含死 `router` 一键清理）、在线手开窗口（一键认领回失联席位或编入新岗位，解决 `--resume` 后终端 ID 变化）、幽灵团队残留清理，以及全局/工作区/单成员动态保活开关。保活规则在 `~/.agents/orca-team/config.json` 的 `keepalive` 中配置（单工具优先级高于全局，`0` 关闭，`-1` 继承全局），通过原生邮件发送 `ping -> pong` 刷新缓存；命令行支持 `web` / `keepalive start|stop|status|ui|pause|resume|set|ping|run-once`。

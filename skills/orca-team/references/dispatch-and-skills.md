@@ -28,7 +28,12 @@ node "$team_cli" mail quick-send --workspace "$workspace" --to "$member" \
 
 ## 回执
 
-从本人邮箱找原信，必要时用 `orca orchestration check --all --full --json` 查已读邮件。仅 `require_ack: true` 时先回 `accepted`。阻塞回 `blocked`，完工停写后回一次 `completed`。
+用 `mail inbox` 查本人近期邮件摘要（默认最近 10 条、不含正文且不改变未读游标，可加 `--packet-id` 或 `--unread`），需要看单封原信全文或核对原单头时用 `mail show --msg-id "$msg_id"`。仅 `require_ack: true` 时先回 `accepted`。阻塞回 `blocked`，完工停写后回一次 `completed`。
+
+```bash
+node "$team_cli" mail inbox --workspace "$workspace" --limit 10 --json
+node "$team_cli" mail show --workspace "$workspace" --msg-id "$msg_id" --json
+```
 
 每封回执用新 `packet_id`，`in_reply_to_packet` 填原派工单号。空行后写结果和证据。
 

@@ -186,7 +186,10 @@ function managedReviewSession(detail, roster, caller, mismatchCode) {
   const current = member.session_ref;
   if (!bound || !current || bound.split("|sess:")[0] !== current.split("|sess:")[0] ||
       (bound.includes("|sess:") && bound !== current) || !callerMatchesRecord(caller, member)) {
-    throw new OrcaTeamError(mismatchCode, "Caller does not match the managed review participant's bound terminal and session.");
+    const suffix = mismatchCode === "ERR_REVIEW_NOT_LEAD"
+      ? " (副审只需执行 review record 并用 mail 发给主审后停写待命，review summarize 仅由主审执行)."
+      : ".";
+    throw new OrcaTeamError(mismatchCode, `Caller does not match the managed review participant's bound terminal and session${suffix}`);
   }
   return current;
 }
@@ -370,7 +373,7 @@ export function markReviewSummarized({
     if (!caller || (caller.address !== round.lead_address && caller.deliverableAddress !== round.lead_address && caller.terminalHandle !== round.lead_address)) {
       throw new OrcaTeamError(
         "ERR_REVIEW_NOT_LEAD",
-        `Only the round lead "${round.lead}" ("${round.lead_address}") may summarize round "${roundId}".`,
+        `Only the round lead "${round.lead}" ("${round.lead_address}") may summarize round "${roundId}" (副审只需执行 review record 并用 mail 发给主审后停写待命，review summarize 仅由主审执行).`,
         { roundId, callerAddress: caller?.address || null, leadAddress: round.lead_address }
       );
     }
@@ -378,7 +381,10 @@ export function markReviewSummarized({
     const leadDetail = round.participant_details?.[round.lead];
     const managedRef = managedReviewSession(leadDetail, roster, caller, "ERR_REVIEW_NOT_LEAD");
     if (!managedRef && round.lead_session_ref && (!caller.sessionRef || !sessionRefsMatch(round.lead_session_ref, caller.sessionRef))) {
-      throw new OrcaTeamError("ERR_REVIEW_NOT_LEAD", "Caller session instance does not match round lead.");
+      throw new OrcaTeamError(
+        "ERR_REVIEW_NOT_LEAD",
+        "Caller session instance does not match round lead (副审只需执行 review record 并用 mail 发给主审后停写待命，review summarize 仅由主审执行)."
+      );
     }
     // Freeze old lead's summarize right if lead seat is currently in handoff, retired, or changed on host!
     if (roster && leadDetail?.member_id) {

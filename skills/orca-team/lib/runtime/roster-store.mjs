@@ -72,7 +72,7 @@ export function assertOnDutyRouter(roster, caller) {
   if (!caller || !callerMatchesRecord(caller, router, { allowUnpinnedSession: true })) {
     throw new OrcaTeamError(
       "ERR_NOT_ON_DUTY_ROUTER",
-      "Only the current on-duty router session may perform this management operation.",
+      "Only the current on-duty router session may perform this management operation (仅在岗 router 会话可执行此管理命令；PM 等业务成员无需调用 member sync-session，派工请用 dispatch，换代请用 handoff request).",
       { callerAddress: caller?.address || null, callerSessionRef: caller?.sessionRef || null, expectedSessionRef: router.session_ref || null }
     );
   }
@@ -169,7 +169,7 @@ export function assertControlCaller(roster, caller, {
       if (isRetiredPreviousRouter(roster, caller)) {
         throw new OrcaTeamError(
           "ERR_NOT_ON_DUTY_ROUTER",
-          "A retired previous router cannot open new members after tenure handover/takeover.",
+          "A retired previous router cannot open new members after tenure handover/takeover (已退役的旧 router 不可继续管理成员，请在当前在岗 router 会话中执行).",
           { callerAddress: caller.address }
         );
       }

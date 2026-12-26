@@ -291,6 +291,10 @@ if (cmd === "orchestration" && sub === "check") {
     process.exit(1);
   }
   const mailboxes = explicitTerm ? new Set([explicitTerm]) : resolveFakeCallerMailboxes();
+  if (args.includes("--full")) {
+    console.log(JSON.stringify({ ok: false, error: { code: "unknown_option", message: "Unknown option: --full" } }));
+    process.exit(1);
+  }
   const rows = state.messages.filter((m) => mailboxes.has(m.to_handle) && (args.includes("--all") || m.read === 0));
   if (!args.includes("--peek") && !args.includes("--all")) {
     for (const m of rows) m.read = 1;
@@ -303,7 +307,6 @@ if (cmd === "orchestration" && sub === "check") {
         id: m.id,
         type: m.type,
         from: m.from_handle,
-        ...(args.includes("--full") ? { to: m.to_handle } : {}),
         subject: m.subject,
         body: m.body
       }))
@@ -684,11 +687,10 @@ test("a PM dispatches a writer, the successor verifies native handoff mail, and 
   };
   const lastLaunch = hostCalls(logPath).filter(args => args[0] === "agent" && args[1] === "launch").at(-1);
   assertStandby(lastLaunch, succ.result.member, "default", true);
-  const verifyInbox = nativeMail(binPath, envGen2, ["check", "--full"]).messages;
+  const verifyInbox = nativeMail(binPath, envGen2, ["check"]).messages;
   assert.equal(verifyInbox.length, 1);
   const [verifyMail] = verifyInbox;
   assert.equal(verifyMail.id, succ.result.verify_message_id);
-  assert.equal(verifyMail.to, succ.result.member.address);
   assert.equal(verifyMail.from, secEnv.ORCA_TERMINAL_HANDLE);
   const { header, body: verifyBody } = parsePacket(verifyMail.body);
   assert.equal(header.kind, "handoff_verify");
@@ -897,10 +899,10 @@ test("router open launches a standby grill and forwards the user's original text
   assert.deepEqual(calls.map(args => args[1]), ["launch", "send"]);
   assertStandby(calls[0], item.member, "mattpocock");
   assert.ok(!calls[0].some(arg => arg.includes("先确认原型的范围")));
-  const messages = nativeMail(binPath, memberEnv(secEnv, item.member), ["check", "--full"]).messages;
+  const messages = nativeMail(binPath, memberEnv(secEnv, item.member), ["inbox", "--terminal", item.member.address, "--full"]).messages;
   assert.equal(messages.length, 1);
   assert.equal(messages[0].id, item.receipt.messageId);
-  assert.equal(messages[0].to, item.member.address);
+  assert.equal(messages[0].to_handle, item.member.address);
   assert.ok(messages[0].body.startsWith(ENVELOPE_BANNER));
   assert.equal(extractInnerBody(messages[0].body), original);
   assert.equal(runCli(["status", "--workspace", wsDir], secEnv).result.active_claims, undefined);
@@ -985,11 +987,11 @@ test("mattpocock CLI moves from lead-grill design work to single-PM implementati
 
   function receiveAndComplete(dispatch, member, manager, file, content) {
     const env = memberEnv(secEnv, member);
-    const mail = nativeMail(binPath, env, ["check", "--full"]).messages;
+    const mail = nativeMail(binPath, env, ["inbox", "--terminal", member.address, "--full"]).messages;
     assert.equal(mail.length, 1);
     assert.equal(mail[0].id, dispatch.messageId);
-    assert.equal(mail[0].from, manager.address);
-    assert.equal(mail[0].to, member.address);
+    assert.equal(mail[0].from_handle, manager.address);
+    assert.equal(mail[0].to_handle, member.address);
     const { header } = parsePacket(mail[0].body);
     assert.equal(header.packet_id, dispatch.packet_id);
     assert.equal(header.write_claim_id, undefined);

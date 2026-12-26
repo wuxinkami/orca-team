@@ -43,7 +43,7 @@ const commands = {
   "round start": "pack title", "round list": "",
   "router bind": "pack title", "router takeover": "approval-ref", "router transfer": "to-address handoff-id approval-ref",
   "router open": "role candidate count lead task forward-text forward-file pack surface worktree-mode base-branch branch worktree-name target-worktree new-worktree",
-  "roster list": "role task spec pack", "roster label-unmanaged": "address role task note", "roster reconcile": "",
+  "roster list": "role task spec pack include-closed all-seats verbose", "roster label-unmanaged": "address role task note", "roster reconcile": "",
   "roster kickoff-plan": "markdown pack",
   "roster kickoff-confirm": "plan-hash schedule-json from-json phase note user-reply save-scope pack worktree-choice base-branch",
   "roster reset": "seat round discard-readonly reason",
@@ -61,6 +61,8 @@ const commands = {
   "mail send": "packet-file to stage type subject retry-request pack", "mail reply": "packet-file msg-id stage retry-request",
   "mail stage-early-receipt": "msg-id packet-id member-id phase",
   "mail quick-send": "to subject body body-file type reply-to retry-request pack skill",
+  "mail inbox": "limit packet-id unread",
+  "mail show": "msg-id",
   dispatch: packetOptions + " to path subject type retry-request",
   "handoff request": "seat role member task reason source-packet-id request-id skill body body-file retry-request pack use-handoff-skill strict-sections all include-router no-reopen",
   "handoff stop": "seat role member task reason source-packet-id request-id skill body body-file retry-request pack use-handoff-skill strict-sections all include-router",
@@ -90,9 +92,9 @@ const commands = {
   "keepalive run-once": "dry-run",
   web: "no-open ui-port",
   dashboard: "no-open ui-port",
-  status: "pack"
+  status: "pack include-closed all-seats verbose"
 };
-const booleanFlags = new Set("help json main-worktree apply markdown global require-ack no-parent unassign inline-snapshot set-default remove-candidate clear-review clear-dual-review enabled default-active dead discard-readonly foreground no-open handshake-stdout clean-draft new-worktree delete-branch discard-unmerged force remove-agent reset-roles dry-run reset use-handoff-skill strict-sections keep-window no-notify all include-router no-reopen uninstall no-host from-stdin keep-old focus no-hooks".split(" "));
+const booleanFlags = new Set("help json main-worktree apply markdown global require-ack no-parent unassign inline-snapshot set-default remove-candidate clear-review clear-dual-review enabled default-active dead discard-readonly foreground no-open handshake-stdout clean-draft new-worktree delete-branch discard-unmerged force remove-agent reset-roles dry-run reset use-handoff-skill strict-sections keep-window no-notify all include-router no-reopen uninstall no-host from-stdin keep-old focus no-hooks include-closed all-seats verbose unread".split(" "));
 const repeatable = new Set("role seat member handoff-id candidate path skill add remove target bind participant review-participant dual-review-participant source-packet-id question-id".split(" "));
 
 function spec(names) {

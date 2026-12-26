@@ -11,7 +11,10 @@ export function assertNoReceiptHeaders(body) {
 
 export function validateLightMail({ subject, type = "status", body }) {
   if (type !== "status" && type !== "question") {
-    throw new OrcaTeamError("ERR_FORBIDDEN_MAIL_TYPE", "Lightweight mail supports status or question only.");
+    throw new OrcaTeamError(
+      "ERR_FORBIDDEN_MAIL_TYPE",
+      `Lightweight mail supports status or question only (got "${type}"; mail quick-send 仅支持 --type question 或 --type status，正式派工请用 dispatch，结构化回执请用 mail reply).`
+    );
   }
   if (typeof subject !== "string" || !subject.trim()) {
     throw new OrcaTeamError("ERR_EMPTY_SUBJECT", "Lightweight mail requires a nonempty subject.");

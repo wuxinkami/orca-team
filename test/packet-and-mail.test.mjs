@@ -7,15 +7,21 @@ import {
   beginLockedMailDelivery,
   fetchInboundMessageById,
   finishLockedMailDelivery,
+  listCallerMailInbox,
+  replyPacketMail,
   resolveActiveSkills,
   formatPacket,
   parsePacket,
   saveImmutablePacketSnapshot,
   recordPacketDelivery,
   readPacketDelivery,
+  showCallerMailMessage,
   stageEarlyReceipt,
   reconcileEarlyReceipts
 } from "../skills/orca-team/lib/packet.mjs";
+import { ENVELOPE_BANNER } from "../skills/orca-team/lib/protocol/envelope.mjs";
+import { validateLightMail } from "../skills/orca-team/lib/protocol/light-mail.mjs";
+import { runCommand } from "../skills/orca-team/lib/commands/router.mjs";
 import { atomicWriteJson } from "../skills/orca-team/lib/lock.mjs";
 import { buildSendMailArgs, validateSendMailArgs } from "../skills/orca-team/lib/orca/client.mjs";
 
@@ -270,7 +276,7 @@ test("mail deduplicates a sender across addresses and scopes mailbox lookups", a
   assert.equal(g2.alreadySent, true, "same tenure retrying with host session mailbox MUST reuse existing receipt");
   assert.equal(g2.delivery.msg_id, "msg_dual_1");
 
-  // 4. fetchInboundMessageById NEVER calls unfiltered inbox without `terminal`, rejects foreign-recipient messages, and uses check --all --full!
+  // 4. fetchInboundMessageById NEVER calls unfiltered inbox without `terminal`, rejects foreign-recipient messages, and falls back to check --all!
   const inboxArgsSeen = [];
   const scopedClient = {
     inbox: async (opts) => {
@@ -286,11 +292,12 @@ test("mail deduplicates a sender across addresses and scopes mailbox lookups", a
       };
     },
     checkMail: async (opts) => {
+      assert.equal(opts.full, undefined, "orchestration check in Orca 1.4.290 must never pass unsupported full flag");
       return {
         ok: true,
         result: {
           messages: [
-            { id: "msg_foreign_1", from: "term_other", to: opts.full ? "term_other_ws" : undefined, body: "secret" }
+            { id: "msg_foreign_1", from: "term_other", to_handle: "term_other_ws", body: "secret" }
           ]
         }
       };
@@ -307,11 +314,172 @@ test("mail deduplicates a sender across addresses and scopes mailbox lookups", a
     inbox: async () => { throw new Error("inbox unavailable"); },
     checkMail: async (opts) => {
       capturedCheckOpts = opts;
-      return { ok: true, result: { messages: [{ id: "msg_fb_1", from: "term_be_1", to: opts.full ? "term_pm" : undefined, body: "ok" }] } };
+      return { ok: true, result: { messages: [{ id: "msg_fb_1", from: "term_be_1", body: "ok" }] } };
     }
   };
   const fetched = await fetchInboundMessageById({ orcaClient: fallbackClient, callerAddress: "term_pm", msgId: "msg_fb_1" });
   assert.equal(capturedCheckOpts.all, true);
-  assert.equal(capturedCheckOpts.full, true);
+  assert.equal(capturedCheckOpts.full, undefined);
   assert.equal(fetched.to, "term_pm");
+});
+
+test("mail inbox and mail show return compact body-free summaries without advancing unread cursor and fetch single messages on demand", async () => {
+  const { runtimeDir, wsRoot } = setupRuntimeWorkspace();
+  const hugeNarrative = "X".repeat(24 * 1024);
+  const rawMessages = [{ _keepalive: true }, { _heartbeat: true }];
+  for (let i = 1; i <= 15; i++) {
+    const isDispatch = i % 2 === 1;
+    const body = isDispatch
+      ? `schema: orca-team/packet/v1\nkind: dispatch\npacket_id: pkt_${i}\ntask_id: task_login\n\n${hugeNarrative}`
+      : `${ENVELOPE_BANNER}\n- 发件方：pm\n\n--- 以下为发件方正文 ---\n${hugeNarrative}`;
+    rawMessages.push({
+      id: `msg_${i}`,
+      type: isDispatch ? "dispatch" : "question",
+      from_handle: "term_pm",
+      to_handle: "term_fe_1",
+      created_at: `2026-12-25T10:${String(i).padStart(2, "0")}:00.000Z`,
+      subject: isDispatch ? `dispatch:pkt_${i}` : `question ${i}`,
+      body,
+      read: i <= 12 ? 1 : 0
+    });
+  }
+  rawMessages.push({
+    id: "msg_receipt_3",
+    type: "status",
+    from_handle: "term_be_1",
+    to_handle: "term_fe_1",
+    created_at: "2026-12-25T10:20:00.000Z",
+    subject: "Re: dispatch:pkt_3",
+    body: `schema: orca-team/packet/v1\nkind: receipt\npacket_id: rcpt_pkt_3\nin_reply_to_packet: pkt_3\nphase: completed\n\n${hugeNarrative}`,
+    read: 0
+  });
+
+  const checkCalls = [];
+  const orcaClient = {
+    checkMail: async (opts) => {
+      checkCalls.push(opts);
+      assert.equal(opts.full, undefined);
+      const rows = opts.peek
+        ? rawMessages.filter((m) => m._keepalive || m._heartbeat || m.read === 0)
+        : rawMessages;
+      return { ok: true, result: { messages: rows } };
+    },
+    inbox: async ({ terminal }) => ({
+      ok: true,
+      result: { messages: rawMessages.filter((m) => m.id && m.to_handle === terminal) }
+    })
+  };
+  const ctx = {
+    orcaClient,
+    runtimeDir,
+    workspace: { key: "ws_1234567890abcdef", workspaceRoot: wsRoot },
+    caller: { address: "term_fe_1", terminalHandle: "term_fe_1", surface: "terminal" }
+  };
+
+  // 1. Default `mail inbox` returns latest 10 summaries with ZERO bodies and uses check --all
+  const inboxDefault = await runCommand(["mail", "inbox", "--json"], { context: ctx, homeDir: runtimeDir });
+  assert.equal(checkCalls.at(-1).all, true);
+  assert.equal(inboxDefault.limit, 10);
+  assert.equal(inboxDefault.total_matching_count, 16);
+  assert.equal(inboxDefault.omitted_count, 6);
+  assert.equal(inboxDefault.messages.length, 10);
+  assert.ok(inboxDefault.messages.every((m) => !Object.hasOwn(m, "body")), "mail inbox MUST strip body");
+  assert.ok(Buffer.byteLength(JSON.stringify(inboxDefault), "utf8") < 4096, "mail inbox JSON must stay compact (< 4 KB)");
+  assert.equal(inboxDefault.messages.at(-1).msg_id, "msg_receipt_3");
+  assert.equal(inboxDefault.messages.at(-1).packet_id, "rcpt_pkt_3");
+  assert.equal(inboxDefault.messages.at(-1).in_reply_to_packet, "pkt_3");
+  assert.equal(inboxDefault.messages.at(-1).phase, "completed");
+
+  // 2. `mail inbox --unread` uses check --peek without mutating unread state
+  const inboxUnread = await listCallerMailInbox({
+    orcaClient,
+    callerAddress: "term_fe_1",
+    unreadOnly: true,
+    limit: 5
+  });
+  assert.equal(checkCalls.at(-1).peek, true);
+  assert.equal(inboxUnread.unread_only, true);
+  assert.deepEqual(inboxUnread.messages.map((m) => m.msg_id), ["msg_13", "msg_14", "msg_15", "msg_receipt_3"]);
+
+  // 3. `mail inbox --packet-id pkt_3` locates older original dispatch + its receipt across full history
+  const byPacket = await runCommand(["mail", "inbox", "--packet-id", "pkt_3", "--json"], { context: ctx, homeDir: runtimeDir });
+  assert.deepEqual(byPacket.messages.map((m) => m.msg_id), ["msg_3", "msg_receipt_3"]);
+
+  // 4. `mail show --msg-id msg_3` fetches the exact full message body & parsed header
+  const shown = await showCallerMailMessage({ orcaClient, callerAddress: "term_fe_1", msgId: "msg_3" });
+  assert.equal(shown.msg_id, "msg_3");
+  assert.equal(shown.packet_id, "pkt_3");
+  assert.equal(shown.kind, "dispatch");
+  assert.ok(shown.body.includes(hugeNarrative));
+  const shownCli = await runCommand(["mail", "show", "--msg-id", "msg_3", "--json"], { context: ctx, homeDir: runtimeDir });
+  assert.equal(shownCli.msg_id, "msg_3");
+  assert.equal(shownCli.header.packet_id, "pkt_3");
+});
+
+test("actionable error hints guide callers on ERR_FORBIDDEN_MAIL_TYPE and ERR_REPLY_PACKET_MISMATCH", async () => {
+  const { runtimeDir, wsRoot } = setupRuntimeWorkspace();
+
+  assert.throws(
+    () => validateLightMail({ subject: "hi", type: "dispatch", body: "test" }),
+    (err) => {
+      assert.equal(err.code, "ERR_FORBIDDEN_MAIL_TYPE");
+      assert.match(err.message, /mail quick-send/);
+      assert.match(err.toJSON().error.hint, /question/);
+      return true;
+    }
+  );
+
+  const orcaClient = {
+    inbox: async () => ({
+      ok: true,
+      result: {
+        messages: [
+          {
+            id: "msg_orig_1",
+            type: "dispatch",
+            from_handle: "term_pm",
+            to_handle: "term_fe_1",
+            subject: "dispatch:pkt_orig_1",
+            body: "schema: orca-team/packet/v1\nkind: dispatch\npacket_id: pkt_orig_1\n\nImplement feature."
+          }
+        ]
+      }
+    })
+  };
+  const ctx = {
+    orcaClient,
+    runtimeDir,
+    workspace: { key: "ws_1234567890abcdef", workspaceRoot: wsRoot },
+    caller: { address: "term_fe_1", terminalHandle: "term_fe_1", surface: "terminal" }
+  };
+
+  // Reusing original packet_id as receipt packet_id MUST throw ERR_REPLY_PACKET_MISMATCH with clear instructions
+  await assert.rejects(
+    () => replyPacketMail({
+      ctx,
+      msgId: "msg_orig_1",
+      rawText: "schema: orca-team/packet/v1\nkind: receipt\npacket_id: pkt_orig_1\nin_reply_to_packet: pkt_orig_1\nphase: completed\n\nDone."
+    }),
+    (err) => {
+      assert.equal(err.code, "ERR_REPLY_PACKET_MISMATCH");
+      assert.match(err.message, /in_reply_to_packet/);
+      assert.match(err.toJSON().error.hint, /新建唯一单号/);
+      return true;
+    }
+  );
+
+  // Answering wrong packet_id also includes actionable hint
+  await assert.rejects(
+    () => replyPacketMail({
+      ctx,
+      msgId: "msg_orig_1",
+      rawText: "schema: orca-team/packet/v1\nkind: receipt\npacket_id: rcpt_new_1\nin_reply_to_packet: pkt_other_99\nphase: completed\n\nDone."
+    }),
+    (err) => {
+      assert.equal(err.code, "ERR_REPLY_PACKET_MISMATCH");
+      assert.match(err.message, /pkt_orig_1/);
+      assert.match(err.toJSON().error.hint, /in_reply_to_packet/);
+      return true;
+    }
+  );
 });

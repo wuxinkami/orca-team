@@ -603,3 +603,55 @@ test("HTTP management API enforces CSRF and handles retire-dead 409 unfinished g
   assert.equal(dashRes.json.result.pid, webRes.json.result.pid);
   assert.equal(dashRes.json.result.ui_url, webRes.json.result.ui_url);
 });
+
+test("Local Management Web snapshot and operator join/reclaim preserve historical seat invariants with 1,100+ closed vacant seats", async (t) => {
+  const fx = createManagementFixture();
+  t.after(() => fs.rmSync(fx.home, { recursive: true, force: true }));
+
+  const runtimeDir = path.join(fx.home, ".agents", "orca-team", "runtime", fx.wsActive);
+  const roster = readRoster(runtimeDir);
+  for (let i = 1; i <= 1100; i++) {
+    const sid = `seat_closed_${i}`;
+    const mid = `mem_closed_${i}`;
+    roster.seats[sid] = {
+      seat_id: sid,
+      role: "frontend",
+      display_name: i === 1 ? "前端-01" : `前端-hist-${i}`,
+      task_id: null,
+      current_member_id: null,
+      next_gen: 2,
+      handoff_id: null,
+      worktree_id: `repo_app::${fx.appDir}`
+    };
+    roster.members[mid] = {
+      member_id: mid,
+      seat_id: sid,
+      managed: true,
+      gen: 1,
+      role: "frontend",
+      agent: "claude",
+      surface: "terminal",
+      address: `term_closed_${i}`,
+      status: "retired",
+      retired_at: "2026-01-01T00:00:00.000Z"
+    };
+  }
+  writeRoster(fx.home, fx.wsActive, roster);
+
+  const snap = await buildManagementSnapshot({ homeDir: fx.home, orcaClient: fx.mockClient, now: fx.T0 + 60_000 });
+  const activeTeam = snap.teams.find((team) => team.workspace_key === fx.wsActive);
+  assert.ok(activeTeam);
+  assert.equal(activeTeam.online_members.length, 2, "Closed vacant seats must not pollute live management members");
+  assert.equal(activeTeam.zombie_members.length, 1, "Dead occupied seat remains visible for reclaim/cleanup");
+
+  // Operator joining an unmanaged session as frontend must still respect historical closed seat display_name ("前端-01")
+  const joined = await joinSessionAsOperator({
+    homeDir: fx.home,
+    orcaClient: fx.mockClient,
+    workspaceKey: fx.wsActive,
+    targetAddress: "term_pm_resumed",
+    role: "frontend"
+  });
+  assert.equal(joined.joined, true);
+  assert.notEqual(joined.seat.display_name, "前端-01", "Historical closed seat display_name must remain reserved");
+});

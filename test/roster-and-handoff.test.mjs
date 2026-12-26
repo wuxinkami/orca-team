@@ -23,6 +23,7 @@ import {
 } from "../skills/orca-team/lib/roster.mjs";
 import {
   bindTranslator,
+  markReviewSummarized,
   readReviewRound,
   recordReviewOpinion,
   resolveTranslatorRelay,
@@ -3005,5 +3006,179 @@ test("reclaimMember handles cross-pane --approval-ref, same-session resume, and 
   await assert.rejects(
     reclaimMember({ ...team, memberId: dev.member_id, targetAddress: "term_user_manual", approvalRef: "wrong wt" }),
     { code: "ERR_TARGET_WRONG_WORKSPACE" }
+  );
+});
+
+test("1,300+ vacant_closed seats are omitted by default in CLI roster list and status (< 15 KB) while --include-closed, --verbose, handoff, and reclaim stay intact", async (t) => {
+  const team = boundTeam(t);
+  const homeDir = path.join(team.root, "home-scale");
+
+  // Spawn 4 live seats + 3 seats that will become dead/offline + 1 seat with an in-flight handoff
+  const liveSpawns = [];
+  for (let i = 0; i < 4; i++) {
+    liveSpawns.push(await team.spawn(i === 0 ? "pm" : "backend", { taskId: `task_live_${i}` }));
+  }
+  const deadSpawns = [];
+  for (let i = 0; i < 3; i++) {
+    const sp = await team.spawn("frontend", { taskId: `task_dead_${i}` });
+    deadSpawns.push(sp);
+    team.state.terminals = team.state.terminals.filter((row) => row.handle !== sp.member.address);
+  }
+  const hoTarget = await team.spawn("reviewer", { taskId: "task_ho" });
+  const hoPrep = prepareHandoff({
+    runtimeDir: team.runtimeDir,
+    caller: team.caller,
+    seatId: hoTarget.seat.seat_id,
+    reason: "context_near_limit"
+  });
+  await runCommand(["setup", "init", "--scope", "global", "--pack", "default", "--apply"], { homeDir, context: team });
+
+  // Inject 1,367 historical closed vacant seats + retired members into roster.json (Stella scale: 1,375 total seats)
+  const roster = readRoster(team.runtimeDir);
+  for (let i = 1; i <= 1367; i++) {
+    const sid = `seat_hist_${String(i).padStart(4, "0")}`;
+    const mid = `mem_hist_${String(i).padStart(4, "0")}`;
+    roster.seats[sid] = {
+      seat_id: sid,
+      role: "backend",
+      display_name: i === 1 ? "后端-01" : `后端-hist-${i}`,
+      pack_id: "default",
+      round_id: roster.active_round_id,
+      task_id: `task_old_${i}`,
+      spec_path: null,
+      current_member_id: null,
+      next_gen: 2,
+      handoff_id: null
+    };
+    roster.members[mid] = {
+      member_id: mid,
+      seat_id: sid,
+      managed: true,
+      gen: 1,
+      role: "backend",
+      candidate_id: "c1",
+      agent: "codex",
+      surface: "terminal",
+      address: `term_hist_${i}`,
+      status: "retired",
+      retired_at: "2026-01-01T00:00:00.000Z"
+    };
+  }
+  // Also simulate a mid-handoff seat where old member already closed (current_member_id === null, handoff_id !== null)
+  roster.seats[hoTarget.seat.seat_id].current_member_id = null;
+  roster.members[hoTarget.member.member_id].status = "retired";
+  team.state.terminals = team.state.terminals.filter((row) => row.handle !== hoTarget.member.address);
+  atomicWriteJson(path.join(team.runtimeDir, "roster.json"), roster);
+
+  // 1. Internal domain listRoster() keeps full backward compatibility (includeClosed = true by default)
+  const internalFull = await listRoster(team);
+  assert.equal(internalFull.seats.length, 1375);
+  assert.equal(internalFull.total_seat_count, 1375);
+  assert.equal(internalFull.archived_seat_count, 1367);
+  assert.equal(internalFull.omitted_vacant_seat_count, 0);
+
+  // 2. CLI `roster list --json` omits pure vacant_closed seats by default and stays well under 15 KB
+  const cliRoster = await runCommand(["roster", "list", "--json"], { homeDir, context: team });
+  assert.equal(cliRoster.seats.length, 8, "Must retain 4 live + 3 dead + 1 active-handoff seat");
+  assert.equal(cliRoster.total_seat_count, 1375);
+  assert.equal(cliRoster.archived_seat_count, 1367);
+  assert.equal(cliRoster.omitted_vacant_seat_count, 1367);
+  assert.ok(cliRoster.seats.some((s) => s.seat_id === hoTarget.seat.seat_id && s.handoff_id === hoPrep.handoff_id));
+  const rosterBytes = Buffer.byteLength(JSON.stringify({ ok: true, result: cliRoster }, null, 2), "utf8");
+  assert.ok(rosterBytes < 15 * 1024, `Expected pretty roster list JSON < 15 KB, got ${rosterBytes} bytes`);
+
+  // 3. CLI `status --json` omits vacant_closed seats AND slims available_packs / preset_templates (< 15 KB)
+  const cliStatus = await runCommand(["status", "--json"], { homeDir, context: team });
+  assert.equal(cliStatus.seats.length, 8);
+  assert.equal(cliStatus.total_seat_count, 1375);
+  assert.equal(cliStatus.archived_seat_count, 1367);
+  assert.equal(cliStatus.omitted_vacant_seat_count, 1367);
+  assert.deepEqual(cliStatus.available_packs, [{ pack_id: "default", source: "global", configured: true }]);
+  assert.ok(cliStatus.preset_templates.every((p) => Object.keys(p).sort().join(",") === "configured,pack_id,source"));
+  const statusBytes = Buffer.byteLength(JSON.stringify({ ok: true, result: cliStatus }, null, 2), "utf8");
+  assert.ok(statusBytes < 15 * 1024, `Expected pretty status JSON < 15 KB, got ${statusBytes} bytes`);
+
+  // 4. `--include-closed` (and `--all-seats`) returns all 1,375 seats; `--verbose` expands full role matrices
+  const cliRosterAll = await runCommand(["roster", "list", "--include-closed", "--json"], { homeDir, context: team });
+  assert.equal(cliRosterAll.seats.length, 1375);
+  assert.equal(cliRosterAll.omitted_vacant_seat_count, 0);
+
+  const cliStatusVerbose = await runCommand(["status", "--all-seats", "--verbose", "--json"], { homeDir, context: team });
+  assert.equal(cliStatusVerbose.seats.length, 1375);
+  assert.equal(cliStatusVerbose.omitted_vacant_seat_count, 0);
+  assert.ok(cliStatusVerbose.available_packs[0].roles?.pm, "--verbose must expand role definitions on available_packs");
+  assert.ok(cliStatusVerbose.preset_templates.find((p) => p.pack_id === "mattpocock")?.roles?.grill, "--verbose must expand role definitions on preset_templates");
+
+  // 5. Historical display_name collision guard & reclaim on dead seat still work seamlessly
+  const newBackend = await team.spawn("backend");
+  assert.notEqual(newBackend.seat.display_name, "后端-01", "Historical closed seat display_name must still prevent collisions");
+
+  const deadTarget = deadSpawns[0].member;
+  const resumedHandle = "term_fe_resumed_scale";
+  team.state.terminals.push({
+    handle: resumedHandle,
+    worktreeId: team.workspace.worktreeId,
+    worktreePath: team.workspace.workspaceRoot,
+    executionHostId: "h1",
+    agentIdentity: deadTarget.agent,
+    ptyId: deadTarget.pty_id,
+    incarnationId: "inc_restarted_scale",
+    paneKey: deadTarget.pane_key,
+    tabId: deadTarget.tab_id,
+    leafId: deadTarget.leaf_id,
+    connected: true
+  });
+  const reclaimed = await reclaimMember({ ...team, memberId: deadTarget.member_id, targetAddress: resumedHandle });
+  assert.equal(reclaimed.reclaimed, true);
+});
+
+test("actionable error hints guide callers on ERR_NOT_ON_DUTY_ROUTER and ERR_REVIEW_NOT_LEAD", async (t) => {
+  const team = boundTeam(t);
+  const pm = await team.spawn("pm");
+  const pmCaller = { address: pm.member.address, surface: "terminal", sessionRef: pm.member.session_ref };
+
+  await assert.rejects(
+    () => syncMemberSessionFromHost({ ...team, caller: pmCaller, memberId: pm.member.member_id }),
+    (err) => {
+      assert.equal(err.code, "ERR_NOT_ON_DUTY_ROUTER");
+      const json = err.toJSON();
+      assert.match(err.message, /member sync-session/);
+      assert.match(json.error.hint, /router/);
+      return true;
+    }
+  );
+
+  const rLead = await team.spawn("reviewer", { candidate: { candidate_id: "lead_rev", agent: "codex", surface: "terminal" } });
+  const rSub = await team.spawn("reviewer", { candidate: { candidate_id: "sub_rev", agent: "claude", surface: "terminal" } });
+  const revRound = startReview({
+    runtimeDir: team.runtimeDir,
+    roleConfig: {
+      role: "reviewer",
+      enabled: true,
+      candidates: {
+        lead_rev: { enabled: true, agent: "codex" },
+        sub_rev: { enabled: true, agent: "claude" }
+      }
+    },
+    overrideLead: "lead_rev",
+    overrideParticipants: ["lead_rev", "sub_rev"],
+    sessionMap: {
+      lead_rev: { address: rLead.member.address, agent: "codex", sessionRef: rLead.member.session_ref },
+      sub_rev: { address: rSub.member.address, agent: "claude", sessionRef: rSub.member.session_ref }
+    }
+  });
+  assert.throws(
+    () => markReviewSummarized({
+      runtimeDir: team.runtimeDir,
+      caller: { address: rSub.member.address, sessionRef: rSub.member.session_ref },
+      roundId: revRound.round_id
+    }),
+    (err) => {
+      assert.equal(err.code, "ERR_REVIEW_NOT_LEAD");
+      const json = err.toJSON();
+      assert.match(err.message, /review record/);
+      assert.match(json.error.hint, /review summarize 仅由主审执行/);
+      return true;
+    }
   );
 });

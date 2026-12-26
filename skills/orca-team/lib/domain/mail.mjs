@@ -2,6 +2,7 @@ import crypto from "node:crypto";
 import fs from "node:fs";
 import { buildReplyMailArgs, parseMailReceipt, validateSendMailArgs } from "../orca/client.mjs";
 import { mailAddressMatchesRecord } from "../orca/identity.mjs";
+import { ENVELOPE_BANNER } from "../protocol/envelope.mjs";
 import { assertNoReceiptHeaders, validateLightMail } from "../protocol/light-mail.mjs";
 import { parseStructuredReply } from "../protocol/receipt.mjs";
 import { getDeliveryPath, readPacketDelivery } from "../protocol/delivery.mjs";
@@ -488,6 +489,156 @@ export function finishLockedMailDelivery({
   }
 }
 
+function extractMessageTimestamp(m) {
+  return m?.created_at || m?.createdAt || m?.timestamp || m?.delivered_at || m?.deliveredAt || null;
+}
+
+export function summarizeInboundMessage(raw) {
+  const rawBody = typeof raw?.body === "string" ? raw.body : "";
+  let fields = {};
+  if (rawBody) {
+    try {
+      fields = parseStructuredReply(rawBody, { strictDuplicates: false }).fields || {};
+    } catch {
+      fields = {};
+    }
+  }
+  return {
+    msg_id: String(raw.id),
+    from: raw.from_handle || raw.from || null,
+    timestamp: extractMessageTimestamp(raw),
+    type: raw.type || "status",
+    packet_id: fields.packet_id || null,
+    in_reply_to_packet: fields.in_reply_to_packet || null,
+    kind: fields.kind || (rawBody.startsWith(ENVELOPE_BANNER) ? "light" : null),
+    phase: fields.phase || null,
+    subject: raw.subject || ""
+  };
+}
+
+export async function listCallerMailInbox({
+  orcaClient,
+  callerAddress,
+  callerTerminalHandle = null,
+  limit = 10,
+  packetId = null,
+  unreadOnly = false
+} = {}) {
+  const allowedRecipients = new Set([callerAddress, callerTerminalHandle].filter(Boolean));
+  if (allowedRecipients.size === 0) {
+    throw new OrcaTeamError("ERR_CALLER_UNVERIFIED", "Verified caller mailbox address is required to inspect inbound messages.");
+  }
+  const parsedLimit = limit === undefined || limit === null || limit === "" ? 10 : Number(limit);
+  if (!Number.isInteger(parsedLimit) || parsedLimit < 1 || parsedLimit > 200) {
+    throw new OrcaTeamError("ERR_INVALID_ARG", `--limit must be an integer between 1 and 200 (got "${limit}").`, { limit });
+  }
+  const targetPacket = typeof packetId === "string" && packetId.trim() ? packetId.trim() : null;
+
+  let rawRows = null;
+  if (typeof orcaClient?.checkMail === "function") {
+    try {
+      const res = await orcaClient.checkMail(unreadOnly ? { peek: true } : { all: true });
+      if (Array.isArray(res?.result?.messages)) {
+        rawRows = res.result.messages;
+      }
+    } catch (err) {
+      if (typeof orcaClient?.inbox !== "function") throw err;
+    }
+  }
+  if (rawRows === null && typeof orcaClient?.inbox === "function") {
+    rawRows = [];
+    const fetchLimit = Math.max(parsedLimit * 2, 100);
+    for (const addr of allowedRecipients) {
+      const res = await orcaClient.inbox({ terminal: addr, limit: fetchLimit, full: true });
+      const msgs = Array.isArray(res?.result?.messages) ? res.result.messages : [];
+      for (const m of msgs) {
+        if (unreadOnly && m && m.read !== 0 && m.read !== false && m.read !== "0") continue;
+        rawRows.push(m);
+      }
+    }
+  }
+  if (!Array.isArray(rawRows)) {
+    throw new OrcaTeamError("ERR_HOST_UNAVAILABLE", "Unable to inspect caller mailbox on Orca host.");
+  }
+
+  const deduped = new Map();
+  let seq = 0;
+  for (const m of rawRows) {
+    if (!m || typeof m !== "object" || m._keepalive || m._heartbeat) continue;
+    if (typeof m.id !== "string" || !m.id.trim()) continue;
+    const explicitTo = m.to_handle || m.to || null;
+    if (explicitTo && !allowedRecipients.has(explicitTo)) continue;
+    const id = m.id.trim();
+    if (!deduped.has(id)) {
+      deduped.set(id, { row: m, order: seq++ });
+    }
+  }
+
+  const ordered = [...deduped.values()]
+    .sort((a, b) => {
+      const ta = extractMessageTimestamp(a.row) || "";
+      const tb = extractMessageTimestamp(b.row) || "";
+      if (ta && tb && ta !== tb) return ta.localeCompare(tb);
+      const sa = Number(a.row.sequence);
+      const sb = Number(b.row.sequence);
+      if (Number.isFinite(sa) && Number.isFinite(sb) && sa !== sb) return sa - sb;
+      return a.order - b.order;
+    })
+    .map((entry) => summarizeInboundMessage(entry.row));
+
+  const matched = targetPacket
+    ? ordered.filter((item) => item.packet_id === targetPacket || item.in_reply_to_packet === targetPacket)
+    : ordered;
+  const selected = matched.slice(-parsedLimit);
+
+  return {
+    mailbox: callerAddress || callerTerminalHandle,
+    unread_only: Boolean(unreadOnly),
+    limit: parsedLimit,
+    ...(targetPacket ? { packet_id_filter: targetPacket } : {}),
+    total_matching_count: matched.length,
+    omitted_count: Math.max(0, matched.length - selected.length),
+    messages: selected
+  };
+}
+
+export async function showCallerMailMessage({
+  orcaClient,
+  callerAddress,
+  callerTerminalHandle = null,
+  msgId
+} = {}) {
+  const msg = await fetchInboundMessageById({
+    orcaClient,
+    callerAddress,
+    callerTerminalHandle,
+    msgId
+  });
+  let fields = {};
+  if (msg.body) {
+    try {
+      fields = parseStructuredReply(msg.body, { strictDuplicates: false }).fields || {};
+    } catch {
+      fields = {};
+    }
+  }
+  return {
+    msg_id: msg.id,
+    id: msg.id,
+    from: msg.from,
+    to: msg.to,
+    timestamp: msg.timestamp || null,
+    type: msg.type,
+    packet_id: fields.packet_id || null,
+    in_reply_to_packet: fields.in_reply_to_packet || null,
+    kind: fields.kind || (msg.body.startsWith(ENVELOPE_BANNER) ? "light" : null),
+    phase: fields.phase || null,
+    subject: msg.subject,
+    header: Object.keys(fields).length > 0 ? fields : null,
+    body: msg.body
+  };
+}
+
 export async function fetchInboundMessageById({ orcaClient, callerAddress, callerTerminalHandle = null, msgId } = {}) {
   if (!msgId || !String(msgId).trim()) {
     throw new OrcaTeamError("ERR_MISSING_MSG_ID", "A concrete inbound message ID is required.");
@@ -502,6 +653,7 @@ export async function fetchInboundMessageById({ orcaClient, callerAddress, calle
     type: m.type || "status",
     from: m.from_handle || m.from || null,
     to: m.to_handle || m.to || null,
+    timestamp: extractMessageTimestamp(m),
     subject: m.subject || "",
     body: m.body || ""
   });
@@ -520,19 +672,22 @@ export async function fetchInboundMessageById({ orcaClient, callerAddress, calle
           if (matchesCallerRecipient(norm)) return norm;
         }
       } catch {
-        // try next allowed address or fall through to check --all --full
+        // try next allowed address or fall through to check --all
       }
     }
   }
 
-  // 2. Fallback to caller's own `orchestration check --all --full` (NEVER passes --terminal; strictly checks recipient match!)
+  // 2. Fallback to caller's own `orchestration check --all` (NEVER passes --terminal; strictly checks recipient match!)
   if (typeof orcaClient?.checkMail === "function") {
     try {
-      const res = await orcaClient.checkMail({ all: true, full: true });
+      const res = await orcaClient.checkMail({ all: true });
       const messages = res?.result?.messages || [];
       for (const raw of messages) {
+        if (!raw || raw._keepalive || raw._heartbeat) continue;
         const norm = normalize(raw);
-        if (matchesCallerRecipient(norm)) return norm;
+        if (norm.id !== targetId) continue;
+        if (norm.to && !allowedRecipients.has(norm.to)) continue;
+        return { ...norm, to: norm.to || callerAddress || callerTerminalHandle };
       }
     } catch {
       // fall through
@@ -663,11 +818,28 @@ export async function replyPacketMail({ ctx, rawText, msgId, stage, retryRequest
   }
   const original = await fetchInboundMessageById({ orcaClient: ctx.orcaClient, callerAddress: ctx.caller.address,
     callerTerminalHandle: ctx.caller.terminalHandle, msgId });
+  const { fields } = parseStructuredReply(original.body);
+  if (
+    header.packet_id &&
+    ((header.in_reply_to_packet && header.packet_id === header.in_reply_to_packet) ||
+      (fields.packet_id && header.packet_id === fields.packet_id))
+  ) {
+    throw new OrcaTeamError(
+      "ERR_REPLY_PACKET_MISMATCH",
+      `Receipt packet_id "${header.packet_id}" reuses the original dispatch packet_id (回执 packet_id 必须是新建唯一单号，原派工单号填在 in_reply_to_packet).`,
+      { packetId: header.packet_id, originalPacketId: fields.packet_id || header.in_reply_to_packet }
+    );
+  }
   if (header.in_reply_to_packet) {
-    const { fields } = parseStructuredReply(original.body);
     const matched = fields.packet_id ? fields.packet_id === header.in_reply_to_packet :
       `${original.subject}\n${original.body}`.includes(header.in_reply_to_packet);
-    if (!matched) throw new OrcaTeamError("ERR_REPLY_PACKET_MISMATCH", "The inbound message does not match the packet being answered.");
+    if (!matched) {
+      throw new OrcaTeamError(
+        "ERR_REPLY_PACKET_MISMATCH",
+        `The inbound message (${fields.packet_id ? `packet_id="${fields.packet_id}"` : `msg_id="${original.id}"`}) does not match in_reply_to_packet="${header.in_reply_to_packet}" (回执 packet_id 必须是新建唯一单号，原派工单号填在 in_reply_to_packet，并用 mail inbox 核对原信 --msg-id).`,
+        { msgId: original.id, originalPacketId: fields.packet_id || null, inReplyToPacket: header.in_reply_to_packet }
+      );
+    }
   }
   const options = { msgId: original.id, bodyFile: mailBodyPath(ctx.runtimeDir), retryRequest, full: true };
   buildReplyMailArgs(options);

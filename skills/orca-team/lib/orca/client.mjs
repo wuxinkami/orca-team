@@ -241,7 +241,7 @@ export function validateSendMailArgs(options = {}) {
   if (FORBIDDEN_PEER_MAIL_TYPES.has(type) || !ALLOWED_PEER_MAIL_TYPES.has(type)) {
     throw new OrcaTeamError(
       "ERR_FORBIDDEN_MAIL_TYPE",
-      `Mail type "${type}" is forbidden or unsupported in peer orchestration send.`,
+      `Mail type "${type}" is forbidden or unsupported in peer orchestration send (支持的 --type 为 question, status, dispatch, handoff, escalation, decision_gate, merge_ready；轻邮件 mail quick-send 仅支持 question 或 status).`,
       { type }
     );
   }
@@ -691,12 +691,11 @@ export function createOrcaClient({ command, source = null, runner = defaultRunne
       args.push("--json");
       return execJson(args, opts);
     },
-    checkMail: ({ peek = false, all = false, wait = false, full = false, timeoutMs, types } = {}, opts = {}) => {
+    checkMail: ({ peek = false, all = false, wait = false, timeoutMs, types } = {}, opts = {}) => {
       const args = ["orchestration", "check"];
       if (peek) args.push("--peek");
       if (all) args.push("--all");
       if (wait) args.push("--wait");
-      if (full) args.push("--full");
       if (timeoutMs) args.push("--timeout-ms", String(timeoutMs));
       if (types) args.push("--types", types);
       args.push("--json");

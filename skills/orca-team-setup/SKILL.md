@@ -1,6 +1,7 @@
 ---
 name: orca-team-setup
-description: 配置 Orca 团队。用于初始化模板、编辑编排和岗位、选择模型与技能，以及审核并发布全局或项目策略。支持本地网页和对话配置。
+description: 初始化、编辑并发布全局或项目的 Orca 团队编排与岗位模型策略。
+disable-model-invocation: true
 ---
 
 # 配置 Orca 团队

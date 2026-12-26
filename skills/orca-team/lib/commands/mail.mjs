@@ -4,7 +4,15 @@ import { loadEffectiveConfig } from "../config/routing.mjs";
 import { resolveWorkspacePackId } from "../domain/rounds.mjs";
 import { getPackKickoffConfirmation } from "../domain/kickoff.mjs";
 import { listRoster } from "../domain/roster.mjs";
-import { fetchInboundMessageById, replyPacketMail, resolveMailTarget, sendLightMail, sendPacketMail } from "../domain/mail.mjs";
+import {
+  fetchInboundMessageById,
+  listCallerMailInbox,
+  replyPacketMail,
+  resolveMailTarget,
+  sendLightMail,
+  sendPacketMail,
+  showCallerMailMessage
+} from "../domain/mail.mjs";
 import { autoSyncAndRebindTeamFromHost, captureRosterFingerprints } from "../domain/session-binding.mjs";
 import { getActiveManagedWorktrees, managedWorktreeToWorkspaceObject } from "../domain/worktrees.mjs";
 import { fetchHostLists, uniqueWorkspaces } from "../orca/host-lists.mjs";
@@ -112,6 +120,24 @@ async function resolveTargetWithAutoRebind({ ctx, liveRoster, selector, pack, ho
 export async function mailCommand({ sub, flags, multi = {}, homeDir, context }) {
   const ctx = context ?? await resolveContext(flags, { homeDir, forMail: true });
   const retryRequest = flags["retry-request"];
+  if (sub === "inbox") {
+    return listCallerMailInbox({
+      orcaClient: ctx.orcaClient,
+      callerAddress: ctx.caller.address,
+      callerTerminalHandle: ctx.caller.terminalHandle || null,
+      limit: flags.limit !== undefined ? flags.limit : 10,
+      packetId: flags["packet-id"] || null,
+      unreadOnly: Boolean(flags.unread)
+    });
+  }
+  if (sub === "show") {
+    return showCallerMailMessage({
+      orcaClient: ctx.orcaClient,
+      callerAddress: ctx.caller.address,
+      callerTerminalHandle: ctx.caller.terminalHandle || null,
+      msgId: flags["msg-id"]
+    });
+  }
   if (sub === "stage-early-receipt") {
     const msg = await fetchInboundMessageById({ orcaClient: ctx.orcaClient, callerAddress: ctx.caller.address,
       callerTerminalHandle: ctx.caller.terminalHandle, msgId: flags["msg-id"] });

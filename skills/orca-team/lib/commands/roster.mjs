@@ -7,6 +7,7 @@ import { canonicalRoutingRoles, getRuntimeRoutingPath, normalizeRoleKey, readRou
 import { atomicWriteFile, atomicWriteJson } from "../core/lock-store.mjs";
 import { listRounds, resolveWorkspacePackId } from "../domain/rounds.mjs";
 import { resolveHomeCurrentBranch } from "../domain/worktrees.mjs";
+import { slimRosterSeat } from "../domain/status.mjs";
 import { workspaceConfig } from "./round.mjs";
 import { buildKickoffPlan, setupSetRole } from "../setup.mjs";
 import { routingTarget, withRoutingLock } from "../setup/routing-file.mjs";
@@ -93,15 +94,19 @@ export async function rosterCommand({ sub, flags, multi = {}, homeDir, context }
     const pack = (sub === "list" || flags.role) ? workspaceConfig(ctx, homeDir, flags.pack, { allowUninitialized: true }).pack : null;
     const role = flags.role ? normalizeRoleKey(flags.role, pack) : null;
     if (sub === "list") {
-      result = await listRoster({
+      const includeClosed = Boolean(flags["include-closed"] || flags["all-seats"]);
+      const verbose = Boolean(flags.verbose);
+      const rawList = await listRoster({
         runtimeDir: ctx.runtimeDir,
         orcaClient: ctx.orcaClient,
         workspace: ctx.workspace,
         pack,
         role,
         taskId: flags.task || null,
-        specPath: flags.spec || null
+        specPath: flags.spec || null,
+        includeClosed
       });
+      result = verbose ? rawList : { ...rawList, seats: rawList.seats.map((seat) => slimRosterSeat(seat)) };
     } else if (sub === "label-unmanaged") {
       result = await labelUnmanaged({
         homeDir,

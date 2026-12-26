@@ -19,5 +19,7 @@ export async function statusCommand({ flags, homeDir, context }) {
     effective = null;
     activePackSource = "uninitialized";
   }
-  return teamStatus({ ...ctx, homeDir, pack, effective, activePackSource, activeStrategyScope });
+  const includeClosed = Boolean(flags["include-closed"] || flags["all-seats"]);
+  const verbose = Boolean(flags.verbose);
+  return teamStatus({ ...ctx, homeDir, pack, effective, activePackSource, activeStrategyScope, includeClosed, verbose });
 }

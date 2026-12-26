@@ -2469,6 +2469,45 @@ async function teamLiveRows(orcaClient, workspace, roster) {
   return { terminals: terminals.filter(t => t.handle && belongs(t)), agents: agents.filter(belongs) };
 }
 
+function collectActivePendingSeatIds(runtimeDir) {
+  const ids = new Set();
+  if (!runtimeDir) return ids;
+  try {
+    const pending = readPendingOps(runtimeDir);
+    for (const op of Object.values(pending?.ops || {})) {
+      if (op?.seat_id) ids.add(op.seat_id);
+      if (op?.target_seat_id) ids.add(op.target_seat_id);
+    }
+  } catch {
+    // Best-effort read for read-only listing
+  }
+  try {
+    const handoffsDir = path.join(runtimeDir, "handoffs");
+    if (fs.existsSync(handoffsDir)) {
+      for (const entry of fs.readdirSync(handoffsDir, { withFileTypes: true })) {
+        if (!entry.isFile() || !entry.name.endsWith(".state.json")) continue;
+        const rec = readJsonIfExists(path.join(handoffsDir, entry.name), null);
+        if (rec && rec.stage !== "completed" && rec.seat_id) {
+          ids.add(rec.seat_id);
+        }
+      }
+    }
+  } catch {
+    // Best-effort read for read-only listing
+  }
+  return ids;
+}
+
+function isRetainedRosterSeat(seat, activePendingSeatIds) {
+  if (!seat) return false;
+  return Boolean(
+    seat.current_member != null ||
+    seat.current_member_id ||
+    seat.handoff_id ||
+    activePendingSeatIds.has(seat.seat_id)
+  );
+}
+
 export async function listRoster({
   runtimeDir,
   orcaClient = null,
@@ -2476,7 +2515,8 @@ export async function listRoster({
   role = null,
   pack = null,
   taskId = null,
-  specPath = null
+  specPath = null,
+  includeClosed = true
 } = {}) {
   const roster = readRoster(runtimeDir);
   const managedMembers = roster ? Object.values(roster.members || {}) : [];
@@ -2639,6 +2679,17 @@ export async function listRoster({
     ? "unbound"
     : (!hostVerified ? "unverifiable" : (routerLiveInfo?.live ? "active" : "offline"));
 
+  const enrichedSeats = filteredSeats.map((s) => ({
+    ...s,
+    current_member: enrichMember(roster?.members?.[s.current_member_id] || null)
+  }));
+  const activePendingSeatIds = collectActivePendingSeatIds(runtimeDir);
+  const activeOrPendingSeats = enrichedSeats.filter((s) => isRetainedRosterSeat(s, activePendingSeatIds));
+  const totalSeatCount = enrichedSeats.length;
+  const archivedSeatCount = totalSeatCount - activeOrPendingSeats.length;
+  const visibleSeats = includeClosed ? enrichedSeats : activeOrPendingSeats;
+  const omittedVacantSeatCount = includeClosed ? 0 : archivedSeatCount;
+
   return {
     workspace_key: roster?.workspace_key || workspace?.key || null,
     router_status: routerStatus,
@@ -2654,14 +2705,17 @@ export async function listRoster({
             : {})
         }
       : null,
-    seats: filteredSeats.map((s) => ({ ...s, current_member: enrichMember(roster.members[s.current_member_id] || null) })),
+    total_seat_count: totalSeatCount,
+    archived_seat_count: archivedSeatCount,
+    omitted_vacant_seat_count: omittedVacantSeatCount,
+    seats: visibleSeats,
     unmanaged: filteredUnmanaged,
     reclaim_candidates: reclaimCandidates,
     host_verified: hostVerified,
     disambiguation:
-      filteredSeats.length + filteredUnmanaged.length === 1
+      visibleSeats.length + filteredUnmanaged.length === 1
         ? "unique"
-        : filteredSeats.length + filteredUnmanaged.length === 0
+        : visibleSeats.length + filteredUnmanaged.length === 0
           ? "none"
           : "ambiguous"
   };

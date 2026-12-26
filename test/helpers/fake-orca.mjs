@@ -264,6 +264,10 @@ function resolveFakeCallerMailboxes() {
   return set;
 }
 if (cmd === "orchestration" && sub === "check") {
+  if (args.includes("--full")) {
+    console.log(JSON.stringify({ ok: false, error: { code: "unknown_option", message: "Unknown option: --full" } }));
+    process.exit(1);
+  }
   const explicitTerm = argVal("--terminal");
   const mailboxes = explicitTerm ? new Set([explicitTerm]) : resolveFakeCallerMailboxes();
   const rows = state.messages.filter((m) => mailboxes.has(m.to_handle) && (args.includes("--all") || m.read === 0));
@@ -274,9 +278,9 @@ if (cmd === "orchestration" && sub === "check") {
         id: m.id,
         type: m.type,
         from: m.from_handle,
-        ...(args.includes("--full") ? { to: m.to_handle } : {}),
         subject: m.subject,
-        body: m.body
+        body: m.body,
+        ...(m.created_at ? { created_at: m.created_at } : {})
       }))
     }
   }));
