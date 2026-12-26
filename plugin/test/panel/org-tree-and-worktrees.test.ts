@@ -114,7 +114,7 @@ function makeMultiWorktreeSnapshot(overrides = {}) {
       {
         id: 'ws-wt-feat',
         legacyWorktreeId: 'legacy::feat',
-        name: 'orca-team-feat',
+        name: 'very-long-subworktree-workspace-name',
         branch: `refs/heads/${longBranch}`,
         shortBranch: longBranch,
         path: '/repo/orca-team-feat',
@@ -236,8 +236,8 @@ test('workspace dropdown indents child worktrees under parent and selecting a ch
   assert.match(menuHtml, /data-action="select-worktree"/);
   assert.match(menuHtml, /data-workspace-id="ws-home"\s+data-worktree-id="ws-wt-feat"/);
   assert.doesNotMatch(menuHtml, /data-action="select-worktree"[^>]*data-worktree-id="ws-home"/);
-  // Child shows branch and active count
-  assert.match(menuHtml, /title="[^"]*feat\/very-long-subworktree-branch-name/);
+  // Child shows Orca workspace name and active count
+  assert.match(menuHtml, /title="[^"]*very-long-subworktree-workspace-name/);
   assert.match(menuHtml, /2\s*在线/);
 
   await panel.dispatch({
@@ -268,9 +268,9 @@ test('multi-worktree chatroom renders worktree filter pills truncated to 16 char
   assert.match(html, /全部/);
   assert.match(html, /data-action="set-worktree-filter"[^>]*data-worktree-id="ws-home"/);
   assert.match(html, /data-action="set-worktree-filter"[^>]*data-worktree-id="ws-wt-feat"/);
-  // Long branch name truncated to <=16 chars (15 chars + ellipsis) with full name in title
-  assert.match(html, /feat\/very-long-…/);
-  assert.match(html, /title="feat\/very-long-subworktree-branch-name"/);
+  // Long workspace name truncated to <=16 chars (15 chars + ellipsis) with full name in title
+  assert.match(html, /very-long-subwo…/);
+  assert.match(html, /title="very-long-subworktree-workspace-name"/);
 
   await panel.dispatch({ type: 'set-worktree-filter', worktreeId: 'ws-wt-feat' });
   assert.deepEqual(harness.requests.at(-1), {
@@ -349,11 +349,11 @@ test('Variant B persistent pixel strip renders active members with CLI badges an
   assert.match(stripHtml, /state-working/);
   assert.match(stripHtml, /state-blocked/);
   assert.match(stripHtml, /state-idle/);
-  assert.match(stripHtml, /shape-rendering="crispEdges"/);
+  assert.match(stripHtml, /class="px-avatar-img"/);
   assert.match(stripHtml, /class="strip-cli-badge[^"]*"[^>]*>CL</);
   assert.match(stripHtml, /class="strip-cli-badge[^"]*"[^>]*>CX</);
   assert.match(stripHtml, /class="strip-cli-badge[^"]*"[^>]*>AG</);
-  assert.match(stripHtml, /title="[^"]*@main-pm-01/);
+  assert.match(stripHtml, /title="[^"]*orca-team\/主PM[\s\S]*?orca-team\/pm-01/);
   // Retired member strictly hidden from persistent strip
   assert.doesNotMatch(stripHtml, /data-endpoint-id="term_retired_fe"/);
   // Org tree button is enabled and actionable

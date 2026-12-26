@@ -90,7 +90,7 @@ test('a quoted single-member prompt is sent as the user and appears in the refre
     });
     assert.equal(result.ok, true);
     assert.equal(result.messageId, 'sent-1');
-    assert.equal(result.targetMentionHandle, '@main-后端');
+    assert.equal(result.targetMentionHandle, '@Home-后端');
     assert.deepEqual(f.sentBodies, ['> 引用 @main-项目经理：原始问题 需要确认的接口\n\n请核对下一步\n保留第二行']);
     assert.equal(result.snapshot.messages.find((item: any) => item.id === 'sent-1').sender.handle, 'user:team-chat');
     assert.equal(unread(result.snapshot, homeWorkspace.id), 0);

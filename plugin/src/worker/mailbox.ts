@@ -49,7 +49,7 @@ function endpointIndex(groups: WorkspaceGroup[]) {
   return (handle: string, pane: string | null, session: string | null): { participant: MessageParticipantRef; roomId: string | null } => {
     const unknown: MessageParticipantRef = { handle, endpointId: null, memberId: null, gen: null, kind: 'unknown', workspaceId: null,
       worktreeShortName: null, displayName: handle || '未知成员', mentionHandle: handle ? `@${handle}` : '@未知成员', agentCli: null,
-      model: null, modelFamily: 'default', state: 'idle', isRetired: false };
+      model: null, effort: null, modelFamily: 'default', role: null, roleTier: null, state: 'idle', isRetired: false };
     if (handle === 'user:team-chat') return { participant: { ...unknown, kind: 'user', displayName: '用户（Team Chat）', mentionHandle: '@用户（Team Chat）' }, roomId: null };
     if (handle === 'user:orca-team-keepalive') return { participant: { ...unknown, kind: 'user', displayName: '缓存保活', mentionHandle: '@缓存保活' }, roomId: null };
     const sessionAlias = session ? session.startsWith('orca_session_id:') ? session : `orca_session_id:${session}` : null;
@@ -71,8 +71,8 @@ function endpointIndex(groups: WorkspaceGroup[]) {
     const generation = member.isRetired && member.gen !== null && !member.mentionHandle.endsWith(`#g${member.gen}`) ? `#g${member.gen}` : '';
     return { roomId, participant: { handle, endpointId: member.endpointId, memberId: member.memberId, gen: member.gen,
       kind: member.kind, workspaceId: member.workspaceId, worktreeShortName: member.worktreeShortName, displayName: member.displayName,
-      mentionHandle: member.mentionHandle + generation, agentCli: member.agentCli, model: member.model, modelFamily: member.modelFamily,
-      state: member.state, isRetired: member.isRetired } };
+      mentionHandle: member.mentionHandle + generation, agentCli: member.agentCli, model: member.model, effort: member.effort, modelFamily: member.modelFamily,
+      role: member.role, roleTier: member.roleTier, state: member.state, isRetired: member.isRetired } };
   };
 }
 

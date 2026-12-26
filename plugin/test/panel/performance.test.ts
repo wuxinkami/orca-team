@@ -156,27 +156,18 @@ test('500-message panel HTML uses compact SVG symbol sprites (>100x avatar byte 
   await panel.mount();
 
   const fullHtml = panel.getHtml();
-  const rectCount = (fullHtml.match(/<rect\b/g) || []).length;
-  const pathCount = (fullHtml.match(/<path\b/g) || []).length;
-  const useCount = (fullHtml.match(/<use\b/g) || []).length;
-  const symbolCount = (fullHtml.match(/<symbol\b/g) || []).length;
-  const spriteHtml = fullHtml.match(/<svg class="tc-avatar-sprite"[\s\S]*?<\/svg>/)?.[0] || '';
-  const useBytes = [...fullHtml.matchAll(/<svg viewBox="0 0 32 32"[\s\S]*?<\/svg>/g)]
+  const imgCount = (fullHtml.match(/<img\b[^>]*class="px-avatar-img"/g) || []).length;
+  const imgBytes = [...fullHtml.matchAll(/<img\b[^>]*class="px-avatar-img"[^>]*>/g)]
     .reduce((sum, match) => sum + Buffer.byteLength(match[0], 'utf8'), 0);
-  const totalAvatarBytes = Buffer.byteLength(spriteHtml, 'utf8') + useBytes;
 
   // Previously 500 messages generated ~14.8 MB HTML (~13.46 MB avatars, ~237,474 <rect> tags).
   assert.ok(Buffer.byteLength(fullHtml, 'utf8') < 1800 * 1024, `expected 500-msg HTML < 1.8 MiB, got ${Buffer.byteLength(fullHtml, 'utf8')} B`);
-  assert.ok(totalAvatarBytes < 130 * 1024, `expected total avatar SVG bytes < 130 KiB (>100x reduction from 13.46 MB), got ${totalAvatarBytes} B`);
-  assert.ok(rectCount <= 40, `expected <= 40 <rect> background nodes inside symbols, got ${rectCount}`);
-  assert.ok(rectCount + pathCount + useCount < 1500, `expected < 1500 total SVG elements (>150x fewer than 237k), got ${rectCount + pathCount + useCount}`);
-  assert.ok(symbolCount >= 1 && symbolCount <= 40, `expected deduplicated symbols, got ${symbolCount}`);
-  assert.ok(useCount >= 500, `expected >= 500 <use> avatar instances, got ${useCount}`);
+  assert.ok(imgBytes < 130 * 1024, `expected total avatar img markup < 130 KiB (>100x reduction from 13.46 MB), got ${imgBytes} B`);
+  assert.ok(imgCount >= 500, `expected >= 500 moe pixel avatar <img> instances, got ${imgCount}`);
 
-  // Every <use href="#id"> must resolve to a <symbol id="id"> inside the sprite defs.
-  const symbolIds = new Set([...fullHtml.matchAll(/<symbol id="([^"]+)"/g)].map(m => m[1]));
-  for (const match of fullHtml.matchAll(/<use href="#([^"]+)"/g)) {
-    assert.ok(symbolIds.has(match[1]), `missing symbol definition for ${match[1]}`);
+  // Every avatar src must point to an offline local ./avatars/<family>-<state>.png asset.
+  for (const match of fullHtml.matchAll(/<img\b[^>]*class="px-avatar-img"[^>]*src="([^"]+)"/g)) {
+    assert.match(match[1], /^\.\/avatars\/[a-z]+-(?:idle|working|blocked|done)\.png$/);
   }
 
   // Composer typing notifies with 'composer' hint and renders ONLY ~1-2 KiB instead of rebuilding 500 messages!

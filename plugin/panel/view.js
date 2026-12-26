@@ -11,6 +11,16 @@ import {
 } from './avatars.js';
 import { renderComposer } from './composer.js';
 import {
+  cleanWorkspaceLabel,
+  formatMemberChineseIdentity,
+  formatMemberFullHierarchyId,
+  formatMemberStripCaption,
+  getWorktreeShortLabel as resolveWorktreeShortLabel,
+  resolveMemberRuntimeMeta,
+  resolveMemberWorkspaceLabel,
+  sanitizeMentionHandle,
+} from './identity.js';
+import {
   filterTimelineMessages,
   getFilterableMembers,
   isViewingUnassigned,
@@ -60,12 +70,8 @@ function isMemberRetired(member) {
   return Boolean(member.isRetired || member.state === 'retired' || member.orgLayer === 'retired');
 }
 
-function formatMentionHandle(member) {
-  const raw = typeof member?.mentionHandle === 'string' ? member.mentionHandle.trim() : '';
-  if (raw) return raw.startsWith('@') ? raw : `@${raw}`;
-  const wt = typeof member?.worktreeShortName === 'string' ? member.worktreeShortName.trim() : '';
-  const name = typeof member?.displayName === 'string' ? member.displayName.trim() : (member?.endpointId || 'member');
-  return wt ? `@${wt}-${name}` : `@${name}`;
+function formatMentionHandle(member, chatroom = null) {
+  return sanitizeMentionHandle(member, chatroom);
 }
 
 function getScopedMembers(chatroom, selectedWorktreeId) {
@@ -85,25 +91,28 @@ function getScopedMembers(chatroom, selectedWorktreeId) {
   return { all, scoped, active, retired };
 }
 
-function buildMemberTooltip(member, familyInfo, avatarState, cliMeta) {
-  const handle = formatMentionHandle(member);
+function buildMemberTooltip(member, familyInfo, avatarState, cliMeta, chatroom = null, selectedWorktreeId = null) {
+  const cnIdentity = formatMemberChineseIdentity(member, chatroom, selectedWorktreeId);
+  const fullId = formatMemberFullHierarchyId(member, chatroom);
+  const runtimeMeta = resolveMemberRuntimeMeta(member);
   const stateLabel = avatarState.retired ? STATE_LABELS.retired : (STATE_LABELS[avatarState.state] || STATE_LABELS.idle);
   const parts = [
-    handle,
+    cnIdentity,
+    fullId,
     `${familyInfo.label} (${stateLabel})`,
     cliMeta.label,
   ];
-  if (member.model) parts.push(member.model);
-  if (member.role) parts.push(member.role);
+  if (runtimeMeta.modelId) parts.push(runtimeMeta.modelId);
+  if (runtimeMeta.effort) parts.push(`思考:${runtimeMeta.effort}`);
   return parts.join(' · ');
 }
 
-function renderMemberAvatarButton(member, { showCliBadge = false, surface = 'strip', usedAvatars = null } = {}) {
+function renderMemberAvatarButton(member, { showCliBadge = false, surface = 'strip', usedAvatars = null, chatroom = null, selectedWorktreeId = null } = {}) {
   const familyInfo = resolveMemberAvatarFamily(member);
   const avatarState = normalizeAvatarState(member.state, isMemberRetired(member));
   const cliMeta = getCliMeta(member.agentCli);
   const svg = renderPixelAvatarUse(familyInfo.family, avatarState.state, usedAvatars);
-  const tooltip = buildMemberTooltip(member, familyInfo, avatarState, cliMeta);
+  const tooltip = buildMemberTooltip(member, familyInfo, avatarState, cliMeta, chatroom, selectedWorktreeId);
   const stateClass = avatarState.retired ? 'state-retired' : `state-${avatarState.state}`;
   const cliBadgeHtml = showCliBadge
     ? `<span class="strip-cli-badge ${cliMeta.cls} mono" aria-hidden="true">${escapeHtml(cliMeta.code)}</span>`
@@ -141,7 +150,7 @@ export function escapeHtml(value) {
 
 export function formatBranchName(branch) {
   if (!branch || typeof branch !== 'string') return '';
-  return branch.replace(/^refs\/heads\//, '').trim();
+  return cleanWorkspaceLabel(branch);
 }
 
 export function truncateLabel(text, maxLen = 16) {
@@ -153,14 +162,7 @@ export function truncateLabel(text, maxLen = 16) {
 }
 
 export function getWorktreeShortLabel(wt) {
-  if (!wt) return '';
-  return (
-    (typeof wt.shortBranch === 'string' && wt.shortBranch.trim())
-    || (typeof wt.shortName === 'string' && wt.shortName.trim())
-    || formatBranchName(wt.branch)
-    || (typeof wt.name === 'string' && wt.name.trim())
-    || String(wt.id || '')
-  );
+  return resolveWorktreeShortLabel(wt);
 }
 
 export function resolveActiveChatroom(snapshot) {
@@ -602,11 +604,13 @@ export function renderMemberStripSlot(state, usedAvatars = null) {
         items.push('<span class="strip-sep" aria-hidden="true"></span>');
       }
       lastWorkspaceId = member.workspaceId;
-      const shortName = (member.displayName || member.endpointId || '').replace(/-0\d$/, '');
+      const shortName = formatMemberStripCaption(member, chatroom);
+      const cnIdentity = formatMemberChineseIdentity(member, chatroom, selectedWtId);
+      const fullId = formatMemberFullHierarchyId(member, chatroom);
       items.push(`
         <div class="strip-item" data-strip-member="${escapeHtml(member.endpointId || '')}">
-          ${renderMemberAvatarButton(member, { showCliBadge: true, surface: 'strip', usedAvatars })}
-          <span class="strip-item-cap mono" title="${escapeHtml(formatMentionHandle(member))}">${escapeHtml(shortName)}</span>
+          ${renderMemberAvatarButton(member, { showCliBadge: true, surface: 'strip', usedAvatars, chatroom, selectedWorktreeId: selectedWtId })}
+          <span class="strip-item-cap" title="${escapeHtml(`${cnIdentity} · ${fullId}`)}">${escapeHtml(shortName)}</span>
         </div>
       `);
     }
@@ -717,15 +721,7 @@ function formatRoleBadge(member) {
 }
 
 function resolveWorktreeLabel(chatroom, workspaceId, fallbackShortName = '') {
-  if (Array.isArray(chatroom?.childWorktrees)) {
-    const matched = chatroom.childWorktrees.find((wt) => wt && wt.id === workspaceId);
-    if (matched) return getWorktreeShortLabel(matched);
-  }
-  if (fallbackShortName) return fallbackShortName;
-  if (chatroom && chatroom.id === workspaceId) {
-    return formatBranchName(chatroom.branch) || chatroom.name;
-  }
-  return workspaceId || '工作树';
+  return resolveMemberWorkspaceLabel(chatroom, workspaceId, fallbackShortName) || workspaceId || '工作树';
 }
 
 function groupMembersByWorktree(chatroom, members) {
@@ -760,15 +756,20 @@ function groupMembersByWorktree(chatroom, members) {
   });
 }
 
-function renderOrgMemberRow(member, { isOrcaTeam, usedAvatars = null }) {
+function renderOrgMemberRow(member, { chatroom = null, selectedWorktreeId = null, isOrcaTeam, usedAvatars = null }) {
+  void isOrcaTeam;
   const familyInfo = resolveMemberAvatarFamily(member);
   const avatarState = normalizeAvatarState(member.state, isMemberRetired(member));
   const cliMeta = getCliMeta(member.agentCli);
-  const handle = formatMentionHandle(member);
+  const cnIdentity = formatMemberChineseIdentity(member, chatroom, selectedWorktreeId);
+  const fullId = formatMemberFullHierarchyId(member, chatroom);
+  const runtimeMeta = resolveMemberRuntimeMeta(member);
+  const handle = formatMentionHandle(member, chatroom);
   const roleText = formatRoleBadge(member);
-  const modelText = typeof member.model === 'string' && member.model.trim()
-    ? member.model.trim()
-    : '未上报模型';
+  const modelText = runtimeMeta.modelId || '未上报模型';
+  const effortBadge = runtimeMeta.effort
+    ? `<span class="badge badge-effort mono">思考:${escapeHtml(runtimeMeta.effort)}</span>`
+    : '';
   const stateKey = avatarState.retired ? 'retired' : avatarState.state;
   const stateLabel = STATE_LABELS[stateKey] || STATE_LABELS.idle;
   const genBadge = Number.isInteger(member.gen) && (avatarState.retired || member.gen > 1)
@@ -786,19 +787,21 @@ function renderOrgMemberRow(member, { isOrcaTeam, usedAvatars = null }) {
       data-workspace-id="${escapeHtml(member.workspaceId || '')}"
       data-org-member="${escapeHtml(member.endpointId || '')}"
     >
-      ${renderMemberAvatarButton(member, { showCliBadge: false, surface: 'org-tree', usedAvatars })}
+      ${renderMemberAvatarButton(member, { showCliBadge: false, surface: 'org-tree', usedAvatars, chatroom, selectedWorktreeId })}
       <div class="org-node-body">
         <div class="org-node-top">
-          <span class="org-node-handle mono" title="${escapeHtml(handle)}">${escapeHtml(handle)}</span>
+          <span class="org-node-handle" title="${escapeHtml(`${cnIdentity} · ${fullId}`)}">${escapeHtml(cnIdentity)}</span>
           <span class="org-node-top-badges">
             ${roleText ? `<span class="org-node-role">${escapeHtml(roleText)}</span>` : ''}
             ${genBadge}
-            ${!avatarState.retired ? `<button type="button" class="org-quick-btn mono" data-action="mention-member" data-endpoint-id="${escapeHtml(member.endpointId || '')}" data-mention-handle="${escapeHtml(handle)}" title="快捷 ${escapeHtml(handle)}">@</button>` : ''}
+            ${!avatarState.retired ? `<button type="button" class="org-quick-btn mono" data-action="mention-member" data-endpoint-id="${escapeHtml(member.endpointId || '')}" data-mention-handle="${escapeHtml(handle)}" title="快捷 ${escapeHtml(cnIdentity)}">@</button>` : ''}
           </span>
         </div>
+        <div class="org-node-subid mono" title="${escapeHtml(fullId)}">${escapeHtml(fullId)}</div>
         <div class="org-node-meta">
-          <span class="badge ${cliMeta.cls} mono" title="Agent CLI: ${escapeHtml(cliMeta.label)}">${escapeHtml(cliMeta.code)}</span>
+          <span class="badge ${cliMeta.cls} mono" title="Agent CLI: ${escapeHtml(cliMeta.label)}">${escapeHtml(cliMeta.label)}</span>
           <span class="org-model-text mono" title="${escapeHtml(modelText)} → ${escapeHtml(familyInfo.label)}">${escapeHtml(modelText)}</span>
+          ${effortBadge}
           <span class="badge badge-state-${stateKey}">${escapeHtml(stateLabel)}</span>
           ${surfaceBadge}
         </div>
@@ -845,7 +848,7 @@ function renderOrgTreeContent(chatroom, selectedWorktreeId, retiredSectionOpen, 
             <span class="org-tier-count mono">${control.length}</span>
           </div>
           <div class="org-tier-list root-tier">
-            ${control.map((m) => renderOrgMemberRow(m, { isOrcaTeam: true, usedAvatars })).join('')}
+            ${control.map((m) => renderOrgMemberRow(m, { chatroom, selectedWorktreeId, isOrcaTeam: true, usedAvatars })).join('')}
           </div>
         </section>
       `);
@@ -859,7 +862,7 @@ function renderOrgTreeContent(chatroom, selectedWorktreeId, retiredSectionOpen, 
             <span class="org-tier-count mono">${management.length}</span>
           </div>
           <div class="org-tier-list root-tier">
-            ${management.map((m) => renderOrgMemberRow(m, { isOrcaTeam: true, usedAvatars })).join('')}
+            ${management.map((m) => renderOrgMemberRow(m, { chatroom, selectedWorktreeId, isOrcaTeam: true, usedAvatars })).join('')}
           </div>
         </section>
       `);
@@ -876,7 +879,7 @@ function renderOrgTreeContent(chatroom, selectedWorktreeId, retiredSectionOpen, 
               <span class="org-tier-count mono">${group.members.length}</span>
             </div>
             <div class="org-tier-list">
-              ${group.members.map((m) => renderOrgMemberRow(m, { isOrcaTeam: true, usedAvatars })).join('')}
+              ${group.members.map((m) => renderOrgMemberRow(m, { chatroom, selectedWorktreeId, isOrcaTeam: true, usedAvatars })).join('')}
             </div>
           </div>
         `;
@@ -901,7 +904,7 @@ function renderOrgTreeContent(chatroom, selectedWorktreeId, retiredSectionOpen, 
             <span class="org-tier-count mono">${unmanaged.length}</span>
           </div>
           <div class="org-tier-list">
-            ${unmanaged.map((m) => renderOrgMemberRow(m, { isOrcaTeam: true, usedAvatars })).join('')}
+            ${unmanaged.map((m) => renderOrgMemberRow(m, { chatroom, selectedWorktreeId, isOrcaTeam: true, usedAvatars })).join('')}
           </div>
         </section>
       `);
@@ -918,7 +921,7 @@ function renderOrgTreeContent(chatroom, selectedWorktreeId, retiredSectionOpen, 
             <span class="org-tier-count mono">${sorted.length}</span>
           </div>
           <div class="org-tier-list root-tier">
-            ${sorted.map((m) => renderOrgMemberRow(m, { isOrcaTeam: false, usedAvatars })).join('')}
+            ${sorted.map((m) => renderOrgMemberRow(m, { chatroom, selectedWorktreeId, isOrcaTeam: false, usedAvatars })).join('')}
           </div>
         </section>
       `);
@@ -938,7 +941,7 @@ function renderOrgTreeContent(chatroom, selectedWorktreeId, retiredSectionOpen, 
           <span class="mono">${retiredSectionOpen ? '▴' : '▾'}</span>
         </button>
         ${retiredSectionOpen
-          ? `<div class="org-tier-list org-retired-list">${retired.map((m) => renderOrgMemberRow(m, { isOrcaTeam: Boolean(chatroom.isOrcaTeam), usedAvatars })).join('')}</div>`
+          ? `<div class="org-tier-list org-retired-list">${retired.map((m) => renderOrgMemberRow(m, { chatroom, selectedWorktreeId, isOrcaTeam: Boolean(chatroom.isOrcaTeam), usedAvatars })).join('')}</div>`
           : ''}
       </section>
     `);
@@ -997,22 +1000,28 @@ export function renderHoverIdentityCard(state, usedAvatars = null) {
   const member = chatroom.members.find((item) => item && item.endpointId === state.hoveredMemberEndpointId);
   if (!member) return '';
 
+  const selectedWtId = state.snapshot?.selectedWorktreeId ?? null;
   const familyInfo = resolveMemberAvatarFamily(member);
   const avatarState = normalizeAvatarState(member.state, isMemberRetired(member));
   const cliMeta = getCliMeta(member.agentCli);
-  const handle = formatMentionHandle(member);
+  const cnIdentity = formatMemberChineseIdentity(member, chatroom, selectedWtId);
+  const fullId = formatMemberFullHierarchyId(member, chatroom);
+  const runtimeMeta = resolveMemberRuntimeMeta(member);
+  const handle = formatMentionHandle(member, chatroom);
   const roleText = formatRoleBadge(member);
   const branchLabel = resolveWorktreeLabel(chatroom, member.workspaceId, member.worktreeShortName);
   const wtPath = resolveMemberWorktreePath(chatroom, member);
-  const modelText = typeof member.model === 'string' && member.model.trim()
-    ? member.model.trim()
-    : '未上报模型';
+  const modelText = runtimeMeta.modelId || '未上报模型';
+  const effortBadge = runtimeMeta.effort
+    ? `<span class="badge badge-effort mono">思考:${escapeHtml(runtimeMeta.effort)}</span>`
+    : '';
   const stateKey = avatarState.retired ? 'retired' : avatarState.state;
   const stateLabel = STATE_LABELS[stateKey] || STATE_LABELS.idle;
   const surfaceBadge = member.kind === 'chat'
     ? '<span class="badge badge-surface-chat">Chat</span>'
     : '';
   const focusLabel = member.kind === 'chat' ? '打开工作区' : '聚焦面板';
+  const isHoverCopied = state.copiedMessageId === `hover:${member.endpointId}`;
 
   return `
     <div
@@ -1024,13 +1033,14 @@ export function renderHoverIdentityCard(state, usedAvatars = null) {
     >
       <div class="hover-card-head">
         <div class="hover-card-identity">
-          ${renderMemberAvatarButton(member, { showCliBadge: false, surface: 'hover-card', usedAvatars })}
+          ${renderMemberAvatarButton(member, { showCliBadge: false, surface: 'hover-card', usedAvatars, chatroom, selectedWorktreeId: selectedWtId })}
           <div class="hover-card-titles">
-            <div class="hover-card-handle mono" title="${escapeHtml(handle)}">${escapeHtml(handle)}</div>
+            <div class="hover-card-handle" title="${escapeHtml(cnIdentity)}">${escapeHtml(cnIdentity)}</div>
             <div class="hover-card-sub">
               ${roleText ? `<span>${escapeHtml(roleText)}</span><span aria-hidden="true">·</span>` : ''}
               <span class="mono" title="${escapeHtml(branchLabel)}">${escapeHtml(branchLabel)}</span>
             </div>
+            <div class="hover-card-subid mono" title="${escapeHtml(fullId)}">${escapeHtml(fullId)}</div>
           </div>
         </div>
         <button
@@ -1046,6 +1056,7 @@ export function renderHoverIdentityCard(state, usedAvatars = null) {
         <span class="badge ${cliMeta.cls} mono">${escapeHtml(cliMeta.code)} ${escapeHtml(cliMeta.label)}</span>
         <span class="badge badge-state-${stateKey}">${escapeHtml(stateLabel)}</span>
         <span class="badge badge-model mono" title="${escapeHtml(modelText)} → ${escapeHtml(familyInfo.label)}">${escapeHtml(modelText)} · ${escapeHtml(familyInfo.label)}</span>
+        ${effortBadge}
         ${surfaceBadge}
       </div>
       <div class="hover-card-actions">
@@ -1058,11 +1069,19 @@ export function renderHoverIdentityCard(state, usedAvatars = null) {
         >${focusLabel}</button>
         <button
           type="button"
+          class="hover-action-btn mono ${isHoverCopied ? 'is-copied' : ''}"
+          data-action="copy-member-id"
+          data-endpoint-id="${escapeHtml(member.endpointId || '')}"
+          data-copy-id="${escapeHtml(fullId)}"
+          title="复制标识 ID：${escapeHtml(fullId)}"
+        >${isHoverCopied ? '已复制 ✓' : '复制ID'}</button>
+        <button
+          type="button"
           class="hover-action-btn mono"
           data-action="mention-member"
           data-endpoint-id="${escapeHtml(member.endpointId || '')}"
           data-mention-handle="${escapeHtml(handle)}"
-          title="快捷 @${escapeHtml(handle.replace(/^@/, ''))}"
+          title="快捷 @${escapeHtml(cnIdentity)}"
         >@TA</button>
       </div>
     </div>

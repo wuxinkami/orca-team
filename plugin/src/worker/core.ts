@@ -20,6 +20,111 @@ export interface WorkerOptions { cli?: CliOptions; clock?: WorkerClock; runtime?
 
 const MAX_HOST_RPC_CONCURRENCY = 4;
 const CLI_METADATA_RECONCILE_MS = 60_000;
+const MAX_PUSH_SNAPSHOT_BYTES = 200 * 1024;
+/** Orca Host enforces a 1 MiB JSON cap on plugin RPC replies; leave headroom for RPC envelopes. */
+const MAX_RPC_SNAPSHOT_BYTES = 900 * 1024;
+const MAX_WIRE_MESSAGE_BODY_CHARS = 65_536;
+const MAX_WIRE_ENVELOPE_CHARS = 16_384;
+const MAX_WIRE_UNREFERENCED_RETIRED_MEMBERS = 40;
+
+function compactSnapshotForWire(payload: TeamChatSnapshot): number {
+  let byteLength = Buffer.byteLength(JSON.stringify(payload), 'utf8');
+  if (byteLength <= MAX_RPC_SNAPSHOT_BYTES) return byteLength;
+
+  // Stage 1: Drop redundant rawBody (parsed body + envelope.rawEnvelope already carry content)
+  // and worker-only previousAliases on activeChatroom.members.
+  if (Array.isArray(payload.messages)) {
+    for (const msg of payload.messages) {
+      if (msg.body && msg.rawBody) msg.rawBody = '';
+    }
+  }
+  if (Array.isArray(payload.activeChatroom?.members)) {
+    for (const member of payload.activeChatroom.members) {
+      delete member.previousAliases;
+    }
+  }
+  byteLength = Buffer.byteLength(JSON.stringify(payload), 'utf8');
+  if (byteLength <= MAX_RPC_SNAPSHOT_BYTES) return byteLength;
+
+  // Stage 2: Trim excess unreferenced retired historical members while keeping all active members,
+  // any retired member referenced by visible messages, and the most recent retired tail.
+  if (payload.activeChatroom && Array.isArray(payload.activeChatroom.members)) {
+    const referencedIds = new Set<string>();
+    for (const msg of payload.messages ?? []) {
+      for (const part of [msg.sender, msg.recipient]) {
+        if (!part) continue;
+        if (part.endpointId) referencedIds.add(part.endpointId);
+        if (part.handle) referencedIds.add(part.handle);
+        if (part.memberId) referencedIds.add(part.memberId);
+      }
+    }
+    const isEssentialMember = (member: MemberItem) => !member.isRetired
+      || referencedIds.has(member.endpointId)
+      || Boolean(member.terminalId && referencedIds.has(member.terminalId))
+      || Boolean(member.memberId && referencedIds.has(member.memberId))
+      || Boolean(member.orcaSessionId && referencedIds.has(`orca_session_id:${member.orcaSessionId}`));
+    const unreferencedRetired = payload.activeChatroom.members.filter(member => !isEssentialMember(member));
+    if (unreferencedRetired.length > MAX_WIRE_UNREFERENCED_RETIRED_MEMBERS) {
+      const keptRetired = new Set(unreferencedRetired.slice(-MAX_WIRE_UNREFERENCED_RETIRED_MEMBERS));
+      payload.activeChatroom.members = payload.activeChatroom.members.filter(
+        member => isEssentialMember(member) || keptRetired.has(member),
+      );
+      byteLength = Buffer.byteLength(JSON.stringify(payload), 'utf8');
+      if (byteLength <= MAX_RPC_SNAPSHOT_BYTES) return byteLength;
+    }
+  }
+
+  // Stage 3: Clamp outlier single-message bodies or envelopes.
+  let clampedOutlier = false;
+  for (const msg of payload.messages ?? []) {
+    if (msg.envelope?.rawEnvelope && msg.envelope.rawEnvelope.length > MAX_WIRE_ENVELOPE_CHARS) {
+      msg.envelope.rawEnvelope = `${msg.envelope.rawEnvelope.slice(0, MAX_WIRE_ENVELOPE_CHARS)}\n…[信封过长已截断]`;
+      clampedOutlier = true;
+    }
+    if (msg.body && msg.body.length > MAX_WIRE_MESSAGE_BODY_CHARS) {
+      msg.body = `${msg.body.slice(0, MAX_WIRE_MESSAGE_BODY_CHARS)}\n\n…[正文过长已截断，请前往终端查看完整输出]`;
+      clampedOutlier = true;
+    }
+  }
+  if (clampedOutlier) {
+    byteLength = Buffer.byteLength(JSON.stringify(payload), 'utf8');
+    if (byteLength <= MAX_RPC_SNAPSHOT_BYTES) return byteLength;
+  }
+
+  // Stage 4: Binary-search the largest newest suffix of messages that fits under MAX_RPC_SNAPSHOT_BYTES.
+  if (Array.isArray(payload.messages) && payload.messages.length > 0) {
+    const fullMessages = payload.messages;
+    let lo = 1;
+    let hi = fullMessages.length;
+    let best = fullMessages.length;
+    let bestBytes = byteLength;
+    while (lo <= hi) {
+      const mid = (lo + hi) >> 1;
+      payload.messages = fullMessages.slice(mid);
+      const candidateBytes = Buffer.byteLength(JSON.stringify(payload), 'utf8');
+      if (candidateBytes <= MAX_RPC_SNAPSHOT_BYTES) {
+        best = mid;
+        bestBytes = candidateBytes;
+        hi = mid - 1;
+      } else {
+        lo = mid + 1;
+      }
+    }
+    payload.messages = fullMessages.slice(best);
+    payload.mailboxCappedAtMax = true;
+    payload.mailboxHasMore = false;
+    byteLength = best < fullMessages.length
+      ? bestBytes
+      : Buffer.byteLength(JSON.stringify(payload), 'utf8');
+    if (byteLength <= MAX_RPC_SNAPSHOT_BYTES) return byteLength;
+  }
+
+  if (payload.activeChatroom && Array.isArray(payload.activeChatroom.members)) {
+    payload.activeChatroom.members = payload.activeChatroom.members.filter(member => !member.isRetired);
+    byteLength = Buffer.byteLength(JSON.stringify(payload), 'utf8');
+  }
+  return byteLength;
+}
 
 type RpcPriority = 'high' | 'normal';
 
@@ -441,7 +546,7 @@ export function startTeamChatWorker(orca: OrcaWorkerApi, options: WorkerOptions 
         }),
       })),
     });
-    const byteLength = Buffer.byteLength(JSON.stringify(payload), 'utf8');
+    const byteLength = compactSnapshotForWire(payload);
     cachedSnapshot = { revision: rev, payload, byteLength };
     return { payload, byteLength };
   }
@@ -456,7 +561,7 @@ export function startTeamChatWorker(orca: OrcaWorkerApi, options: WorkerOptions 
       invalidateSnapshotCache();
       try {
         const { payload, byteLength } = buildCurrentSnapshot();
-        orca.panels.post(CHAT_STATE_EVENT, byteLength <= 200 * 1024
+        orca.panels.post(CHAT_STATE_EVENT, byteLength <= MAX_PUSH_SNAPSHOT_BYTES
           ? payload : { schemaVersion: 1, delta: 'refresh_required', stateRevision: state.stateRevision, lastRefreshedAt: state.lastRefreshedAt });
       }
       catch { orca.log('Team Chat: 无法推送快照，请通过 chat.snapshot 重试。'); }

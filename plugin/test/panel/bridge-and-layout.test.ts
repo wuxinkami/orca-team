@@ -343,7 +343,7 @@ test('panel HTML and CSS are strictly offline, bind Orca --orca-* tokens, and en
   assert.match(css, /text-overflow:\s*ellipsis/);
   assert.match(css, /overflow-wrap:\s*anywhere/);
   assert.match(css, /@media\s*\(max-width:\s*3\d\dpx\)/);
-  assert.match(css, /--tc-avatar-size:\s*28px/);
+  assert.match(css, /--tc-avatar-size:\s*32px/);
 
   // Variant B pixel avatars (2px four-state stroke, pixelated rendering, retired grayscale) & floating org tree styles
   assert.match(css, /image-rendering:\s*pixelated/);
@@ -498,7 +498,7 @@ test('mountPanelToDom closes floating org overlay on Escape and outside click, a
         },
       ],
     },
-    groups: [],
+    groups: [{ projectId: 'p1', projectName: 'Stella', workspaces: [{ id: 'ws-codebase', name: 'codebase', kind: 'worktree', projectId: 'p1', projectName: 'Stella', unreadCount: 0, activeAgentCount: 1, isMainFocused: true }] }],
     truncated: { workspaces: false, projects: false, status: false },
     stale: false,
     lastRefreshedAt: '2026-12-12T06:00:00.000Z',
@@ -677,7 +677,7 @@ test('mountPanelToDom delegates envelope toggle, body expand, copy prompt, load-
       packId: 'mattpocock',
       members: [],
     },
-    groups: [],
+    groups: [{ projectId: 'p1', projectName: 'Stella', workspaces: [{ id: 'ws-codebase', name: 'codebase', kind: 'worktree', projectId: 'p1', projectName: 'Stella', unreadCount: 0, activeAgentCount: 1, isMainFocused: true }] }],
     truncated: { workspaces: false, projects: false, status: false },
     stale: false,
     lastRefreshedAt: '2026-12-12T06:15:00.000Z',
@@ -732,10 +732,10 @@ test('mountPanelToDom delegates envelope toggle, body expand, copy prompt, load-
   root.emit('click', { target: makeTarget({ 'data-action': 'toggle-body', 'data-message-id': 'msg_dom_01' }) });
   assert.match(root.innerHTML, /提示词第 8 行/);
 
-  // Copy prompt via delegated click
+  // Copy member hierarchy ID via delegated click
   root.emit('click', { target: makeTarget({ 'data-action': 'copy-message', 'data-message-id': 'msg_dom_01' }) });
   await new Promise((resolve) => setTimeout(resolve, 0));
-  assert.deepEqual(copied, [longBody]);
+  assert.deepEqual(copied, ['orca-team/pm-01']);
   assert.match(root.innerHTML, /已复制 ✓/);
 
   // Load more via delegated click
@@ -753,6 +753,165 @@ test('mountPanelToDom delegates envelope toggle, body expand, copy prompt, load-
   await new Promise((resolve) => setTimeout(resolve, 0));
   assert.ok(requests.some((r) => r.name === 'chat.selectWorkspace' && r.input.workspaceId === '__unassigned__'));
   assert.match(root.innerHTML, /只读 · 未归属消息/);
+
+  mounted.destroy();
+});
+
+test('mountPanelToDom default clipboard falls back to synchronous execCommand copy when iframe Clipboard.writeText is denied', async () => {
+  const { root, doc } = createFakeDomEnv();
+  const execCopied = [];
+  let createdTextarea = null;
+  doc.body = {
+    appendChild(el) { createdTextarea = el; },
+    removeChild() {},
+  };
+  doc.createElement = (tag) => {
+    if (tag === 'textarea') {
+      return {
+        value: '',
+        tabIndex: 0,
+        style: {},
+        setAttribute() {},
+        focus() {},
+        select() {},
+        setSelectionRange() {},
+        remove() {},
+      };
+    }
+    return { innerHTML: '', firstElementChild: null };
+  };
+  doc.execCommand = (cmd) => {
+    if (cmd === 'copy' && createdTextarea) {
+      execCopied.push(createdTextarea.value);
+      return true;
+    }
+    return false;
+  };
+
+  const snapshot = {
+    schemaVersion: 1,
+    cli: { status: 'ready', cliPath: '/opt/orca/orca', version: '1.4.290', source: 'probe', checkedAt: '2026-12-12T06:00:00.000Z' },
+    pollIntervalSec: 6,
+    previewMode: false,
+    mainWorkspaceId: 'ws-codebase',
+    mainWorkspaceName: 'codebase',
+    selectedWorkspaceId: 'ws-codebase',
+    selectedWorktreeId: null,
+    activeChatroom: {
+      id: 'ws-codebase',
+      name: 'codebase',
+      path: '/repo/codebase',
+      branch: 'codebase',
+      kind: 'worktree',
+      projectId: 'p1',
+      projectName: 'Stella',
+      hostId: 'local',
+      status: 'working',
+      isMainFocused: true,
+      activeAgentCount: 1,
+      activeMemberCount: 1,
+      unreadCount: 0,
+      isOrcaTeam: true,
+      childWorktrees: [
+        { id: 'ws-codebase', name: 'codebase', branch: 'codebase', shortBranch: 'codebase', isHome: true, kind: 'worktree', status: 'active', activeAgentCount: 0, isMainFocused: false },
+        { id: 'ws-wf04', name: 'wf04-public-cloud-chart', branch: 'orca-team/wf04-public-cloud-chart', shortBranch: 'wf04-public-cloud-chart', isHome: false, kind: 'worktree', status: 'working', activeAgentCount: 1, isMainFocused: true },
+      ],
+      members: [],
+    },
+    mailboxLimit: 100,
+    mailboxHasMore: false,
+    mailboxCappedAtMax: false,
+    viewingUnassigned: false,
+    unassignedCount: 0,
+    messages: [
+      {
+        id: 'msg_copy_fallback',
+        threadId: 'msg_copy_fallback',
+        type: 'status',
+        subject: '测试复制降级',
+        body: '正文内容',
+        rawBody: '正文内容',
+        envelope: null,
+        sender: {
+          handle: 'term_grill',
+          endpointId: 'term_grill',
+          memberId: 'mem_grill',
+          gen: 1,
+          kind: 'terminal',
+          workspaceId: 'ws-wf04',
+          worktreeShortName: 'wf04-public-cloud-chart',
+          displayName: 'grill-wf04-public-cloud-chart',
+          mentionHandle: '@grill-wf04-public-cloud-chart',
+          agentCli: 'antigravity',
+          model: 'gemini-4-carbon-high',
+          modelFamily: 'gemini',
+          role: 'grill',
+          roleTier: 'lead',
+          state: 'working',
+          isRetired: false,
+        },
+        recipient: {
+          handle: 'user:team-chat',
+          endpointId: null,
+          memberId: null,
+          gen: null,
+          kind: 'user',
+          workspaceId: null,
+          worktreeShortName: null,
+          displayName: '用户（Team Chat）',
+          mentionHandle: '@用户（Team Chat）',
+          agentCli: null,
+          model: null,
+          modelFamily: 'default',
+          state: 'idle',
+          isRetired: false,
+        },
+        chatroomId: 'ws-codebase',
+        chatroomIds: ['ws-codebase'],
+        worktreeIds: ['ws-wf04'],
+        createdAt: '2026-12-26T10:00:00Z',
+        deliveredAt: '2026-12-26T10:00:01Z',
+        read: true,
+        pointerEnterPending: 0,
+        deliveryState: 'read',
+      },
+    ],
+    groups: [{ projectId: 'p1', projectName: 'Stella', workspaces: [{ id: 'ws-codebase', name: 'codebase', kind: 'worktree', projectId: 'p1', projectName: 'Stella', unreadCount: 0, activeAgentCount: 1, isMainFocused: true }] }],
+    truncated: { workspaces: false, projects: false, status: false },
+    stale: false,
+    lastRefreshedAt: '2026-12-26T10:00:00.000Z',
+    warning: null,
+  };
+
+  const bridge = {
+    async request(name) {
+      if (name === 'chat.snapshot') return structuredClone(snapshot);
+      if (name === 'chat.markRead') return { ok: true, chatroomId: 'ws-codebase', unreadCount: 0 };
+      if (name === 'chat.setPanelVisible') return { visible: true };
+      return { ok: true };
+    },
+    onState() { return () => {}; },
+    onTheme() { return () => {}; },
+  };
+
+  const mounted = mountPanelToDom({ root, bridge, doc });
+  await mounted.ready;
+
+  const makeTarget = (attrs) => ({
+    dataset: {},
+    getAttribute(k) { return attrs[k] ?? null; },
+    closest(sel) {
+      if (sel === '[data-action]' && attrs['data-action']) return this;
+      return null;
+    },
+  });
+
+  root.emit('click', { target: makeTarget({ 'data-action': 'copy-message', 'data-message-id': 'msg_copy_fallback' }) });
+  await new Promise((resolve) => setTimeout(resolve, 0));
+
+  assert.deepEqual(execCopied, ['codebase/wf04-public-cloud-chart/grill-wf04-public-cloud-chart']);
+  assert.doesNotMatch(root.innerHTML, /复制失败/);
+  assert.match(root.innerHTML, /已复制 ✓/);
 
   mounted.destroy();
 });

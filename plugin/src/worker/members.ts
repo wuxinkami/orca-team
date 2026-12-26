@@ -28,6 +28,59 @@ interface Endpoint {
 const text = (value: unknown): string | null => typeof value === 'string' && value.trim() ? value : null;
 const sessionFromAddress = (value: unknown) => typeof value === 'string' && value.startsWith('orca_session_id:') ? value.slice(16) : null;
 const inactiveStates = new Set(['retired', 'offline', 'closed', 'disconnected', 'exited']);
+
+export function cleanWorkspaceLabel(raw: string | null | undefined): string {
+  if (typeof raw !== 'string') return '';
+  return raw.trim().replace(/^refs\/heads\//, '').replace(/^orca-team\//, '').trim();
+}
+
+function isOpaqueWorkspaceId(raw: string): boolean {
+  return /^(?:identity:|id:)/.test(raw) || raw.includes('::');
+}
+
+function basenameOfPath(rawPath: string | null | undefined): string {
+  if (typeof rawPath !== 'string' || !rawPath.trim()) return '';
+  const trimmed = rawPath.trim().replace(/[\\/]+$/, '');
+  const parts = trimmed.split(/[\\/]/);
+  return parts[parts.length - 1] ?? '';
+}
+
+export function resolveWorkspaceShortName(
+  workspace: { id?: string | null; name?: string | null; branch?: string | null; path?: string | null },
+  fallbackBranch?: string | null,
+  fallbackPath?: string | null,
+): string {
+  const rawName = typeof workspace?.name === 'string' ? workspace.name.trim() : '';
+  const cleanName = cleanWorkspaceLabel(rawName);
+  const cleanHistoricalBranch = cleanWorkspaceLabel(fallbackBranch);
+  const cleanCurrentBranch = cleanWorkspaceLabel(workspace?.branch);
+  if (
+    cleanHistoricalBranch
+    && !fallbackPath
+    && cleanHistoricalBranch !== cleanCurrentBranch
+    && cleanHistoricalBranch !== cleanName
+  ) {
+    return cleanHistoricalBranch;
+  }
+  if (rawName && !isOpaqueWorkspaceId(rawName)) {
+    return cleanName || rawName;
+  }
+  const fromPath = cleanWorkspaceLabel(basenameOfPath(fallbackPath ?? workspace?.path));
+  if (fromPath) return fromPath;
+  const fromBranch = cleanHistoricalBranch || cleanCurrentBranch;
+  if (fromBranch) return fromBranch;
+  return cleanName || rawName || String(workspace?.id ?? '');
+}
+
+export function buildMemberMentionHandle(worktreeShortName: string, displayName: string, suffix = ''): string {
+  const wt = cleanWorkspaceLabel(worktreeShortName) || worktreeShortName.trim();
+  const name = displayName.trim();
+  if (!wt || !name) return `@${name || wt}${suffix}`;
+  if (name.toLowerCase().includes(wt.toLowerCase())) {
+    return `@${name}${suffix}`;
+  }
+  return `@${wt}-${name}${suffix}`;
+}
 export function isInactiveEndpoint(row: Row): boolean {
   return row.connected === false || row.orphaned === true || inactiveStates.has(row.state);
 }
@@ -152,8 +205,11 @@ export function buildMembers(input: MemberInput): MemberItem[] {
     const role = member?.role === 'secretary' ? 'router' : text(member?.role);
     const state = visualState(endpoint?.state ?? text(member?.state) ?? text(member?.status), retired || endpoint?.connected === false);
     const displayName = role === 'router' ? 'router' : (retired ? text(member?.display_name) : null) ?? text(seat?.display_name) ?? text(member?.display_name) ?? endpoint?.title ?? `${agentCli}-${result.length + 1}`;
-    const branch = (retired ? text(member?.worktree_branch) : null) ?? input.workspace.branch;
-    const shortName = branch?.replace(/^refs\/heads\//, '') || input.workspace.name;
+    const shortName = resolveWorkspaceShortName(
+      input.workspace,
+      retired ? text(member?.worktree_branch) : null,
+      retired ? text(member?.worktree_path) : null,
+    );
     const seatId = text(member?.seat_id);
     const gen = typeof member?.gen === 'number' ? member.gen : null;
     const generations = seatId ? (seatGenSets.get(seatId)?.size ?? 0) : 0;
@@ -175,7 +231,7 @@ export function buildMembers(input: MemberInput): MemberItem[] {
       paneKey: text(member?.pane_key) ?? endpoint?.paneKey ?? null,
       ...(previousAliases.length ? { previousAliases } : {}),
       workspaceId: input.workspace.id, worktreeShortName: shortName, displayName,
-      mentionHandle: `@${shortName}-${displayName}${suffix}`, agentCli, model,
+      mentionHandle: buildMemberMentionHandle(shortName, displayName, suffix), agentCli, model,
       effort: text(member?.effort) ?? endpoint?.effort ?? null, modelFamily: mapModelFamily(model, agentCli),
       role, roleTier: text(member?.role_tier) ?? text(member?.seat_role_tier) ?? text(seat?.seat_role_tier),
       orgLayer: layer(role, state === 'retired', input.isTeam && !member), state,

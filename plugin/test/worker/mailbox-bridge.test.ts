@@ -38,8 +38,8 @@ test('a room timeline reconciles duplicate message IDs, delivery changes and chr
     assert.deepEqual(initial.messages.map((row: any) => row.id), ['first', 'later']);
     assert.equal(initial.messages[0].chatroomId, homeWorkspace.id);
     assert.deepEqual(initial.messages[0].worktreeIds, [homeWorkspace.id, childWorkspace.id]);
-    assert.equal(initial.messages[0].sender.mentionHandle, '@main-项目经理');
-    assert.equal(initial.messages[0].recipient.mentionHandle, '@feat/chat-后端');
+    assert.equal(initial.messages[0].sender.mentionHandle, '@Home-项目经理');
+    assert.equal(initial.messages[0].recipient.mentionHandle, '@Feature-后端');
     assert.equal(initial.messages[0].deliveryState, 'queued');
     f.cliData.orchestration = { messages: [message('first', { read: 1, delivered_at: '2026-12-12T01:00:01Z', pointer_enter_pending: 0 })] };
     const updated = await f.host.request('chat.snapshot', { forceRefresh: true });
@@ -231,7 +231,7 @@ test('retired roster generations retain their old nickname, generation and model
     assert.equal(history.sender.memberId, 'old');
     assert.equal(history.sender.gen, 1);
     assert.equal(history.sender.displayName, '旧后端');
-    assert.equal(history.sender.mentionHandle, '@main-旧后端#g1');
+    assert.equal(history.sender.mentionHandle, '@Home-旧后端#g1');
     assert.equal(history.sender.modelFamily, 'gpt');
     assert.equal(history.sender.isRetired, true);
     const focused = await f.host.request('chat.focusMember', { endpointId: 'term_old' });

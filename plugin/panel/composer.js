@@ -9,6 +9,11 @@ import {
   renderPixelAvatarUse,
   resolveMemberAvatarFamily,
 } from './avatars.js';
+import {
+  formatMemberChineseIdentity,
+  formatMemberFullHierarchyId,
+  sanitizeMentionHandle,
+} from './identity.js';
 import { isViewingUnassigned } from './messages.js';
 
 export const BROADCAST_BLOCK_MESSAGE = '一期不支持 @all / @全员 群发广播，请选择单个活跃成员';
@@ -38,19 +43,19 @@ function isMemberRetired(member) {
   return Boolean(member.isRetired || member.state === 'retired' || member.orgLayer === 'retired');
 }
 
-export function formatMemberMentionHandle(member) {
-  const raw = typeof member?.mentionHandle === 'string' ? member.mentionHandle.trim() : '';
-  if (raw) return raw.startsWith('@') ? raw : `@${raw}`;
-  const wt = typeof member?.worktreeShortName === 'string' ? member.worktreeShortName.trim() : '';
-  const name = typeof member?.displayName === 'string' ? member.displayName.trim() : (member?.endpointId || 'member');
-  return wt ? `@${wt}-${name}` : `@${name}`;
+export function formatMemberMentionHandle(member, activeChatroom = null) {
+  return sanitizeMentionHandle(member, activeChatroom);
 }
 
-export function toMentionTarget(member) {
+export function toMentionTarget(member, activeChatroom = null) {
   if (!member || typeof member !== 'object' || !member.endpointId) return null;
+  const cnIdentity = formatMemberChineseIdentity(member, activeChatroom);
+  const fullId = formatMemberFullHierarchyId(member, activeChatroom);
   return {
     endpointId: String(member.endpointId),
-    mentionHandle: formatMemberMentionHandle(member),
+    mentionHandle: formatMemberMentionHandle(member, activeChatroom),
+    chineseLabel: cnIdentity,
+    fullId,
     workspaceId: member.workspaceId ?? null,
     displayName: typeof member.displayName === 'string' ? member.displayName : String(member.endpointId),
     kind: member.kind === 'chat' ? 'chat' : 'terminal',
@@ -88,10 +93,14 @@ export function getActiveMentionMembers(activeChatroom, query = '') {
       result.push(member);
       continue;
     }
-    const handle = formatMemberMentionHandle(member).toLowerCase();
+    const handle = formatMemberMentionHandle(member, activeChatroom).toLowerCase();
+    const cnIdentity = formatMemberChineseIdentity(member, activeChatroom);
+    const fullId = formatMemberFullHierarchyId(member, activeChatroom);
     const haystacks = [
       handle,
       handle.replace(/^@/, ''),
+      cnIdentity,
+      fullId,
       member.displayName,
       member.worktreeShortName,
       member.role,
@@ -164,24 +173,25 @@ function hasParticipantIdentityConflict(participant, member) {
 function resolveParticipantMentionLabel(participant, activeChatroom) {
   if (!participant) return '@未知成员';
   if (isUserParticipant(participant)) return `@${USER_DISPLAY_NAME}`;
-  if (typeof participant.mentionHandle === 'string' && participant.mentionHandle.trim()) {
-    const raw = participant.mentionHandle.trim();
-    return raw.startsWith('@') ? raw : `@${raw}`;
-  }
   const explicitEndpointId = typeof participant.endpointId === 'string' && participant.endpointId.trim()
     ? participant.endpointId.trim()
     : null;
   if (participant.kind !== 'unknown' && explicitEndpointId) {
     const active = findActiveMemberByEndpoint(activeChatroom, explicitEndpointId);
     if (active && !hasParticipantIdentityConflict(participant, active)) {
-      return formatMemberMentionHandle(active);
+      const label = formatMemberChineseIdentity(active, activeChatroom);
+      return label.startsWith('@') ? label : `@${label}`;
     }
   }
-  const wt = typeof participant.worktreeShortName === 'string' ? participant.worktreeShortName.trim() : '';
-  const name = typeof participant.displayName === 'string' && participant.displayName.trim()
-    ? participant.displayName.trim()
-    : (participant.handle || '未知成员');
-  return wt ? `@${wt}-${name}` : `@${name}`;
+  if (participant.kind === 'unknown' || !explicitEndpointId) {
+    const raw = (typeof participant.mentionHandle === 'string' && participant.mentionHandle.trim())
+      || (typeof participant.displayName === 'string' && participant.displayName.trim())
+      || participant.handle
+      || '未知成员';
+    return raw.startsWith('@') ? raw : `@${raw}`;
+  }
+  const label = formatMemberChineseIdentity(participant, activeChatroom);
+  return label.startsWith('@') ? label : `@${label}`;
 }
 
 function buildQuoteExcerpt(message) {
@@ -212,7 +222,7 @@ function matchActiveMemberForParticipant(participant, activeChatroom) {
   ));
   if (!matched) return null;
   if (hasParticipantIdentityConflict(participant, matched)) return null;
-  return toMentionTarget(matched);
+  return toMentionTarget(matched, activeChatroom);
 }
 
 export function buildQuoteRef(message, activeChatroom) {
@@ -251,14 +261,15 @@ function renderMentionPopover(composer, activeChatroom, usedAvatars = null) {
   }
 
   const optionsHtml = options.map((member, index) => {
-    const handle = formatMemberMentionHandle(member);
+    const handle = formatMemberMentionHandle(member, activeChatroom);
+    const cnIdentity = formatMemberChineseIdentity(member, activeChatroom);
+    const fullId = formatMemberFullHierarchyId(member, activeChatroom);
     const familyInfo = resolveMemberAvatarFamily(member);
     const avatarState = normalizeAvatarState(member.state, false);
     const svg = renderPixelAvatarUse(familyInfo.family, avatarState.state, usedAvatars);
     const stateLabel = STATE_LABELS[avatarState.state] || STATE_LABELS.idle;
     const isActive = index === activeIdx;
     const subParts = [];
-    if (member.role) subParts.push(member.role);
     if (member.kind === 'chat') subParts.push('Chat');
     subParts.push(stateLabel);
 
@@ -271,10 +282,14 @@ function renderMentionPopover(composer, activeChatroom, usedAvatars = null) {
         data-action="pick-mention"
         data-endpoint-id="${escapeHtml(member.endpointId)}"
         data-mention-handle="${escapeHtml(handle)}"
+        title="${escapeHtml(`${cnIdentity} · ${fullId}`)}"
       >
         <span class="mention-opt-left">
           <span class="mention-opt-avatar state-${escapeHtml(avatarState.state)}" aria-hidden="true">${svg}</span>
-          <span class="mention-opt-handle mono" title="${escapeHtml(handle)}">${escapeHtml(handle)}</span>
+          <span class="mention-opt-labels">
+            <span class="mention-opt-handle">${escapeHtml(cnIdentity)}</span>
+            <span class="mention-opt-fullid mono">${escapeHtml(fullId)}</span>
+          </span>
         </span>
         <span class="mention-opt-sub">${escapeHtml(subParts.join(' · '))}</span>
       </button>
@@ -346,12 +361,18 @@ export function renderComposer(state, { activeChatroom, usedAvatars = null }) {
     `
     : '';
 
+  const targetDisplayLabel = composer.target
+    ? (composer.target.chineseLabel || composer.target.mentionHandle)
+    : '';
+  const targetFullTitle = composer.target
+    ? (composer.target.fullId ? `${targetDisplayLabel} · ${composer.target.fullId}` : targetDisplayLabel)
+    : '';
   const targetHtml = composer.target
     ? `
       <div class="composer-target-row" data-region="selected-target" data-target-endpoint-id="${escapeHtml(composer.target.endpointId)}">
         <span class="composer-target-label">发送给</span>
-        <span class="composer-target-chip mono" title="${escapeHtml(composer.target.mentionHandle)}">
-          <span class="composer-target-handle">${escapeHtml(composer.target.mentionHandle)}</span>
+        <span class="composer-target-chip" title="${escapeHtml(targetFullTitle)}">
+          <span class="composer-target-handle">${escapeHtml(targetDisplayLabel)}</span>
           <button
             type="button"
             class="composer-target-clear"
@@ -394,7 +415,7 @@ export function renderComposer(state, { activeChatroom, usedAvatars = null }) {
 
   const canSubmit = !sending && !broadcastBlocked && Boolean(composer.target?.endpointId) && Boolean(composer.draft.trim());
   const placeholder = composer.target
-    ? `向 ${composer.target.mentionHandle} 发送消息（Enter 发送 · Shift+Enter 换行）`
+    ? `向 ${targetDisplayLabel} 发送消息（Enter 发送 · Shift+Enter 换行）`
     : '输入 @ 选择单个活跃成员后发送（绝不强行注入终端）…';
 
   return `

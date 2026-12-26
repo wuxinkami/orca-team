@@ -11,6 +11,14 @@ import {
   renderPixelAvatarUse,
   resolveMemberAvatarFamily,
 } from './avatars.js';
+import {
+  cleanWorkspaceLabel,
+  ensureGenerationSuffix,
+  formatMemberChineseIdentity,
+  formatMemberFullHierarchyId,
+  resolveMemberRuntimeMeta,
+  sanitizeMentionHandle,
+} from './identity.js';
 
 export const UNASSIGNED_CHATROOM_ID = '__unassigned__';
 const USER_HANDLE = 'user:team-chat';
@@ -104,15 +112,6 @@ function formatMessageTime(value) {
   return `${hh}:${mm}`;
 }
 
-function ensureGenerationSuffix(text, gen, isRetired) {
-  const raw = String(text || '').trim();
-  if (!raw) return raw;
-  if (Number.isInteger(gen) && (isRetired || gen > 1) && !raw.includes(`#g${gen}`)) {
-    return `${raw}#g${gen}`;
-  }
-  return raw;
-}
-
 function pushMemberIndexEntry(index, key, member) {
   if (!key) return;
   const list = index.get(key);
@@ -165,7 +164,7 @@ function hasParticipantIdentityConflict(participant, member) {
  * Never consults untrusted envelope self-reported claimedFrom/claimedTo fields,
  * and never re-binds explicit `unknown` or null-endpoint participants by bare handle.
  */
-function resolveParticipantDisplay(participant, memberIndex) {
+function resolveParticipantDisplay(participant, memberIndex, activeChatroom = null, selectedWorktreeId = null) {
   if (!participant || typeof participant !== 'object') {
     return {
       isUser: false,
@@ -173,8 +172,11 @@ function resolveParticipantDisplay(participant, memberIndex) {
       workspaceId: null,
       kind: 'unknown',
       label: '未知成员',
+      fullId: '未知成员',
+      copyId: '未知成员',
       mentionLabel: '@未知成员',
       title: '未知成员',
+      runtimeMeta: { cliLabel: '', modelId: '', effort: '' },
       modelFamily: 'default',
       avatarState: { state: 'idle', retired: false },
       gen: null,
@@ -189,8 +191,11 @@ function resolveParticipantDisplay(participant, memberIndex) {
       workspaceId: null,
       kind: 'user',
       label: USER_DISPLAY_NAME,
+      fullId: `@${USER_DISPLAY_NAME}`,
+      copyId: USER_HANDLE,
       mentionLabel: `@${USER_DISPLAY_NAME}`,
       title: '用户本人直发（user:team-chat）',
+      runtimeMeta: { cliLabel: '', modelId: '', effort: '' },
       modelFamily: 'default',
       avatarState: { state: 'idle', retired: false },
       gen: null,
@@ -227,21 +232,54 @@ function resolveParticipantDisplay(participant, memberIndex) {
     ? 'unknown'
     : (participant.kind || live?.kind || 'unknown');
 
-  const rawMention = typeof participant.mentionHandle === 'string' ? participant.mentionHandle.trim().replace(/^@/, '') : '';
-  const liveMention = typeof live?.mentionHandle === 'string' ? live.mentionHandle.trim().replace(/^@/, '') : '';
   const rawDisplay = typeof participant.displayName === 'string' ? participant.displayName.trim() : '';
   const rawWt = (typeof participant.worktreeShortName === 'string' && participant.worktreeShortName.trim())
     || (typeof live?.worktreeShortName === 'string' && live.worktreeShortName.trim())
     || '';
   const fallbackName = rawDisplay || live?.displayName || explicitEndpointId || participant.handle || '未知成员';
 
-  const baseMention = rawMention || liveMention || (rawWt ? `${rawWt}-${fallbackName}` : fallbackName);
-  const fullMention = ensureGenerationSuffix(baseMention, gen, isRetired);
+  const effectiveAgentCli = isExplicitUnknown || hasActiveEndpointConflict
+    ? (participant.agentCli ?? null)
+    : (participant.agentCli ?? live?.agentCli ?? null);
+  const effectiveModel = isExplicitUnknown || hasActiveEndpointConflict
+    ? (participant.model ?? null)
+    : (participant.model ?? live?.model ?? null);
+  const effectiveEffort = isExplicitUnknown || hasActiveEndpointConflict
+    ? (participant.effort ?? null)
+    : (participant.effort ?? live?.effort ?? null);
+
+  const identityRecord = {
+    endpointId: explicitEndpointId || live?.endpointId || null,
+    handle: participant.handle || null,
+    workspaceId,
+    worktreeShortName: cleanWorkspaceLabel(rawWt) || rawWt,
+    displayName: fallbackName,
+    mentionHandle: participant.mentionHandle || live?.mentionHandle || '',
+    role: participant.role ?? live?.role ?? null,
+    roleTier: participant.roleTier ?? live?.roleTier ?? null,
+    agentCli: effectiveAgentCli,
+    model: effectiveModel,
+    effort: effectiveEffort,
+    gen,
+    isRetired,
+    state: isRetired ? 'retired' : (participant.state || live?.state || 'idle'),
+  };
+
+  const chineseLabel = isExplicitUnknown
+    ? ensureGenerationSuffix(cleanWorkspaceLabel(fallbackName) || fallbackName, gen, isRetired)
+    : formatMemberChineseIdentity(identityRecord, activeChatroom, selectedWorktreeId);
+  const fullHierarchyId = isExplicitUnknown
+    ? ensureGenerationSuffix(cleanWorkspaceLabel(fallbackName) || fallbackName, gen, isRetired)
+    : formatMemberFullHierarchyId(identityRecord, activeChatroom);
+  const cleanMention = sanitizeMentionHandle(identityRecord, activeChatroom);
+  const runtimeMeta = isExplicitUnknown
+    ? { cliLabel: '', modelId: '', effort: '' }
+    : resolveMemberRuntimeMeta(identityRecord);
 
   const familySource = {
     modelFamily: participant.modelFamily || live?.modelFamily,
-    model: participant.model ?? live?.model ?? null,
-    agentCli: participant.agentCli ?? live?.agentCli ?? null,
+    model: effectiveModel,
+    agentCli: effectiveAgentCli,
   };
   const familyInfo = resolveMemberAvatarFamily(familySource);
   const effectiveState = isRetired ? 'retired' : (participant.state || live?.state || 'idle');
@@ -255,9 +293,12 @@ function resolveParticipantDisplay(participant, memberIndex) {
     endpointId: resolvedEndpointId,
     workspaceId,
     kind,
-    label: fullMention,
-    mentionLabel: `@${fullMention}`,
-    title: `@${fullMention}${participant.handle ? ` (${participant.handle})` : ''}`,
+    label: chineseLabel,
+    fullId: fullHierarchyId,
+    copyId: fullHierarchyId,
+    mentionLabel: cleanMention,
+    title: `${chineseLabel} · ${fullHierarchyId}${participant.handle ? ` (${participant.handle})` : ''}`,
+    runtimeMeta,
     modelFamily: familyInfo.family,
     familyLabel: familyInfo.label,
     avatarState,
@@ -329,25 +370,31 @@ function participantMatchesMember(participant, aliases, isUserFilter) {
   return false;
 }
 
-function messageMatchesKeyword(message, loweredKeyword, memberIndex) {
+function messageMatchesKeyword(message, loweredKeyword, memberIndex, activeChatroom = null) {
   if (!loweredKeyword) return true;
-  const senderView = resolveParticipantDisplay(message.sender, memberIndex);
-  const recipientView = resolveParticipantDisplay(message.recipient, memberIndex);
+  const senderView = resolveParticipantDisplay(message.sender, memberIndex, activeChatroom);
+  const recipientView = resolveParticipantDisplay(message.recipient, memberIndex, activeChatroom);
   const fields = [
     message.subject,
     message.body,
     message.rawBody,
+    message.envelope?.rawEnvelope,
     message.sender?.displayName,
     message.sender?.mentionHandle,
     message.sender?.worktreeShortName,
     message.sender?.handle,
     senderView.label,
+    senderView.fullId,
     senderView.mentionLabel,
+    senderView.runtimeMeta?.cliLabel,
+    senderView.runtimeMeta?.modelId,
+    senderView.runtimeMeta?.effort,
     message.recipient?.displayName,
     message.recipient?.mentionHandle,
     message.recipient?.worktreeShortName,
     message.recipient?.handle,
     recipientView.label,
+    recipientView.fullId,
     recipientView.mentionLabel,
     message.envelope?.packetId,
     message.envelope?.taskId,
@@ -446,7 +493,7 @@ export function filterTimelineMessages(snapshot, { activeChatroom = null, filter
     if (importantOnly && !isImportantMessage(msg)) {
       return false;
     }
-    if (loweredKeyword && !messageMatchesKeyword(msg, loweredKeyword, memberIndex)) {
+    if (loweredKeyword && !messageMatchesKeyword(msg, loweredKeyword, memberIndex, activeChatroom)) {
       return false;
     }
     return true;
@@ -478,14 +525,12 @@ export function getFilterableMembers(activeChatroom, roomMessages = [], selected
       continue;
     }
     seen.add(member.endpointId);
-    const raw = typeof member.mentionHandle === 'string' && member.mentionHandle.trim()
-      ? member.mentionHandle.trim().replace(/^@/, '')
-      : (member.worktreeShortName ? `${member.worktreeShortName}-${member.displayName || member.endpointId}` : (member.displayName || member.endpointId));
+    const cnIdentity = formatMemberChineseIdentity(member, activeChatroom, selectedWorktreeId);
     const isRetired = Boolean(member.isRetired || member.state === 'retired' || member.orgLayer === 'retired');
     const suffix = isRetired ? '（已退场）' : '';
     options.push({
       value: member.endpointId,
-      label: `@${raw}${suffix}`,
+      label: `${cnIdentity}${suffix}`,
     });
   }
 
@@ -505,12 +550,10 @@ export function getFilterableMembers(activeChatroom, roomMessages = [], selected
         continue;
       }
       seen.add(key);
-      const raw = typeof part.mentionHandle === 'string' && part.mentionHandle.trim()
-        ? part.mentionHandle.trim().replace(/^@/, '')
-        : (part.displayName || key);
+      const cnPart = formatMemberChineseIdentity(part, activeChatroom, selectedWorktreeId);
       options.push({
         value: key,
-        label: `@${raw}`,
+        label: cnPart,
       });
     }
   }
@@ -537,12 +580,21 @@ export function getVisibleMessages(snapshot, options = {}) {
   return filterTimelineMessages(snapshot, options).messages;
 }
 
-export function getCopyablePrompt(message) {
+export function getCopyableMemberId(message, activeChatroom = null) {
   if (!message || typeof message !== 'object') return '';
-  if (typeof message.body === 'string' && message.body.length > 0) return message.body;
-  if (typeof message.rawBody === 'string' && message.rawBody.length > 0) return message.rawBody;
-  if (typeof message.subject === 'string' && message.subject.length > 0) return message.subject;
-  return '';
+  const memberIndex = getCachedMemberIndex(activeChatroom);
+  const senderView = resolveParticipantDisplay(message.sender, memberIndex, activeChatroom);
+  if (senderView.isUser && message.recipient && !isUserParticipant(message.recipient)) {
+    const recipientView = resolveParticipantDisplay(message.recipient, memberIndex, activeChatroom);
+    if (recipientView.copyId && recipientView.copyId !== '未知成员') {
+      return recipientView.copyId;
+    }
+  }
+  return senderView.copyId || '';
+}
+
+export function getCopyablePrompt(message, activeChatroom = null) {
+  return getCopyableMemberId(message, activeChatroom);
 }
 
 const WAKING_POINTER_PENDING_VALUES = new Set([1, 2, 3]);
@@ -602,50 +654,41 @@ function renderMessageSenderAvatar(senderView, usedAvatars = null) {
   const stateClass = senderView.avatarState.retired ? 'state-retired' : `state-${senderView.avatarState.state}`;
 
   if (senderView.endpointId) {
-    return `
-      <button
-        type="button"
-        class="px-avatar-btn msg-avatar-btn ${stateClass}"
-        data-action="focus-member"
-        data-avatar-surface="message"
-        data-endpoint-id="${escapeHtml(senderView.endpointId)}"
-        data-workspace-id="${escapeHtml(senderView.workspaceId || '')}"
-        data-member-kind="${escapeHtml(senderView.kind)}"
-        data-model-family="${escapeHtml(senderView.modelFamily)}"
-        data-member-state="${escapeHtml(senderView.avatarState.retired ? 'retired' : senderView.avatarState.state)}"
-        title="${escapeHtml(senderView.title)} — 点击聚焦面板"
-        aria-label="聚焦 ${escapeHtml(senderView.mentionLabel)}"
-      >${svg}</button>
-    `;
+    return `<button type="button" class="px-avatar-btn msg-avatar-btn ${stateClass}" data-action="focus-member" data-avatar-surface="message" data-endpoint-id="${escapeHtml(senderView.endpointId)}" data-workspace-id="${escapeHtml(senderView.workspaceId || '')}" data-member-kind="${escapeHtml(senderView.kind)}" data-model-family="${escapeHtml(senderView.modelFamily)}" data-member-state="${escapeHtml(senderView.avatarState.retired ? 'retired' : senderView.avatarState.state)}" title="${escapeHtml(senderView.title)} — 点击聚焦面板" aria-label="聚焦 ${escapeHtml(senderView.mentionLabel)}">${svg}</button>`;
   }
 
-  return `
-    <span
-      class="px-avatar-btn msg-avatar-btn ${stateClass}"
-      data-avatar-surface="message"
-      data-model-family="${escapeHtml(senderView.modelFamily)}"
-      data-member-state="${escapeHtml(senderView.avatarState.retired ? 'retired' : senderView.avatarState.state)}"
-      title="${escapeHtml(senderView.title)}"
-    >${svg}</span>
-  `;
+  return `<span class="px-avatar-btn msg-avatar-btn ${stateClass}" data-avatar-surface="message" data-model-family="${escapeHtml(senderView.modelFamily)}" data-member-state="${escapeHtml(senderView.avatarState.retired ? 'retired' : senderView.avatarState.state)}" title="${escapeHtml(senderView.title)}">${svg}</span>`;
+}
+
+function renderSenderName(senderView) {
+  if (!senderView.isUser && senderView.endpointId) {
+    return `<button type="button" class="msg-sender msg-sender-btn mono" data-action="focus-member" data-avatar-surface="sender-name" data-endpoint-id="${escapeHtml(senderView.endpointId)}" data-workspace-id="${escapeHtml(senderView.workspaceId || '')}" title="点击跳转：${escapeHtml(senderView.fullId)}">${escapeHtml(senderView.label)}</button>`;
+  }
+  return `<span class="msg-sender ${senderView.isUser ? 'is-user' : 'mono'}" title="${escapeHtml(senderView.title)}">${escapeHtml(senderView.label)}</span>`;
+}
+
+function renderSenderRuntimeMeta(senderView) {
+  if (!senderView || senderView.isUser) return '';
+  const { cliLabel, modelId, effort } = senderView.runtimeMeta || {};
+  if (!cliLabel && !modelId && !effort) return '';
+  const chips = [];
+  if (cliLabel) chips.push(`<span class="msg-runtime-chip msg-runtime-cli">${escapeHtml(cliLabel)}</span>`);
+  if (modelId) chips.push(`<span class="msg-runtime-chip msg-runtime-model">${escapeHtml(modelId)}</span>`);
+  if (effort) chips.push(`<span class="msg-runtime-chip msg-runtime-effort">思考:${escapeHtml(effort)}</span>`);
+  return `<div class="msg-runtime-meta mono" data-region="message-runtime-meta">${chips.join('')}</div>`;
+}
+
+function renderTargetArrowSvg() {
+  return '<svg class="msg-target-arrow-icon" viewBox="0 0 16 16" aria-hidden="true"><path d="M2.5 8h10.5M9 4l4.5 4L9 12" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"/></svg>';
 }
 
 function renderRecipientBadge(recipientView) {
   if (!recipientView) return '';
+  const targetText = recipientView.fullId || recipientView.mentionLabel;
   if (recipientView.isUser || !recipientView.endpointId) {
-    return `<span class="msg-mention-target ${recipientView.isUser ? 'is-user' : ''}" title="${escapeHtml(recipientView.title)}">${escapeHtml(recipientView.mentionLabel)}</span>`;
+    return `<span class="msg-mention-target ${recipientView.isUser ? 'is-user' : ''}" title="${escapeHtml(recipientView.title)}">${escapeHtml(targetText)}</span>`;
   }
-  return `
-    <button
-      type="button"
-      class="msg-mention-target"
-      data-action="focus-member"
-      data-avatar-surface="mention"
-      data-endpoint-id="${escapeHtml(recipientView.endpointId)}"
-      data-workspace-id="${escapeHtml(recipientView.workspaceId || '')}"
-      title="点击聚焦 ${escapeHtml(recipientView.mentionLabel)}"
-    >${escapeHtml(recipientView.mentionLabel)}</button>
-  `;
+  return `<button type="button" class="msg-mention-target" data-action="focus-member" data-avatar-surface="mention" data-endpoint-id="${escapeHtml(recipientView.endpointId)}" data-workspace-id="${escapeHtml(recipientView.workspaceId || '')}" title="点击跳转：${escapeHtml(recipientView.label)}">${escapeHtml(targetText)}</button>`;
 }
 
 function normalizeStringArray(value) {
@@ -795,6 +838,8 @@ export function renderMessageBubble(
   message,
   {
     memberIndex,
+    activeChatroom = null,
+    selectedWorktreeId = null,
     expandedEnvelopes,
     expandedBodies,
     copiedMessageId,
@@ -808,7 +853,9 @@ export function renderMessageBubble(
   const isCopied = copiedMessageId === message.id;
   const isDeferredHeld = Boolean(message?.id && deferredHeldMessageIds && deferredHeldMessageIds[String(message.id)] === true);
   const useSprite = Boolean(usedAvatars);
-  const flagsKey = `${envExpanded ? 1 : 0}${bodyExpanded ? 1 : 0}${isCopied ? 1 : 0}${isDeferredHeld ? 1 : 0}${unassignedMode ? 1 : 0}${useSprite ? 1 : 0}`;
+  const chatroomKey = activeChatroom?.id ? `${activeChatroom.id}:${activeChatroom.name || ''}` : '';
+  const wtKey = selectedWorktreeId ? String(selectedWorktreeId) : '';
+  const flagsKey = `${envExpanded ? 1 : 0}${bodyExpanded ? 1 : 0}${isCopied ? 1 : 0}${isDeferredHeld ? 1 : 0}${unassignedMode ? 1 : 0}${useSprite ? 1 : 0}:${chatroomKey}:${wtKey}`;
 
   if (message && typeof message === 'object') {
     const byIndex = bubbleRenderCache.get(message);
@@ -818,8 +865,8 @@ export function renderMessageBubble(
     }
   }
 
-  const senderView = resolveParticipantDisplay(message.sender, memberIndex);
-  const recipientView = resolveParticipantDisplay(message.recipient, memberIndex);
+  const senderView = resolveParticipantDisplay(message.sender, memberIndex, activeChatroom, selectedWorktreeId);
+  const recipientView = resolveParticipantDisplay(message.recipient, memberIndex, activeChatroom, selectedWorktreeId);
   const deliveryState = resolveDeliveryState(message, deferredHeldMessageIds);
   const deliveryMeta = DELIVERY_META[deliveryState] || DELIVERY_META.queued;
   const timeText = formatMessageTime(message.createdAt);
@@ -827,55 +874,14 @@ export function renderMessageBubble(
     ? '<div class="msg-deferred-note" role="status" data-region="deferred-delivery-note">宿主已收下，暂缓唤醒（如终端繁忙或有未发输入），不会自动重发。</div>'
     : '';
   const quoteBtnHtml = !unassignedMode
-    ? `<button
-        type="button"
-        class="msg-mini-btn msg-quote-btn"
-        data-action="quote-message"
-        data-message-id="${escapeHtml(message.id || '')}"
-        title="引用此消息回复（走安全直发，不修改原信已读位）"
-      >引用</button>`
+    ? `<button type="button" class="msg-mini-btn msg-quote-btn" data-action="quote-message" data-message-id="${escapeHtml(message.id || '')}" title="引用此消息回复">引用</button>`
     : '';
 
   const avatarKey = !senderView.isUser
     ? normalizeAvatarCacheKey(senderView.modelFamily, senderView.avatarState.state).cacheKey
     : null;
 
-  const html = `
-    <article class="msg-row" data-message-id="${escapeHtml(message.id || '')}">
-      <div class="msg-avatar-col">
-        ${renderMessageSenderAvatar(senderView, usedAvatars)}
-      </div>
-      <div class="msg-body">
-        <div class="msg-head">
-          <span class="msg-head-left">
-            <span class="msg-sender ${senderView.isUser ? 'is-user' : 'mono'}" title="${escapeHtml(senderView.title)}">${escapeHtml(senderView.label)}</span>
-            ${formatMessageTypeBadge(message)}
-          </span>
-          <span class="msg-head-right">
-            <button
-              type="button"
-              class="msg-mini-btn msg-copy-btn ${isCopied ? 'is-copied' : ''}"
-              data-action="copy-message"
-              data-message-id="${escapeHtml(message.id || '')}"
-              title="复制完整提示词"
-            >${isCopied ? '已复制 ✓' : '复制提示词'}</button>
-            ${timeText ? `<time class="msg-time mono">${escapeHtml(timeText)}</time>` : ''}
-          </span>
-        </div>
-        <div class="msg-target-row">
-          <span class="msg-target-arrow" aria-hidden="true">→</span>
-          ${renderRecipientBadge(recipientView)}
-        </div>
-        ${renderEnvelopeBlock(message, envExpanded)}
-        ${renderMessageBody(message, bodyExpanded)}
-        ${deferredNoteHtml}
-        <div class="msg-foot ${quoteBtnHtml ? 'has-actions' : ''}">
-          ${quoteBtnHtml}
-          <span class="delivery-badge ${deliveryMeta.cls}" data-delivery-state="${escapeHtml(deliveryState)}">${escapeHtml(deliveryMeta.label)}</span>
-        </div>
-      </div>
-    </article>
-  `;
+  const html = `<article class="msg-row" data-message-id="${escapeHtml(message.id || '')}"><div class="msg-avatar-col">${renderMessageSenderAvatar(senderView, usedAvatars)}</div><div class="msg-body"><div class="msg-head"><span class="msg-head-left">${renderSenderName(senderView)}${formatMessageTypeBadge(message)}</span><span class="msg-head-right"><button type="button" class="msg-mini-btn msg-copy-btn ${isCopied ? 'is-copied' : ''}" data-action="copy-message" data-message-id="${escapeHtml(message.id || '')}" data-copy-id="${escapeHtml(senderView.copyId)}" title="复制标识 ID：${escapeHtml(senderView.copyId)}">${isCopied ? '已复制 ✓' : '复制ID'}</button>${timeText ? `<time class="msg-time mono">${escapeHtml(timeText)}</time>` : ''}</span></div>${renderSenderRuntimeMeta(senderView)}<div class="msg-target-row"><span class="msg-target-arrow" aria-hidden="true">${renderTargetArrowSvg()}</span>${renderRecipientBadge(recipientView)}</div>${renderEnvelopeBlock(message, envExpanded)}${renderMessageBody(message, bodyExpanded)}${deferredNoteHtml}<div class="msg-foot ${quoteBtnHtml ? 'has-actions' : ''}">${quoteBtnHtml}<span class="delivery-badge ${deliveryMeta.cls}" data-delivery-state="${escapeHtml(deliveryState)}">${escapeHtml(deliveryMeta.label)}</span></div></div></article>`;
 
   if (message && typeof message === 'object') {
     bubbleRenderCache.set(message, { memberIndex, flagsKey, avatarKey, html });
@@ -920,6 +926,8 @@ export function renderSingleMessageHtml(state, messageId, { activeChatroom, used
   const memberIndex = getCachedMemberIndex(activeChatroom);
   return renderMessageBubble(target, {
     memberIndex,
+    activeChatroom,
+    selectedWorktreeId: isViewingUnassigned(state.snapshot) ? null : (state.snapshot?.selectedWorktreeId ?? null),
     expandedEnvelopes: state.expandedEnvelopes,
     expandedBodies: state.expandedBodies,
     copiedMessageId: state.copiedMessageId,
@@ -1005,10 +1013,13 @@ export function renderChatTimeline(state, { activeChatroom, formatBranchName, fi
     `;
   }
 
+  const selectedWorktreeId = unassignedMode ? null : (snapshot?.selectedWorktreeId ?? null);
   const memberIndex = getCachedMemberIndex(activeChatroom);
   const listHtml = messages
     .map((msg) => renderMessageBubble(msg, {
       memberIndex,
+      activeChatroom,
+      selectedWorktreeId,
       expandedEnvelopes,
       expandedBodies,
       copiedMessageId,

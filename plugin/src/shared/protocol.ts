@@ -29,7 +29,10 @@ export interface MessageParticipantRef {
   mentionHandle: string;
   agentCli: string | null;
   model: string | null;
+  effort?: string | null;
   modelFamily: ModelFamily;
+  role?: string | null;
+  roleTier?: string | null;
   state: MemberVisualState;
   isRetired: boolean;
 }

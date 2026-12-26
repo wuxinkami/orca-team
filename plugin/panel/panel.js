@@ -9,15 +9,15 @@ import {
   toMentionTarget,
 } from './composer.js';
 import {
-  getCopyablePrompt,
+  getCopyableMemberId,
   getRoomMessages,
   isHostConfirmedDelivery,
   isViewingUnassigned,
   UNASSIGNED_CHATROOM_ID,
 } from './messages.js';
 import {
-  renderPixelAvatarSymbol,
-} from './avatars.js';
+  formatMemberFullHierarchyId,
+} from './identity.js';
 import {
   findWorkspaceById,
   renderAvatarSpriteDefs,
@@ -205,24 +205,74 @@ function createDefaultClock() {
   };
 }
 
+function tryExecCommandCopy(doc, text) {
+  if (!doc || typeof doc.createElement !== 'function' || !doc.body || typeof doc.execCommand !== 'function') {
+    return false;
+  }
+  const prevActive = doc.activeElement;
+  const textarea = doc.createElement('textarea');
+  textarea.value = text;
+  if (typeof textarea.setAttribute === 'function') {
+    textarea.setAttribute('aria-hidden', 'true');
+  }
+  textarea.tabIndex = -1;
+  if (textarea.style) {
+    textarea.style.position = 'fixed';
+    textarea.style.top = '0';
+    textarea.style.left = '-9999px';
+    textarea.style.opacity = '0';
+    textarea.style.pointerEvents = 'none';
+  }
+  doc.body.appendChild(textarea);
+  let ok = false;
+  try {
+    if (typeof textarea.focus === 'function') {
+      textarea.focus({ preventScroll: true });
+    }
+    if (typeof textarea.select === 'function') {
+      textarea.select();
+    }
+    if (typeof textarea.setSelectionRange === 'function') {
+      textarea.setSelectionRange(0, textarea.value.length);
+    }
+    ok = Boolean(doc.execCommand('copy'));
+  } catch {
+    ok = false;
+  } finally {
+    if (typeof textarea.remove === 'function') {
+      textarea.remove();
+    } else if (typeof doc.body.removeChild === 'function') {
+      doc.body.removeChild(textarea);
+    }
+    if (prevActive && typeof prevActive.focus === 'function') {
+      try {
+        prevActive.focus({ preventScroll: true });
+      } catch {
+        // Ignore focus restoration errors on detached elements.
+      }
+    }
+  }
+  return ok;
+}
+
 function createDefaultClipboard(doc = globalThis.document) {
   return {
     async writeText(text) {
-      if (globalThis.navigator?.clipboard && typeof globalThis.navigator.clipboard.writeText === 'function') {
-        await globalThis.navigator.clipboard.writeText(text);
+      // Try synchronous execCommand('copy') first while transient user activation is active,
+      // avoiding sandboxed iframe Clipboard.writeText permission denials in Orca panels.
+      if (tryExecCommandCopy(doc, text)) {
         return;
       }
-      if (doc && typeof doc.createElement === 'function' && doc.body && typeof doc.execCommand === 'function') {
-        const textarea = doc.createElement('textarea');
-        textarea.value = text;
-        textarea.setAttribute('readonly', '');
-        textarea.style.position = 'fixed';
-        textarea.style.opacity = '0';
-        doc.body.appendChild(textarea);
-        textarea.select();
-        const ok = doc.execCommand('copy');
-        doc.body.removeChild(textarea);
-        if (ok) return;
+      if (globalThis.navigator?.clipboard && typeof globalThis.navigator.clipboard.writeText === 'function') {
+        try {
+          await globalThis.navigator.clipboard.writeText(text);
+          return;
+        } catch (err) {
+          if (tryExecCommandCopy(doc, text)) {
+            return;
+          }
+          throw err;
+        }
       }
       throw new Error('当前环境不支持剪贴板写入');
     },
@@ -1368,7 +1418,8 @@ export function createTeamChatPanel({
     if (!msgId) return;
     const messages = Array.isArray(state.snapshot?.messages) ? state.snapshot.messages : [];
     const target = messages.find((m) => m && String(m.id) === msgId);
-    const text = getCopyablePrompt(target);
+    const activeChatroom = resolveActiveChatroom(state.snapshot);
+    const text = getCopyableMemberId(target, activeChatroom);
     if (!text) return;
 
     try {
@@ -1377,7 +1428,7 @@ export function createTeamChatPanel({
       clearCopyFeedbackTimer();
       const prevCopiedId = state.copiedMessageId;
       state.copiedMessageId = msgId;
-      emit(prevCopiedId && prevCopiedId !== msgId
+      emit(prevCopiedId && prevCopiedId !== msgId && !String(prevCopiedId).startsWith('hover:')
         ? { type: 'messages', ids: [prevCopiedId, msgId] }
         : { type: 'message', id: msgId });
       copyFeedbackTimer = clock.setTimeout(() => {
@@ -1385,6 +1436,41 @@ export function createTeamChatPanel({
         if (!destroyed && state.copiedMessageId === msgId) {
           state.copiedMessageId = null;
           emit({ type: 'message', id: msgId });
+        }
+      }, 1800);
+    } catch (error) {
+      if (destroyed) return;
+      state.notice = {
+        tone: 'error',
+        kind: 'copy-error',
+        text: `复制失败：${error instanceof Error ? error.message : String(error || '无法写入剪贴板')}`,
+      };
+      emit('banners');
+    }
+  }
+
+  async function handleCopyMemberId(endpointId, explicitCopyId = '') {
+    const epId = typeof endpointId === 'string' ? endpointId.trim() : '';
+    const activeChatroom = resolveActiveChatroom(state.snapshot);
+    const member = epId && Array.isArray(activeChatroom?.members)
+      ? activeChatroom.members.find((m) => m && m.endpointId === epId)
+      : null;
+    const text = (typeof explicitCopyId === 'string' && explicitCopyId.trim())
+      || (member ? formatMemberFullHierarchyId(member, activeChatroom) : '');
+    if (!text) return;
+
+    const feedbackKey = epId ? `hover:${epId}` : 'hover:member';
+    try {
+      await clipboard.writeText(text);
+      if (destroyed) return;
+      clearCopyFeedbackTimer();
+      state.copiedMessageId = feedbackKey;
+      emit('hover-card');
+      copyFeedbackTimer = clock.setTimeout(() => {
+        copyFeedbackTimer = null;
+        if (!destroyed && state.copiedMessageId === feedbackKey) {
+          state.copiedMessageId = null;
+          emit('hover-card');
         }
       }, 1800);
     } catch (error) {
@@ -1458,7 +1544,7 @@ export function createTeamChatPanel({
         const chatroom = resolveActiveChatroom(state.snapshot);
         const activeMember = endpointId ? findActiveMemberByEndpoint(chatroom, endpointId) : null;
         if (activeMember) {
-          const target = toMentionTarget(activeMember);
+          const target = toMentionTarget(activeMember, chatroom);
           state.pendingMentionHandle = target.mentionHandle;
           state.composer = {
             ...state.composer,
@@ -1548,7 +1634,7 @@ export function createTeamChatPanel({
         if (options.length === 0) return;
         const idx = ((state.composer.mentionActiveIndex % options.length) + options.length) % options.length;
         const chosen = options[idx];
-        const target = toMentionTarget(chosen);
+        const target = toMentionTarget(chosen, chatroom);
         const nextDraft = state.composer.mentionTrigger
           ? stripMentionTrigger(state.composer.draft, state.composer.mentionTrigger)
           : state.composer.draft;
@@ -1572,7 +1658,7 @@ export function createTeamChatPanel({
         const chatroom = resolveActiveChatroom(state.snapshot);
         const member = findActiveMemberByEndpoint(chatroom, endpointId);
         if (!member) return;
-        const target = toMentionTarget(member);
+        const target = toMentionTarget(member, chatroom);
         const nextDraft = state.composer.mentionTrigger
           ? stripMentionTrigger(state.composer.draft, state.composer.mentionTrigger)
           : state.composer.draft;
@@ -1650,6 +1736,9 @@ export function createTeamChatPanel({
         return;
       case 'copy-message':
         await handleCopyMessage(action.messageId);
+        return;
+      case 'copy-member-id':
+        await handleCopyMemberId(action.endpointId, action.copyId);
         return;
       case 'focus-member':
         await handleFocusMember(action.endpointId, action.workspaceId ?? null);
@@ -2050,21 +2139,7 @@ export function mountPanelToDom({
   }
 
   function syncSpriteSymbols(usedAvatars) {
-    if (!usedAvatars || usedAvatars.size === 0) return;
-    const spriteDefs = root.querySelector('[data-region="avatar-sprite"] defs');
-    if (!spriteDefs || typeof spriteDefs.insertAdjacentHTML !== 'function') return;
-    const missing = [];
-    for (const cacheKey of usedAvatars) {
-      if (installedSpriteKeys.has(cacheKey)) continue;
-      installedSpriteKeys.add(cacheKey);
-      const sep = cacheKey.indexOf(':');
-      const key = sep >= 0 ? cacheKey.slice(0, sep) : 'default';
-      const expr = sep >= 0 ? cacheKey.slice(sep + 1) : 'idle';
-      missing.push(renderPixelAvatarSymbol(key, expr));
-    }
-    if (missing.length > 0) {
-      spriteDefs.insertAdjacentHTML('beforeend', missing.join(''));
-    }
+    void usedAvatars;
   }
 
   function patchComposerInPlace(composerHtml, usedAvatars) {
@@ -2517,6 +2592,13 @@ export function mountPanelToDom({
     if (action === 'copy-message') {
       const messageId = actionEl.dataset?.messageId || actionEl.getAttribute?.('data-message-id');
       void panel.dispatch({ type: 'copy-message', messageId });
+      return;
+    }
+
+    if (action === 'copy-member-id') {
+      const endpointId = actionEl.dataset?.endpointId || actionEl.getAttribute?.('data-endpoint-id') || '';
+      const copyId = actionEl.dataset?.copyId || actionEl.getAttribute?.('data-copy-id') || '';
+      void panel.dispatch({ type: 'copy-member-id', endpointId, copyId });
       return;
     }
 

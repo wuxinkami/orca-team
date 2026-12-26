@@ -31,7 +31,7 @@
   --tc-font-mono: var(--orca-font-mono, ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace);
 
   /* Semantic status & Variant B avatar tokens */
-  --tc-avatar-size: 32px;
+  --tc-avatar-size: 38px;
   --tc-working: var(--orca-primary, #6ea8ff);
   --tc-done: #4ade80;
   --tc-blocked: #fbbf24;
@@ -881,9 +881,10 @@ button:focus-visible {
 }
 
 .strip-item-cap {
-  max-width: 42px;
+  max-width: 58px;
   font-size: 10px;
-  line-height: 1.15;
+  line-height: 1.35;
+  padding-bottom: 1px;
   color: var(--tc-muted-fg);
   overflow: hidden;
   text-overflow: ellipsis;
@@ -928,22 +929,26 @@ button:focus-visible {
   opacity: 0.72;
 }
 
-.px-avatar-btn svg {
+.px-avatar-btn svg,
+.px-avatar-btn img,
+.px-avatar-img {
   width: 100%;
   height: 100%;
   display: block;
+  object-fit: cover;
   image-rendering: pixelated;
+  user-select: none;
 }
 
 .strip-cli-badge {
   position: absolute;
   right: -3px;
   bottom: -2px;
-  padding: 0 3px;
+  padding: 0 2.5px;
   border-radius: 3px;
-  font-size: 9px;
+  font-size: 8.5px;
   font-weight: 800;
-  line-height: 1.35;
+  line-height: 1.3;
   pointer-events: none;
   border: 1px solid var(--tc-bg);
 }
@@ -1009,6 +1014,11 @@ button:focus-visible {
 .badge-gen {
   background: var(--tc-muted);
   color: var(--tc-muted-fg);
+}
+
+.badge-effort {
+  background: var(--tc-cli-hm-bg);
+  color: var(--tc-cli-hm-fg);
 }
 
 .badge-surface-chat {
@@ -1081,6 +1091,13 @@ button:focus-visible {
   min-width: 0;
 }
 
+.hover-card-subid {
+  font-size: 10.5px;
+  color: var(--tc-working-fg);
+  overflow-wrap: anywhere;
+  word-break: break-word;
+}
+
 .hover-card-path {
   font-size: 10px;
   color: var(--tc-muted-fg);
@@ -1121,6 +1138,11 @@ button:focus-visible {
 .hover-action-btn:hover {
   background: var(--tc-accent);
   color: var(--tc-accent-fg);
+}
+
+.hover-action-btn.is-copied {
+  background: var(--tc-done-bg);
+  color: var(--tc-done-fg);
 }
 
 .hover-action-primary {
@@ -1348,6 +1370,15 @@ button:focus-visible {
 .org-quick-btn:hover {
   background: var(--tc-primary);
   color: var(--tc-primary-fg);
+}
+
+.org-node-subid {
+  font-size: 10.5px;
+  color: var(--tc-muted-fg);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  min-width: 0;
 }
 
 .org-node-meta {
@@ -1808,6 +1839,57 @@ button:focus-visible {
   min-width: 0;
 }
 
+.msg-sender-btn {
+  text-align: left;
+  border-radius: var(--tc-radius-sm);
+  padding: 1px 4px;
+  margin-left: -4px;
+  transition: background var(--tc-ease), color var(--tc-ease);
+}
+
+.msg-sender-btn:hover {
+  background: var(--tc-accent);
+  color: var(--tc-primary);
+}
+
+.msg-runtime-meta {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 4px;
+  min-width: 0;
+  margin-top: -1px;
+}
+
+.msg-runtime-chip {
+  display: inline-flex;
+  align-items: center;
+  padding: 0.5px 5px;
+  border-radius: 3px;
+  font-size: 10px;
+  font-weight: 600;
+  line-height: 1.35;
+  white-space: nowrap;
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.msg-runtime-cli {
+  background: var(--tc-secondary);
+  color: var(--tc-fg);
+}
+
+.msg-runtime-model {
+  background: var(--tc-muted);
+  color: var(--tc-muted-fg);
+}
+
+.msg-runtime-effort {
+  background: var(--tc-cli-hm-bg);
+  color: var(--tc-cli-hm-fg);
+}
+
 .msg-type-badge {
   flex: none;
   padding: 1px 5px;
@@ -1878,29 +1960,43 @@ button:focus-visible {
 .msg-target-row {
   display: flex;
   align-items: center;
-  gap: 4px;
+  gap: 6px;
   min-width: 0;
 }
 
 .msg-target-arrow {
   flex: none;
-  font-size: 10px;
-  color: var(--tc-muted-fg);
+  width: 20px;
+  height: 20px;
+  border-radius: 4px;
+  background: var(--tc-working-bg);
+  color: var(--tc-primary);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.msg-target-arrow-icon {
+  width: 14px;
+  height: 14px;
+  display: block;
 }
 
 .msg-mention-target {
   display: inline-block;
   max-width: 100%;
-  padding: 1px 6px;
+  min-width: 0;
+  padding: 1.5px 6px;
   border-radius: var(--tc-radius-sm);
   background: var(--tc-working-bg);
   color: var(--tc-working-fg);
   font-family: var(--tc-font-mono);
   font-size: 11px;
   font-weight: 600;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
+  line-height: 1.38;
+  white-space: normal;
+  overflow-wrap: anywhere;
+  word-break: break-word;
   text-align: left;
   transition: background var(--tc-ease);
 }
@@ -2235,8 +2331,8 @@ button.msg-mention-target:hover {
 
 .mention-opt-avatar {
   flex: none;
-  width: 20px;
-  height: 20px;
+  width: 24px;
+  height: 24px;
   border-radius: 4px;
   overflow: hidden;
   background: #0d1018;
@@ -2249,17 +2345,37 @@ button.msg-mention-target:hover {
 .mention-opt-avatar.state-done { border-color: var(--tc-done); }
 .mention-opt-avatar.state-idle { border-color: var(--tc-idle); }
 
-.mention-opt-avatar svg {
+.mention-opt-avatar svg,
+.mention-opt-avatar img {
   width: 100%;
   height: 100%;
   display: block;
+  object-fit: cover;
   image-rendering: pixelated;
+}
+
+.mention-opt-labels {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+  overflow: hidden;
 }
 
 .mention-opt-handle {
   font-size: 11px;
   font-weight: 700;
   color: var(--tc-fg);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  min-width: 0;
+}
+
+.mention-opt-fullid {
+  font-size: 10px;
+  color: var(--tc-muted-fg);
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
@@ -2493,7 +2609,7 @@ button.msg-mention-target:hover {
    ========================================================================== */
 @media (max-width: 310px) {
   :root {
-    --tc-avatar-size: 28px;
+    --tc-avatar-size: 32px;
   }
 
   .tc-header {
@@ -2533,7 +2649,7 @@ button.msg-mention-target:hover {
   }
 
   .strip-item-cap {
-    max-width: 36px;
+    max-width: 44px;
   }
 
   .org-model-text {

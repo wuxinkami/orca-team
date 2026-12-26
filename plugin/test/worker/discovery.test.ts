@@ -22,7 +22,7 @@ test('runtime links merge Host identity and legacy aliases into one team without
     assert.equal(room.aggregationKind, 'orca-team');
     assert.equal(room.packId, 'mattpocock');
     assert.deepEqual(room.childWorktrees.map((w: any) => [w.id, w.legacyWorktreeId, w.shortBranch, w.isHome, w.isMainFocused]), [
-      [homeWorkspace.id, 'legacy-home', 'main', true, false], [childWorkspace.id, 'legacy-child', 'feat/chat', false, true],
+      [homeWorkspace.id, 'legacy-home', 'Home', true, false], [childWorkspace.id, 'legacy-child', 'Feature', false, true],
     ]);
     assert.equal(state.selectedWorkspaceId, homeWorkspace.id);
     assert.equal(state.activeChatroom.id, homeWorkspace.id);
@@ -93,21 +93,21 @@ test('member discovery preserves generation identities, fuses terminal sessions,
     const { activeChatroom: room } = await f.host.request('chat.snapshot');
     assert.deepEqual(room.members.map((m: any) => m.orgLayer), ['control', 'management', 'execution', 'unmanaged', 'unmanaged', 'retired']);
     assert.equal(room.members[0].role, 'router');
-    assert.equal(room.members[0].mentionHandle, '@main-router');
+    assert.equal(room.members[0].mentionHandle, '@Home-router');
     const pm = room.members.find((m: any) => m.memberId === 'pm2');
     assert.equal(pm.endpointId, 'term_pm');
     assert.equal(pm.state, 'working'); // Host status is fresher than CLI list status.
     assert.equal(pm.roleTier, 'lead');
-    assert.equal(pm.mentionHandle, '@main-项目经理#g2');
+    assert.equal(pm.mentionHandle, '@Home-项目经理#g2');
     const dev = room.members.find((m: any) => m.memberId === 'dev1');
-    assert.deepEqual([dev.endpointId, dev.kind, dev.state, dev.modelFamily, dev.mentionHandle], ['term_dev', 'terminal', 'blocked', 'deepseek', '@feat/chat-后端']);
+    assert.deepEqual([dev.endpointId, dev.kind, dev.state, dev.modelFamily, dev.mentionHandle], ['term_dev', 'terminal', 'blocked', 'deepseek', '@Feature-后端']);
     assert.equal(Object.hasOwn(dev, 'writeClaimScopes'), false);
     const chat = room.members.find((m: any) => m.endpointId === 'orca_session_id:chat-session');
     assert.equal(chat.kind, 'chat');
     assert.equal(chat.terminalId, null);
     assert.equal(chat.modelFamily, 'gemini');
     const old = room.members.find((m: any) => m.memberId === 'pm1');
-    assert.deepEqual([old.state, old.model, old.mentionHandle], ['retired', 'gpt-5', '@main-项目经理#g1']);
+    assert.deepEqual([old.state, old.model, old.mentionHandle], ['retired', 'gpt-5', '@Home-项目经理#g1']);
     assert.equal(room.activeMemberCount, 5);
     assert.equal(room.blockedCount, 1);
     assert.equal(room.members.filter((m: any) => m.orcaSessionId === 'dev-session').length, 1);
@@ -251,7 +251,7 @@ test('cross-worktree generation history retains its branch and does not resurrec
     const room = (await f.host.request('chat.snapshot')).activeChatroom;
     assert.equal(room.members.length, 2);
     assert.equal(room.members.find((m: any) => m.memberId === 'old').mentionHandle, '@previous-后端#g1');
-    assert.equal(room.members.find((m: any) => m.memberId === 'new').mentionHandle, '@feat/chat-后端#g2');
+    assert.equal(room.members.find((m: any) => m.memberId === 'new').mentionHandle, '@Feature-后端#g2');
     assert.equal(room.members.filter((m: any) => m.endpointId === 'term_old').length, 1);
   } finally { worker.dispose(); await f.cleanup(); }
 });
@@ -294,7 +294,7 @@ test('closed managed worktrees keep retired members in the team history with the
     const room = (await f.host.request('chat.snapshot')).activeChatroom;
     assert.equal(room.members.length, 1);
     assert.deepEqual([room.members[0].workspaceId, room.members[0].mentionHandle, room.members[0].modelFamily, room.members[0].state],
-      ['identity:wt2:local:gone', '@feat/finished-后端', 'deepseek', 'retired']);
+      ['identity:wt2:local:gone', '@Finished-后端', 'deepseek', 'retired']);
     assert.equal(room.activeMemberCount, 0);
   } finally { worker.dispose(); await f.cleanup(); }
 });

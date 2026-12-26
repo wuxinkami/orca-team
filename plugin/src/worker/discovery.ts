@@ -1,6 +1,6 @@
 import type { WorkspaceGroup, WorkspaceItem } from '../shared/protocol.ts';
 import type { RuntimeRecord as Row, RuntimeSnapshot, RuntimeTeam } from './runtime.ts';
-import { buildMembers, sortMembers } from './members.ts';
+import { buildMembers, resolveWorkspaceShortName, sortMembers } from './members.ts';
 
 export interface DiscoveryInput {
   workspaces: Row[];
@@ -316,7 +316,7 @@ export function discoverChatrooms(input: DiscoveryInput): WorkspaceGroup[] {
       totalActiveAgents += node.item.activeAgentCount;
       return {
         id: node.item.id, legacyWorktreeId: node.legacyWorktreeId, name: node.item.name,
-        branch: node.item.branch, shortBranch: node.item.branch?.replace(/^refs\/heads\//, '') || node.item.name,
+        branch: node.item.branch, shortBranch: resolveWorkspaceShortName(node.item),
         path: node.item.path, kind: node.item.kind, isHome: node === home, status: node.item.status,
         activeAgentCount: node.item.activeAgentCount, isMainFocused: focused,
         activeMemberCount: activeMembersByWs.get(node.item.id) ?? 0,

@@ -4,10 +4,10 @@ This plugin includes software adapted from third-party open-source projects.
 
 ---
 
-## yly6518/herdr-lead (`mods/team-board/pixel-avatars.js`)
+## yly6518/herdr-lead (`mods/team-board/avatars/*.svg`, `mods/team-board/pixel-avatars.js`)
 
-- **Source**: `yly6518/herdr-lead` (`mods/team-board/pixel-avatars.js`)
-- **Used in**: `plugin/panel/avatars.js` (offline 32x32 pixel avatar SVG renderer for 10 model families × 4 expressions)
+- **Source**: `yly6518/herdr-lead` (`mods/team-board/avatars/*.svg` & `mods/team-board/pixel-avatars.js`)
+- **Used in**: `plugin/panel/avatars/*.png` and `plugin/panel/avatars.js` (offline 128x128 pixel avatar assets and model-family renderer for 10 model families × 4 expressions)
 - **License**: MIT License
 
 ```text

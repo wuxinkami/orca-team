@@ -666,7 +666,7 @@ test('safe @mention autocomplete lists only active members, supports keyboard & 
   const lockedHtml = panel.getHtml();
   assert.doesNotMatch(lockedHtml, /data-region="mention-popover"/);
   assert.match(lockedHtml, /data-region="selected-target"[^>]*data-target-endpoint-id="term_be"/);
-  assert.match(lockedHtml, /@feat\/s05-backend-03/);
+  assert.match(lockedHtml, /orca-team-feat\/后端-03/);
   assert.equal(panel.getState().composer.draft, '请帮我核查 ');
 
   // Clicking × clears locked target so user can switch target
@@ -753,7 +753,7 @@ test('quote-reply pre-selects active counterpart, sends quote via chat.sendMenti
   await panel.dispatch({ type: 'quote-message', messageId: 'msg_quote_src' });
   const quotedHtml = panel.getHtml();
   assert.match(quotedHtml, /data-region="composer-quote"[^>]*data-quote-message-id="msg_quote_src"/);
-  assert.match(quotedHtml, /@feat\/s05-frontend-03/);
+  assert.match(quotedHtml, /@orca-team-feat\/前端-03/);
   assert.match(quotedHtml, /data-region="selected-target"[^>]*data-target-endpoint-id="term_fe"/);
 
   // User may freely switch to another active member (term_be) while keeping quote bar intact
@@ -777,7 +777,7 @@ test('quote-reply pre-selects active counterpart, sends quote via chat.sendMenti
     body: '收到，请同步补测降级路径。',
     quote: {
       messageId: 'msg_quote_src',
-      senderMention: '@feat/s05-frontend-03',
+      senderMention: '@orca-team-feat/前端-03',
       excerpt: '请确认 chat.sendMention 回执里的 fallbackAction 与 deliveryHeld 字段是否完全对齐。',
     },
   });

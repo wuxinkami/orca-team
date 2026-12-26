@@ -311,14 +311,14 @@ test('chat timeline renders messages chronologically with four-state/retired ava
   const newerPos = html.indexOf('data-message-id="msg_newer"');
   assert.ok(olderPos > -1 && newerPos > olderPos, 'messages must render in ascending chronological order');
 
-  // Retired sender preserves grayscale avatar & full worktree-prefixed Mention Handle with #g1; user:team-chat renders @用户（Team Chat）
+  // Retired sender preserves grayscale avatar, Line 1 Chinese identity with #g1, and Line 2 full hierarchy jump ID; user:team-chat renders @用户（Team Chat）
   assert.match(html, /data-message-id="msg_older"[\s\S]*?state-retired/);
-  assert.match(html, /data-message-id="msg_older"[\s\S]*?class="msg-sender mono"[^>]*>main-frontend-01#g1</);
-  assert.match(html, /data-message-id="msg_newer"[\s\S]*?class="msg-sender mono"[^>]*>main-pm-01</);
-  assert.doesNotMatch(html, /class="msg-sender mono"[^>]*>pm-01</);
+  assert.match(html, /data-message-id="msg_older"[\s\S]*?class="msg-sender[^"]*"[^>]*>orca-team\/前端#g1</);
+  assert.match(html, /data-message-id="msg_newer"[\s\S]*?class="msg-sender[^"]*"[^>]*>orca-team\/主PM</);
+  assert.doesNotMatch(html, /class="msg-sender[^"]*"[^>]*>pm-01</);
   assert.match(html, /@用户（Team Chat）/);
-  // Active recipient highlight badge & message sender avatar focus hook
-  assert.match(html, /@feat\/s04-frontend-02/);
+  // Active recipient full Orca hierarchy ID jump badge & message sender avatar focus hook
+  assert.match(html, /orca-team\/orca-team-feat\/frontend-02/);
   assert.match(html, /data-avatar-surface="message"[^>]*data-endpoint-id="term_pm"/);
 
   // Filter by child worktree ws-feat -> only msg_newer stays visible
@@ -416,11 +416,11 @@ test('orca-team envelope folds into compact metadata bar with raw envelope toggl
   assert.match(collapsedHtml, /phase:completed/);
   assert.match(collapsedHtml, /已停写/);
 
-  // Anti-spoofing: authoritative host sender/recipient are displayed with full Mention Handle, NOT spoofed claimedFrom/claimedTo
+  // Anti-spoofing: authoritative host sender/recipient are displayed with Chinese identity & full hierarchy ID, NOT spoofed claimedFrom/claimedTo
   assert.doesNotMatch(collapsedHtml, /spoofed-ceo-admin/);
   assert.doesNotMatch(collapsedHtml, /spoofed-root-target/);
-  assert.match(collapsedHtml, /class="msg-sender mono"[^>]*>main-pm-01</);
-  assert.match(collapsedHtml, /@feat\/s04-frontend-02/);
+  assert.match(collapsedHtml, /class="msg-sender[^"]*"[^>]*>orca-team\/主PM</);
+  assert.match(collapsedHtml, /orca-team\/orca-team-feat\/frontend-02/);
 
   // Non-orca-team native message renders full subject & body directly with XSS escaped, no envelope bar
   const nativeSlice = collapsedHtml.slice(collapsedHtml.indexOf('data-message-id="msg_native"'));
@@ -510,16 +510,17 @@ test('long message body (>6 lines or >320 chars) folds by default, toggles full 
   // >320 chars single-line message also collapses by default
   assert.match(collapsedHtml, /data-message-id="msg_long_chars"[\s\S]*?data-body-collapsed="true"/);
 
-  // Copying while collapsed still copies the FULL untruncated prompt
+  // 复制ID copies the sender's full Orca workspace hierarchy ID
   await panel.dispatch({ type: 'copy-message', messageId: 'msg_long_lines' });
-  assert.deepEqual(copiedTexts, [longLines]);
+  assert.deepEqual(copiedTexts, ['orca-team/pm-01']);
   assert.match(panel.getHtml(), /已复制 ✓/);
 
-  // Timer resets copied feedback label back to 复制提示词
+  // Timer resets copied feedback label back to 复制ID
   const copyTimers = [...scheduled.entries()].filter(([, entry]) => entry.delay <= 3000);
   assert.equal(copyTimers.length, 1);
   copyTimers[0][1].fn();
   assert.doesNotMatch(panel.getHtml(), /已复制 ✓/);
+  assert.match(panel.getHtml(), />复制ID</);
 
   // Expanding reveals full text and switches label to 收起
   await panel.dispatch({ type: 'toggle-body', messageId: 'msg_long_lines' });
@@ -812,10 +813,10 @@ test('non-user sender label shows full worktree-prefixed Mention Handle and time
   const panel = createTeamChatPanel({ bridge: harness.bridge });
   await panel.mount();
 
-  // In ws-home: crossRoomMsg visible with full worktree-prefixed Mention Handle feat-auth-dev-01#g1; orphan & ws-docs-only hidden
+  // In ws-home: crossRoomMsg visible with Chinese identity on ws-feat (orca-team-feat-dev-01#g1); orphan & ws-docs-only hidden
   const homeHtml = panel.getHtml();
   assert.match(homeHtml, /data-message-id="msg_cross_room"/);
-  assert.match(homeHtml, /class="msg-sender mono"[^>]*>feat-auth-dev-01#g1</);
+  assert.match(homeHtml, /class="msg-sender[^"]*"[^>]*>orca-team-feat\/dev-01#g1</);
   assert.doesNotMatch(homeHtml, /data-message-id="msg_orphan_ids"/);
   assert.doesNotMatch(homeHtml, /data-message-id="msg_user_direct"/);
 
@@ -974,7 +975,7 @@ test('R2-L1: explicit unknown/null-endpoint and memberId/gen-conflicting partici
   assert.doesNotMatch(unknownRow, /data-endpoint-id="term_fe"/);
   assert.match(unknownRow, /data-model-family="default"/);
   assert.match(unknownRow, /class="msg-sender mono"[^>]*>term_fe</);
-  assert.match(unknownRow, /<span class="msg-mention-target[^"]*"[^>]*>@term_fe<\/span>/);
+  assert.match(unknownRow, /<span class="msg-mention-target[^"]*"[^>]*>term_fe<\/span>/);
 
   // Case 2: memberId/gen conflict MUST NOT inherit gen2 mention/modelFamily or render clickable focus button for term_fe
   const genConflictRow = extractRow('msg_conflict_gen');
@@ -982,12 +983,13 @@ test('R2-L1: explicit unknown/null-endpoint and memberId/gen-conflicting partici
   assert.doesNotMatch(genConflictRow, /data-model-family="claude"/);
   assert.doesNotMatch(genConflictRow, /data-action="focus-member"/);
   assert.match(genConflictRow, /data-model-family="gemini"/);
-  assert.match(genConflictRow, /class="msg-sender mono"[^>]*>feat\/s04-frontend-gen1#g1</);
+  assert.match(genConflictRow, /class="msg-sender[^"]*"[^>]*>orca-team-feat\/前端-gen1#g1</);
 
-  // Case 3: matching live gen2 message still renders clickable focus avatar
+  // Case 3: matching live gen2 message still renders clickable focus avatar and clickable sender name
   const liveRow = extractRow('msg_live_gen2');
   assert.match(liveRow, /data-action="focus-member"[^>]*data-avatar-surface="message"[^>]*data-endpoint-id="term_fe"/);
-  assert.match(liveRow, /frontend-gen2#g2/);
+  assert.match(liveRow, /data-action="focus-member"[^>]*data-avatar-surface="sender-name"[^>]*data-endpoint-id="term_fe"/);
+  assert.match(liveRow, /orca-team-feat\/前端-gen2#g2/);
 
   panel.destroy();
 });
@@ -1170,6 +1172,245 @@ test('Spec-S1: unread waking state (pointerEnterPending in [1,2,3] or explicit w
   assert.match(extractRow('msg_waking_explicit_only'), /data-delivery-state="waking"[^>]*>正在唤醒终端</);
   assert.match(extractRow('msg_delivered_pending_zero'), /data-delivery-state="delivered"[^>]*>已标记投递</);
   assert.match(extractRow('msg_read_beats_waking'), /data-delivery-state="read"[^>]*>对方已读</);
+
+  panel.destroy();
+});
+
+test('two-line message header renders Line 1 Chinese identity without orca-team/ prefix, Line 2 full Orca hierarchy jump ID, and 复制ID copies codebase/wf04-public-cloud-chart/grill-wf04-public-cloud-chart', async () => {
+  const copiedIds = [];
+  const codebaseRoom = {
+    id: 'ws-codebase',
+    name: 'codebase',
+    path: '/home/dev/orca/workspaces/Stella/codebase',
+    branch: 'codebase',
+    kind: 'worktree',
+    projectId: 'proj-stella',
+    projectName: 'Stella',
+    hostId: 'local',
+    status: 'working',
+    isMainFocused: true,
+    activeAgentCount: 3,
+    activeMemberCount: 3,
+    blockedCount: 0,
+    unreadCount: 0,
+    isOrcaTeam: true,
+    aggregationKind: 'orca-team',
+    packId: 'mattpocock',
+    runtimeStale: false,
+    childWorktrees: [
+      {
+        id: 'ws-codebase',
+        legacyWorktreeId: 'legacy::codebase',
+        name: 'codebase',
+        branch: 'codebase',
+        shortBranch: 'codebase',
+        path: '/home/dev/orca/workspaces/Stella/codebase',
+        kind: 'worktree',
+        isHome: true,
+        status: 'active',
+        activeAgentCount: 1,
+        isMainFocused: false,
+      },
+      {
+        id: 'ws-wf04',
+        legacyWorktreeId: 'legacy::wf04',
+        name: 'wf04-public-cloud-chart',
+        branch: 'orca-team/wf04-public-cloud-chart',
+        shortBranch: 'orca-team/wf04-public-cloud-chart',
+        path: '/home/dev/orca/workspaces/Stella/wf04-public-cloud-chart',
+        kind: 'worktree',
+        isHome: false,
+        status: 'working',
+        activeAgentCount: 2,
+        isMainFocused: true,
+      },
+    ],
+    members: [
+      {
+        endpointId: 'term_pm_wf',
+        memberId: 'mem_pm_wf',
+        seatId: 'seat_pm_wf',
+        gen: 1,
+        kind: 'terminal',
+        terminalId: 'term_pm_wf',
+        orcaSessionId: 'sess_pm_wf',
+        paneKey: 'pane_pm_wf',
+        workspaceId: 'ws-codebase',
+        worktreeShortName: 'codebase',
+        displayName: '主PM-Wayfinder定型',
+        mentionHandle: '@codebase-主PM-Wayfinder定型',
+        agentCli: 'antigravity',
+        model: 'gemini-4-carbon-high',
+        effort: null,
+        modelFamily: 'gemini',
+        role: 'pm',
+        roleTier: 'primary',
+        orgLayer: 'management',
+        state: 'done',
+        isRetired: false,
+        isUnmanaged: false,
+      },
+      {
+        endpointId: 'term_grill_lead',
+        memberId: 'mem_grill_lead',
+        seatId: 'seat_grill_lead',
+        gen: 1,
+        kind: 'terminal',
+        terminalId: 'term_grill_lead',
+        orcaSessionId: 'sess_grill_lead',
+        paneKey: 'pane_grill_lead',
+        workspaceId: 'ws-wf04',
+        worktreeShortName: 'orca-team/wf04-public-cloud-chart',
+        displayName: 'grill-wf04-public-cloud-chart',
+        mentionHandle: '@orca-team/wf04-public-cloud-chart-grill-wf04-public-cloud-chart',
+        agentCli: 'antigravity',
+        model: 'gemini-4-carbon-high',
+        effort: null,
+        modelFamily: 'gemini',
+        role: 'grill',
+        roleTier: 'lead',
+        orgLayer: 'control',
+        state: 'working',
+        isRetired: false,
+        isUnmanaged: false,
+      },
+      {
+        endpointId: 'term_grill_deputy',
+        memberId: 'mem_grill_deputy',
+        seatId: 'seat_grill_deputy',
+        gen: 1,
+        kind: 'terminal',
+        terminalId: 'term_grill_deputy',
+        orcaSessionId: 'sess_grill_deputy',
+        paneKey: 'pane_grill_deputy',
+        workspaceId: 'ws-wf04',
+        worktreeShortName: 'orca-team/wf04-public-cloud-chart',
+        displayName: 'grill-wf04-public-cloud-chart-02',
+        mentionHandle: '@orca-team/wf04-public-cloud-chart-grill-wf04-public-cloud-chart-02',
+        agentCli: 'codex',
+        model: 'gpt-6.3-astra',
+        effort: 'max',
+        modelFamily: 'gpt',
+        role: 'grill',
+        roleTier: 'member',
+        orgLayer: 'control',
+        state: 'done',
+        isRetired: false,
+        isUnmanaged: false,
+      },
+    ],
+  };
+
+  const pmDispatchMsg = makeMessage({
+    id: 'msg_wf04_dispatch',
+    type: 'dispatch',
+    subject: 'Wayfinder专题建图派工',
+    body: '请执行建图访谈。',
+    chatroomId: 'ws-codebase',
+    chatroomIds: ['ws-codebase'],
+    worktreeIds: ['ws-codebase', 'ws-wf04'],
+    sender: makeParticipant({
+      handle: 'term_pm_wf',
+      endpointId: 'term_pm_wf',
+      memberId: 'mem_pm_wf',
+      workspaceId: 'ws-codebase',
+      worktreeShortName: 'codebase',
+      displayName: '主PM-Wayfinder定型',
+      mentionHandle: '@codebase-主PM-Wayfinder定型',
+      agentCli: 'antigravity',
+      model: 'gemini-4-carbon-high',
+      modelFamily: 'gemini',
+      role: 'pm',
+      roleTier: 'primary',
+      state: 'done',
+    }),
+    recipient: makeParticipant({
+      handle: 'term_grill_lead',
+      endpointId: 'term_grill_lead',
+      memberId: 'mem_grill_lead',
+      workspaceId: 'ws-wf04',
+      worktreeShortName: 'orca-team/wf04-public-cloud-chart',
+      displayName: 'grill-wf04-public-cloud-chart',
+      mentionHandle: '@orca-team/wf04-public-cloud-chart-grill-wf04-public-cloud-chart',
+      agentCli: 'antigravity',
+      model: 'gemini-4-carbon-high',
+      modelFamily: 'gemini',
+      role: 'grill',
+      roleTier: 'lead',
+      state: 'working',
+    }),
+    createdAt: '2026-12-26T09:31:00Z',
+  });
+
+  const grillSyncMsg = makeMessage({
+    id: 'msg_wf04_sync',
+    type: 'status',
+    subject: '主副访谈同步',
+    body: '请同步审查意见。',
+    chatroomId: 'ws-codebase',
+    chatroomIds: ['ws-codebase'],
+    worktreeIds: ['ws-wf04'],
+    sender: pmDispatchMsg.recipient,
+    recipient: makeParticipant({
+      handle: 'term_grill_deputy',
+      endpointId: 'term_grill_deputy',
+      memberId: 'mem_grill_deputy',
+      workspaceId: 'ws-wf04',
+      worktreeShortName: 'orca-team/wf04-public-cloud-chart',
+      displayName: 'grill-wf04-public-cloud-chart-02',
+      mentionHandle: '@orca-team/wf04-public-cloud-chart-grill-wf04-public-cloud-chart-02',
+      agentCli: 'codex',
+      model: 'gpt-6.3-astra',
+      modelFamily: 'gpt',
+      role: 'grill',
+      roleTier: 'member',
+      state: 'done',
+    }),
+    createdAt: '2026-12-26T09:34:00Z',
+  });
+
+  const snapshot = makeTimelineSnapshot([pmDispatchMsg, grillSyncMsg], {
+    mainWorkspaceId: 'ws-wf04',
+    mainWorkspaceName: 'wf04-public-cloud-chart',
+    selectedWorkspaceId: 'ws-codebase',
+    activeChatroom: codebaseRoom,
+    groups: [{ projectId: 'proj-stella', projectName: 'Stella', workspaces: [codebaseRoom] }],
+  });
+
+  const harness = createFakeBridge(snapshot);
+  const panel = createTeamChatPanel({
+    bridge: harness.bridge,
+    clipboard: { async writeText(t) { copiedIds.push(t); } },
+  });
+  await panel.mount();
+
+  const html = panel.getHtml();
+  // Never displays raw git branch prefix `orca-team/` in worktree pills, sender labels, or jump targets
+  assert.doesNotMatch(html, /orca-team\/wf04-public-cloud-chart/);
+  // Top-level workspace (`全部`, selectedWorktreeId === null) shows `<workspace>/<短身份>` (e.g. `wf04-public-cloud-chart/主grill`)
+  assert.match(html, /class="msg-sender msg-sender-btn mono"[^>]*data-action="focus-member"[^>]*data-endpoint-id="term_pm_wf"[^>]*>codebase\/主PM-Wayfinder定型</);
+  assert.match(html, /class="msg-sender msg-sender-btn mono"[^>]*data-action="focus-member"[^>]*data-endpoint-id="term_grill_lead"[^>]*>wf04-public-cloud-chart\/主grill</);
+  // Displays Agent CLI tool, Model ID, and Thinking Effort (including Antigravity folded effort `high`)
+  assert.match(html, /Antigravity/);
+  assert.match(html, /gemini-4-carbon-high/);
+  assert.match(html, /思考:high/);
+  // Enlarged SVG arrow & Line 2 clickable jump target showing full Orca left-sidebar hierarchy ID
+  assert.match(html, /class="msg-target-arrow-icon"/);
+  assert.match(html, /class="msg-mention-target"[^>]*data-action="focus-member"[^>]*data-endpoint-id="term_grill_lead"[^>]*>codebase\/wf04-public-cloud-chart\/grill-wf04-public-cloud-chart</);
+  assert.match(html, /class="msg-mention-target"[^>]*data-action="focus-member"[^>]*data-endpoint-id="term_grill_deputy"[^>]*>codebase\/wf04-public-cloud-chart\/grill-wf04-public-cloud-chart-02</);
+
+  // Selecting child worktree `ws-wf04` drops the `wf04-public-cloud-chart/` prefix and shows ONLY `主grill`
+  await panel.dispatch({ type: 'set-worktree-filter', worktreeId: 'ws-wf04' });
+  const wtScopedHtml = panel.getHtml();
+  assert.match(wtScopedHtml, /class="msg-sender msg-sender-btn mono"[^>]*data-endpoint-id="term_grill_lead"[^>]*>主grill</);
+  assert.doesNotMatch(wtScopedHtml, />wf04-public-cloud-chart\/主grill</);
+
+  // Clicking 复制ID on grill message copies exact `codebase/wf04-public-cloud-chart/grill-wf04-public-cloud-chart`
+  await panel.dispatch({ type: 'copy-message', messageId: 'msg_wf04_sync' });
+  assert.equal(copiedIds.at(-1), 'codebase/wf04-public-cloud-chart/grill-wf04-public-cloud-chart');
+  // Clicking 复制ID on home PM message copies `codebase/主PM-Wayfinder定型`
+  await panel.dispatch({ type: 'copy-message', messageId: 'msg_wf04_dispatch' });
+  assert.equal(copiedIds.at(-1), 'codebase/主PM-Wayfinder定型');
 
   panel.destroy();
 });
